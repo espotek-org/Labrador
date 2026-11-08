@@ -13,6 +13,8 @@
 #include <cstring>
 #endif
 
+
+const char* daqUI::daq_control_labels[] = {"Manual", "Triggered"};
 void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 {
     static bool first_time = true;
@@ -122,7 +124,6 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     duration = ImMax(duration, 0.f);
     duration = IM_ROUND(duration * 1000)/1000.f;
 
-
     ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2(0.f, (ImGui::GetFontSize() + 2 * style.FramePadding.y - ImGui::CalcTextSize("CH: ").y)/2));
 #define ALIGN_Y    ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() - ImVec2(0.f, (ImGui::GetFontSize() + 2 * style.FramePadding.y - ImGui::CalcTextSize("CH: ").y)/2));
     INDENTRIGHT
@@ -187,27 +188,55 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     bool doA = (units_sel[0] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(1);
     bool doB = (units_sel[1] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(2);
     INDENTRIGHT
-    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || duration == 0.f);
-    if(ImGui::Button("Begin")) {
-        timer_on = true;
-        timer = 0.f;
-    } else if(timer_on) {
-        timer += io.DeltaTime;
-    }
-    ImGui::SameLine();
-    ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
 
-    if(ImGui::Button("End") || (timer >= duration)) {
-        timer_on = false;
-        timer = -1.f;
-        if(doA||doB)
-            daq_converting_and_saving = true;
-        if(doA && doB)
-            librador_daq(3, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
-        else if(doA)
-            librador_daq(1, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
-        else if(doB)
-            librador_daq(2, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+    if(ImGui::BeginCombo("##daq_control_combo", daq_control_labels[daq_control_sel])) {
+        ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0);
+        ImGui::Selectable("Control:", false, ImGuiSelectableFlags_Disabled);
+        ImGui::PopStyleVar();
+        for(int n=0; n < daqControlOptions::QUANT; n++) {
+            if(ImGui::Selectable(daq_control_labels[n], n==daq_control_sel)) {
+                daq_control_sel = (daqControlOptions) n;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    INDENTRIGHT
+    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || duration == 0.f);
+    if(daq_control_sel == daqControlOptions::Manual){
+        if(ImGui::Button("Begin")) {
+            timer_on = true;
+            timer = 0.f;
+        } else if(timer_on) {
+            timer += io.DeltaTime;
+        }
+        ImGui::SameLine();
+        ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
+
+        if(ImGui::Button("End") || (timer >= duration)) {
+            timer_on = false;
+            timer = -1.f;
+            if(doA||doB)
+                daq_converting_and_saving = true;
+            if(doA && doB)
+                librador_daq(3, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+            else if(doA)
+                librador_daq(1, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+            else if(doB)
+                librador_daq(2, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+        }
+    } else if (daq_control_sel == daqControlOptions::Triggered) {
+        if(ImGui::Button(!armed ? "Arm" : "Disarm")) {
+            armed = !armed;
+        }
+        if(timer_on) {
+            timer += io.DeltaTime;
+        }
+        ImGui::SameLine();
+        ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
+        ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("-0.000 st0:").x - style.CellPadding.x - style.ItemInnerSpacing.x,ImGui::GetCursorScreenPos().y));
+        ImGui::InputFloat("t0", &pre_trigger_time, 0.f, 0.f, "%.3f s");
+        pre_trigger_time = ImMin(0.f, pre_trigger_time);
+        SKOIA;
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled(); // !dir_initiated
@@ -262,7 +291,7 @@ int daqUI::get_height()
     style = ImGui::GetStyle();
     int height = 2 * style.ItemSpacing.y + ImGui::GetFontSize() + \
                  ImGui::GetFontSize() + style.ItemInnerSpacing.y + style.ItemSpacing.y + \
-                 6 * (ImGui::GetFontSize() + (style.FramePadding.y)*2 + style.ItemSpacing.y);
+                 7 * (ImGui::GetFontSize() + (style.FramePadding.y)*2 + style.ItemSpacing.y);
 
     ImGui::PopStyleVar();
     return height;

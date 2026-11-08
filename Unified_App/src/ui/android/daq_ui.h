@@ -21,8 +21,14 @@ class daqUI : public UI_tile
     bool scope750 = false;
     bool changed = false;
     usbCallHandler::daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
+    enum daqControlOptions {Manual, Triggered, QUANT};
+    const static char* daq_control_labels[];
+    daqControlOptions daq_control_sel = daqControlOptions::Manual;
+    
 
     float duration;
+    float pre_trigger_time = -0.003;
+    bool armed = false;
     int ch_sel = 1;
     bool daq_converting_and_saving = false;
     bool daq_finished = false;
