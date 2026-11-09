@@ -148,6 +148,7 @@ public:
     int send_device_reset();
     double get_samples_per_second();
     bool get_ch_enabled(int ch);
+    bool get_logic_enabled(int ch);
     std::vector<double> *getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq = false);
     std::vector<double> * getMany_singleBit(int channel, int numToGet, double interval_subsamples, int delay_subsamples, bool daq = false);
     std::vector<double> *getMany_sincelast(int channel, int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode);

@@ -147,7 +147,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     // calls to librador_daq require that the selected units are valid
     for(int ch: {1,2}) {
-        settings.units_sel[ch-1] = (librador_get_ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[settings.units_sel[ch-1]] != inputs_ui->logic_AB_enabled(ch))) ? settings.units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
+        settings.units_sel[ch-1] = (librador_get_ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[settings.units_sel[ch-1]] != librador_get_logic_enabled(ch))) ? settings.units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
     }
 
     int ch_units_sel = settings.units_sel[ch_sel - 1];
@@ -157,7 +157,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::Selectable("Record:", false, ImGuiSelectableFlags_Disabled);
         ImGui::PopStyleVar();
         for(int n=0; n < usbCallHandler::daqUnitOptions::QUANT; n++) {
-            if(n!=usbCallHandler::daqUnitOptions::None && usbCallHandler::daqUnitIsForScope[n] == inputs_ui->logic_AB_enabled(ch_sel))
+            if(n!=usbCallHandler::daqUnitOptions::None && usbCallHandler::daqUnitIsForScope[n] == librador_get_logic_enabled(ch_sel))
                 continue;
             if(ImGui::Selectable(usbCallHandler::daq_unit_labels[n], n==ch_units_sel)) {
                 settings.units_sel[ch_sel-1] = (usbCallHandler::daqUnitOptions) n;
@@ -169,8 +169,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     INDENTRIGHT
 
-    float sample_rate_base = !librador_get_ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
-    float sample_rate = sample_rate_base * (inputs_ui->logic_AB_enabled(ch_sel) ? 8 : 1);
+    float sample_rate_base = !librador_get_ch_enabled(ch_sel) ? 0 : librador_get_samples_per_second()/1e3;
+    float sample_rate = sample_rate_base * (librador_get_logic_enabled(ch_sel) ? 8 : 1);
     ImGui::Text("%.4g kSa/s", sample_rate/settings.downsample_factor);
     ImGui::PushItemWidth(width_pixels - ImGui::CalcTextSize("\xee\xa4\x86").x - style.FramePadding.x - style.ItemSpacing.x);
     INDENTRIGHT
