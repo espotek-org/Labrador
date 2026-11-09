@@ -138,6 +138,7 @@ LIBRADORSHARED_EXPORT void * librador_logger_get_userdata(void);
 
 LIBRADORSHARED_EXPORT void librador_set_trigger_settings(int ch, o1buffer::trigger_settings new_trigger_settings);
 LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buffer::virtual_transform_settings new_virtual_transform_settings);
+LIBRADORSHARED_EXPORT void librador_set_daq_settings(usbCallHandler::daq_settings new_daq_settings);
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);

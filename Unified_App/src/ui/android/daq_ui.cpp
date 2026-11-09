@@ -113,16 +113,16 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     if(timer_on) {
         ImGui::InputFloat("##Timedaq", &timer, 0.f, 0.f, "%.4f s");
     } else {
-        ImGui::InputFloat("##Timedaq", &duration, 0.f, 0.f, "%.3f s");
+        ImGui::InputFloat("##Timedaq", &settings.duration, 0.f, 0.f, "%.3f s");
     }
     SKOIA;
     ImGui::SameLine();
     ImGui::Text("\xee\xa4\x85");
     ImGui::PopStyleVar();
     ImGui::EndDisabled();
-    duration = ImMin(duration, 10.f);
-    duration = ImMax(duration, 0.f);
-    duration = IM_ROUND(duration * 1000)/1000.f;
+    settings.duration = ImMin(settings.duration, 10.f);
+    settings.duration = ImMax(settings.duration, 0.f);
+    settings.duration = IM_ROUND(settings.duration * 1000)/1000.f;
 
     ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2(0.f, (ImGui::GetFontSize() + 2 * style.FramePadding.y - ImGui::CalcTextSize("CH: ").y)/2));
 #define ALIGN_Y    ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() - ImVec2(0.f, (ImGui::GetFontSize() + 2 * style.FramePadding.y - ImGui::CalcTextSize("CH: ").y)/2));
@@ -147,10 +147,10 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     // calls to librador_daq require that the selected units are valid
     for(int ch: {1,2}) {
-        units_sel[ch-1] = (inputs_ui->ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[units_sel[ch-1]] != inputs_ui->logic_AB_enabled(ch))) ? units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
+        settings.units_sel[ch-1] = (inputs_ui->ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[settings.units_sel[ch-1]] != inputs_ui->logic_AB_enabled(ch))) ? settings.units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
     }
 
-    int ch_units_sel = units_sel[ch_sel - 1];
+    int ch_units_sel = settings.units_sel[ch_sel - 1];
     ImGui::BeginDisabled(!inputs_ui->ch_enabled(ch_sel));
     if(ImGui::BeginCombo("##daqunits", usbCallHandler::daq_unit_labels[ch_units_sel])) {
         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0);
@@ -160,7 +160,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
             if(n!=usbCallHandler::daqUnitOptions::None && usbCallHandler::daqUnitIsForScope[n] == inputs_ui->logic_AB_enabled(ch_sel))
                 continue;
             if(ImGui::Selectable(usbCallHandler::daq_unit_labels[n], n==ch_units_sel)) {
-                units_sel[ch_sel-1] = (usbCallHandler::daqUnitOptions) n;
+                settings.units_sel[ch_sel-1] = (usbCallHandler::daqUnitOptions) n;
             }
         }
         ImGui::EndCombo();
@@ -171,22 +171,23 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
     float sample_rate = sample_rate_base * (inputs_ui->logic_AB_enabled(ch_sel) ? 8 : 1);
-    ImGui::Text("%.4g kSa/s", sample_rate/downsample_factor);
+    ImGui::Text("%.4g kSa/s", sample_rate/settings.downsample_factor);
     ImGui::PushItemWidth(width_pixels - ImGui::CalcTextSize("\xee\xa4\x86").x - style.FramePadding.x - style.ItemSpacing.x);
     INDENTRIGHT
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {style.ItemSpacing.x/2,style.ItemSpacing.y});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, {0.,style.ItemSpacing.y});
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    ImGui::InputScalar("##dwndaq", ImGuiDataType_U8, &downsample_factor,  &u8_one, NULL, "%u", ImGuiInputTextFlags_None);
+    ImU8 ds = settings.downsample_factor;
+    ImGui::InputScalar("##dwndaq", ImGuiDataType_U8, &ds,  &u8_one, NULL, "%u", ImGuiInputTextFlags_None);
     SKOIA;
     ImGui::SameLine();
     ImGui::Text("\xee\xa4\x86");
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
-    downsample_factor = ImMax(downsample_factor,u8_one);
-    bool doA = (units_sel[0] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(1);
-    bool doB = (units_sel[1] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(2);
+    settings.downsample_factor = ImMax(ds,u8_one);
+    bool doA = (settings.units_sel[0] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(1);
+    bool doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(2);
     INDENTRIGHT
 
     if(ImGui::BeginCombo("##daq_control_combo", daq_control_labels[daq_control_sel])) {
@@ -201,7 +202,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::EndCombo();
     }
     INDENTRIGHT
-    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || duration == 0.f);
+    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || settings.duration == 0.f);
     if(daq_control_sel == daqControlOptions::Manual){
         if(ImGui::Button("Begin")) {
             timer_on = true;
@@ -212,21 +213,21 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
 
-        if(ImGui::Button("End") || (timer >= duration)) {
+        if(ImGui::Button("End") || (timer >= settings.duration)) {
             timer_on = false;
             timer = -1.f;
             if(doA||doB)
                 daq_converting_and_saving = true;
             if(doA && doB)
-                librador_daq(3, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+                librador_daq(3, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
             else if(doA)
-                librador_daq(1, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+                librador_daq(1, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
             else if(doB)
-                librador_daq(2, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+                librador_daq(2, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
         }
     } else if (daq_control_sel == daqControlOptions::Triggered) {
-        if(ImGui::Button(!armed ? "Arm" : "Disarm")) {
-            armed = !armed;
+        if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
+            settings.armed = !settings.armed;
         }
         if(timer_on) {
             timer += io.DeltaTime;
@@ -234,13 +235,12 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::SameLine();
         ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("-0.000 st0:").x - style.CellPadding.x - style.ItemInnerSpacing.x,ImGui::GetCursorScreenPos().y));
-        ImGui::InputFloat("t0", &pre_trigger_time, 0.f, 0.f, "%.3f s");
-        pre_trigger_time = ImMin(0.f, pre_trigger_time);
+        ImGui::InputFloat("t0", &settings.pre_trigger_time, 0.f, 0.f, "%.3f s");
+        settings.pre_trigger_time = ImMin(0.f, settings.pre_trigger_time);
         SKOIA;
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled(); // !dir_initiated
-
 
     ImGui::EndGroup();
     ImVec2 p0 = ImGui::GetItemRectMin();
@@ -250,6 +250,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2(0.f,style.FramePadding.y - style.ItemSpacing.y));
     ImGui::Dummy({0.f,0.f}); // prevents issue with this draw() command affecting the vertical alignment of whatever ui element comes after it
     ImGui::EndGroup();
+
+    librador_set_daq_settings(settings);
 }
 
 void daqUI::init_file_dir()

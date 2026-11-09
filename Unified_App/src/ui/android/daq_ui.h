@@ -21,14 +21,11 @@ class daqUI : public UI_tile
     bool scope750 = false;
     bool changed = false;
     usbCallHandler::daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
+    usbCallHandler::daq_settings settings;
     enum daqControlOptions {Manual, Triggered, QUANT};
     const static char* daq_control_labels[];
     daqControlOptions daq_control_sel = daqControlOptions::Manual;
     
-
-    float duration;
-    float pre_trigger_time = -0.003;
-    bool armed = false;
     int ch_sel = 1;
     bool daq_converting_and_saving = false;
     bool daq_finished = false;
@@ -36,8 +33,7 @@ class daqUI : public UI_tile
     float timer2 = -1.f;
     bool timer_on = false;
     int in_sample_rate;
-    const ImU8   u8_one  = 1;
-    ImU8   downsample_factor  = 1;
+    const ImU8 u8_one = 1;
     static const int path_size = 128;
     void init_file_dir();
     char storage_dir[path_size];

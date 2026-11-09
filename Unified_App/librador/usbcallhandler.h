@@ -127,6 +127,15 @@ struct SDL_IOStream;
 class usbCallHandler
 {
 public:
+    enum daqUnitOptions {Volts, ADC, Bits, None, QUANT};
+    struct daq_settings {
+        float duration;
+        float pre_trigger_time = -0.003;
+        bool armed;
+        int downsample_factor  = 1;
+        daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
+    };
+
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
     ~usbCallHandler();
     int setup_usb_control(int file_descriptor);
@@ -180,6 +189,7 @@ public:
     bool getPaused(int channel);
     void setTriggerSettings(int channel, o1buffer::trigger_settings new_trigger_settings);
     void setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings);
+    void setDaqSettings(usbCallHandler::daq_settings new_daq_settings);
     template <typename T>
     void setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1_375, o1buffer* ch2_375, o1buffer* ch1_750, bool (o1buffer::*setSettings)(T));
     void setUartDecodeSettings(int channel, UartSettings new_settings);
@@ -229,7 +239,6 @@ public:
 #endif
 
     // DAQ
-    enum daqUnitOptions {Volts, ADC, Bits, None, QUANT};
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
     void spawn_daq_thread(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char* filename);
@@ -380,6 +389,8 @@ private:
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false;
+
+    daq_settings m_daq_settings;
 
     std::mutex buffer_read_write_mutex;
     // Serialises teardown_connection: during a firmware flash the worker

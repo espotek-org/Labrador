@@ -1430,6 +1430,10 @@ void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_
 {
     setSettingsForChannel(channel, new_virtual_transform_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setVirtualTransformSettings);
 }
+void usbCallHandler::setDaqSettings(usbCallHandler::daq_settings new_daq_settings)
+{
+    m_daq_settings = new_daq_settings;
+}
 
 void usbCallHandler::setUartDecodeSettings(int channel, UartSettings new_settings)
 {

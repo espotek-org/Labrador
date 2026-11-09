@@ -478,6 +478,11 @@ void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_tran
     if(!internal_librador_object) return;
     return internal_librador_object->usb_driver->setVirtualTransformSettings(channel, new_virtual_transform_settings);
 }
+ void librador_set_daq_settings(usbCallHandler::daq_settings new_daq_settings)
+{
+    if(!internal_librador_object) return;
+    return internal_librador_object->usb_driver->setDaqSettings(new_daq_settings);
+}
  
 char * librador_get_uart_string(int channel, bool* parity_check)
 {
