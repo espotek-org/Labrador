@@ -369,8 +369,8 @@ void AndroidFrontend::update(App& app)
         if (logic_decode_ui.decoding_on()) {
             logic_decode_ui.draw_console(data_width);
         }
-        plot_ui.draw(iso_thread_active, inputs_ui.mode, inputs_ui.ch_enabled(1),
-            inputs_ui.ch_enabled(2), data_width, 0.);
+        plot_ui.draw(iso_thread_active, inputs_ui.mode, librador_get_ch_enabled(1),
+            librador_get_ch_enabled(2), data_width, 0.);
     }
     ImVec2 dataWindowBottomLeft = ImGui::GetWindowPos() + ImVec2(0.f, ImGui::GetWindowSize().y);
     ImVec2 dataWindowBottomRight = ImGui::GetWindowPos() + ImGui::GetWindowSize();

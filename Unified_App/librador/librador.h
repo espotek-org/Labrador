@@ -141,6 +141,7 @@ LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buf
 LIBRADORSHARED_EXPORT void librador_set_daq_settings(usbCallHandler::daq_settings new_daq_settings);
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
+LIBRADORSHARED_EXPORT bool librador_get_ch_enabled(int ch);
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);
 LIBRADORSHARED_EXPORT void librador_set_i2c_is_decoding(bool new_decode_on);
 LIBRADORSHARED_EXPORT char * librador_get_uart_string(int ch, bool* parity_check);

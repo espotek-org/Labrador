@@ -127,6 +127,12 @@ double librador_get_samples_per_second()
     return internal_librador_object->usb_driver->get_samples_per_second();
 }
 
+bool librador_get_ch_enabled(int ch)
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->get_ch_enabled(ch);
+}
+
 std::vector<double> * librador_get_analog_data(int channel, double timeWindow_seconds, int numToGet, double delay_seconds, int filter_mode)
 {
     VECTOR_API_INIT_CHECK

@@ -147,12 +147,14 @@ public:
     int avrDebug(void);
     int send_device_reset();
     double get_samples_per_second();
+    bool get_ch_enabled(int ch);
     std::vector<double> *getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq = false);
     std::vector<double> * getMany_singleBit(int channel, int numToGet, double interval_subsamples, int delay_subsamples, bool daq = false);
     std::vector<double> *getMany_sincelast(int channel, int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode);
     bool connected = false;
     //Control Commands
     int set_device_mode(int mode);
+    bool ch_enabled(int ch);
     int set_gain(double newGain);
     int update_function_gen_settings(int channel, unsigned char* sampleBuffer, int numSamples, double usecs_between_samples, double amplitude_v, double offset_v);
     int send_function_gen_settings(int channel);

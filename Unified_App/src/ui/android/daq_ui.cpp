@@ -133,13 +133,13 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::Text("CH:");
         ImGui::SameLine();
         ALIGN_Y
-        ImGui::BeginDisabled(!inputs_ui->ch_enabled(1));
+        ImGui::BeginDisabled(!librador_get_ch_enabled(1));
         ImGui::RadioButton("1", &ch_sel, 1);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2(style.ItemInnerSpacing.x, 0.f));
         ALIGN_Y
-        ImGui::BeginDisabled(!inputs_ui->ch_enabled(2));
+        ImGui::BeginDisabled(!librador_get_ch_enabled(2));
         ImGui::RadioButton("2", &ch_sel, 2); 
         ImGui::EndDisabled();
     ImGui::PopStyleVar();
@@ -147,11 +147,11 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     // calls to librador_daq require that the selected units are valid
     for(int ch: {1,2}) {
-        settings.units_sel[ch-1] = (inputs_ui->ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[settings.units_sel[ch-1]] != inputs_ui->logic_AB_enabled(ch))) ? settings.units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
+        settings.units_sel[ch-1] = (librador_get_ch_enabled(ch) && (usbCallHandler::daqUnitIsForScope[settings.units_sel[ch-1]] != inputs_ui->logic_AB_enabled(ch))) ? settings.units_sel[ch-1] : usbCallHandler::daqUnitOptions::None;
     }
 
     int ch_units_sel = settings.units_sel[ch_sel - 1];
-    ImGui::BeginDisabled(!inputs_ui->ch_enabled(ch_sel));
+    ImGui::BeginDisabled(!librador_get_ch_enabled(ch_sel));
     if(ImGui::BeginCombo("##daqunits", usbCallHandler::daq_unit_labels[ch_units_sel])) {
         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0);
         ImGui::Selectable("Record:", false, ImGuiSelectableFlags_Disabled);
@@ -169,7 +169,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     INDENTRIGHT
 
-    float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
+    float sample_rate_base = !librador_get_ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
     float sample_rate = sample_rate_base * (inputs_ui->logic_AB_enabled(ch_sel) ? 8 : 1);
     ImGui::Text("%.4g kSa/s", sample_rate/settings.downsample_factor);
     ImGui::PushItemWidth(width_pixels - ImGui::CalcTextSize("\xee\xa4\x86").x - style.FramePadding.x - style.ItemSpacing.x);
@@ -186,8 +186,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
     settings.downsample_factor = ImMax(ds,u8_one);
-    bool doA = (settings.units_sel[0] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(1);
-    bool doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(2);
+    bool doA = (settings.units_sel[0] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(1);
+    bool doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(2);
     INDENTRIGHT
 
     if(ImGui::BeginCombo("##daq_control_combo", daq_control_labels[daq_control_sel])) {

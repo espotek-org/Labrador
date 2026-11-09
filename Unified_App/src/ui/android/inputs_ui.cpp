@@ -161,18 +161,6 @@ bool inputsUI::logic_AB_enabled(int ch)
         return logic_enable[ch-1];
 }
 
-bool inputsUI::ch_enabled(int ch)
-{
-    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    if(mode == Mode::ScopeLogic)
-        return true;
-    else if (mode == Mode::Multimeter)
-        return ch==1;
-    else
-        return scope_enable[ch-1]||logic_enable[ch-1];
-    return false;
-}
-
 bool inputsUI::changed_since_last()
 {
     bool changed_temp = changed;

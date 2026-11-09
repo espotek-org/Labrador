@@ -829,6 +829,7 @@ int usbCallHandler::avrDebug(void){
 }
 
 void usbCallHandler::spawn_daq_thread(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char* filename) {
+
     daq_thread_active = true;
     daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, numToGet, interval_samples, units_sel, filename);
     daq_thread_active = false;
@@ -1373,6 +1374,26 @@ double usbCallHandler::get_samples_per_second(){
         return (double)(375000.0);
     default:
         return 0;
+    }
+}
+
+bool usbCallHandler::get_ch_enabled(int ch)
+{
+    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
+    switch(deviceMode){
+        case 0:
+        case 3:
+        case 6:
+        case 7:
+            return ch==1;
+        case 1:
+        case 2:
+        case 4:
+            return true;
+        case 5:
+            return false;
+        default:
+            return false;
     }
 }
 
