@@ -828,11 +828,12 @@ int usbCallHandler::avrDebug(void){
     return 0;
 }
 
-void usbCallHandler::spawn_daq_thread(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char* filename) {
-    float sample_rate_base = !get_ch_enabled(channel) ? 0 : get_samples_per_second()/1e3;
+void usbCallHandler::spawn_daq_thread(int channel) {
+    float sample_rate_base = !get_ch_enabled(channel) ? 0 : get_samples_per_second();
+    int numToGet = (m_daq_settings.duration * sample_rate_base) / m_daq_settings.downsample_factor;
 
     daq_thread_active = true;
-    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, numToGet, interval_samples, units_sel, filename);
+    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel);
     daq_thread_active = false;
 }
 
@@ -893,9 +894,9 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
     }
 }
 
-void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char * filepath) {
-    LIBRADOR_LOG(LOG_DEBUG, "filepath: %s", filepath);
-    SDL_IOStream* iostream = open_file(filepath);
+void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2]) {
+    LIBRADOR_LOG(LOG_DEBUG, "filepath: %s", m_daq_settings.full_path);
+    SDL_IOStream* iostream = open_file(m_daq_settings.full_path);
     buffer_read_write_mutex.lock(); 
     if((channel == 1) || (channel == 3)) {
         if(deviceMode==6) {
@@ -922,7 +923,7 @@ void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, 
     SDL_CloseIO(iostream);
 
     if(librador_get_host_hooks().daq_file_written)
-        librador_get_host_hooks().daq_file_written(filepath);
+        librador_get_host_hooks().daq_file_written(m_daq_settings.full_path);
 }
 
 std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq) {

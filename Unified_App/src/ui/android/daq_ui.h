@@ -47,7 +47,6 @@ public:
     void poll_status();
     bool changed_since_last();
     int get_height() override;
-    char full_path[path_size]; 
     char file_name[path_size/2]; 
     char file_name2[path_size/2]; 
 };

@@ -134,6 +134,8 @@ public:
         bool armed;
         int downsample_factor  = 1;
         daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
+        const static int PATH_SIZE=128;
+        char full_path[PATH_SIZE];
     };
 
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
@@ -244,8 +246,8 @@ public:
     // DAQ
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
-    void spawn_daq_thread(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char* filename);
-    void drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char * filename);
+    void spawn_daq_thread(int channel);
+    void drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2]);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
     bool poll_daq_status();
 

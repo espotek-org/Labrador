@@ -110,12 +110,12 @@ int librador_avr_debug(){
     return internal_librador_object->usb_driver->avrDebug();
 }
 
-int librador_daq(int channel, int numToGet, int interval_samples, usbCallHandler::daqUnitOptions units_sel[2], const char* filename)
+int librador_daq(int channel)
 {
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
 
-    internal_librador_object->usb_driver->spawn_daq_thread(channel, numToGet, interval_samples, units_sel, filename);
+    internal_librador_object->usb_driver->spawn_daq_thread(channel);
     return 1;
 }
 

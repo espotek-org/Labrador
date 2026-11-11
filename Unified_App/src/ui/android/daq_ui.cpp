@@ -41,8 +41,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     strcpy(user_path, "/Documents/Labrador");
     strcat(user_path, "/");
-    strcpy(full_path, storage_dir);
-    strcat(full_path, "/");
+    strcpy(settings.full_path, storage_dir);
+    strcat(settings.full_path, "/");
 
     ImGuiIO& io = ImGui::GetIO(); (void)io;
 #ifdef PLATFORM_ANDROID
@@ -88,8 +88,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     strcat(user_path, file_name);
     strcat(user_path, ".txt");// must have .txt suffix to allow mediascanner to index the file as a Document, put it in Recents
-    strcat(full_path, file_name);
-    strcat(full_path, ".txt");// must have .txt suffix to allow mediascanner to index the file as a Document, put it in Recents
+    strcat(settings.full_path, file_name);
+    strcat(settings.full_path, ".txt");// must have .txt suffix to allow mediascanner to index the file as a Document, put it in Recents
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.f, 0.f));
     ImGui::SameLine();
     ImGui::PopStyleVar();
@@ -219,11 +219,11 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
             if(doA||doB)
                 daq_converting_and_saving = true;
             if(doA && doB)
-                librador_daq(3, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
+                librador_daq(3);
             else if(doA)
-                librador_daq(1, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
+                librador_daq(1);
             else if(doB)
-                librador_daq(2, 1e3*(settings.duration * sample_rate_base) / settings.downsample_factor, settings.downsample_factor, settings.units_sel, full_path);
+                librador_daq(2);
         }
     } else if (daq_control_sel == daqControlOptions::Triggered) {
         if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
