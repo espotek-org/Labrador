@@ -201,8 +201,6 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::EndCombo();
     }
     INDENTRIGHT
-    bool disabled = daq_thread_active || !(settings.doA || settings.doB) || settings.duration == 0.f;
-    ImGui::BeginDisabled(disabled);
     if(timer_on) {
         timer += io.DeltaTime;
     } else if(timer >= settings.duration) {
@@ -210,6 +208,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         timer = -1.f;
     }
     if(settings.control_sel == usbCallHandler::daqControlOptions::Manual){
+        ImGui::BeginDisabled(daq_thread_active || !(settings.doA || settings.doB) || settings.duration == 0.f);
         bool begin_daq = false;
         if(ImGui::Button("Begin")) {
             timer_on = true;
@@ -225,12 +224,11 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
             daq_thread_active = true;
             librador_daq(end_daq ? 0.f : settings.duration);
         }
+        ImGui::EndDisabled();
     } else if (settings.control_sel == usbCallHandler::daqControlOptions::Triggered) {
-        if(disabled) ImGui::EndDisabled();
         if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
             settings.armed = !settings.armed;
         }
-        ImGui::BeginDisabled(disabled);
         ImGui::SameLine();
         ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("-0.000 st0:").x - style.CellPadding.x - style.ItemInnerSpacing.x,ImGui::GetCursorScreenPos().y));
@@ -238,7 +236,6 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         settings.pre_trigger_time = ImMin(0.f, settings.pre_trigger_time);
         SKOIA;
     }
-    ImGui::EndDisabled();
     ImGui::EndDisabled(); // !dir_initiated
 
     ImGui::EndGroup();
