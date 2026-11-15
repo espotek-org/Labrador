@@ -22,9 +22,6 @@ class daqUI : public UI_tile
     bool changed = false;
     usbCallHandler::daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
     usbCallHandler::daq_settings settings;
-    enum daqControlOptions {Manual, Triggered, QUANT};
-    const static char* daq_control_labels[];
-    daqControlOptions daq_control_sel = daqControlOptions::Manual;
     
     int ch_sel = 1;
     bool daq_thread_active = false;

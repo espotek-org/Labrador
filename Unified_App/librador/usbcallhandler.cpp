@@ -396,6 +396,7 @@ void LIBUSB_CALL bulkCallback(struct libusb_transfer * transfer){
 }
 
 const char* usbCallHandler::daq_unit_labels[] = {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
+const char* usbCallHandler::daq_control_labels[] = {"Manual", "Triggered"};
 
 // it makes sense to call this iso_polling_function because we only use libusb's asynchronous API for isochronous transfers
 std::atomic<uint32_t> g_ctrl_req_counts[256];

@@ -14,7 +14,6 @@
 #endif
 
 
-const char* daqUI::daq_control_labels[] = {"Manual", "Triggered"};
 void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 {
     static bool first_time = true;
@@ -190,13 +189,13 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     bool doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(2);
     INDENTRIGHT
 
-    if(ImGui::BeginCombo("##daq_control_combo", daq_control_labels[daq_control_sel])) {
+    if(ImGui::BeginCombo("##daq_control_combo", usbCallHandler::daq_control_labels[settings.control_sel])) {
         ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,1.0);
         ImGui::Selectable("Control:", false, ImGuiSelectableFlags_Disabled);
         ImGui::PopStyleVar();
-        for(int n=0; n < daqControlOptions::QUANT; n++) {
-            if(ImGui::Selectable(daq_control_labels[n], n==daq_control_sel)) {
-                daq_control_sel = (daqControlOptions) n;
+        for(int n=0; n < usbCallHandler::daqControlOptions::QUANT2; n++) {
+            if(ImGui::Selectable(usbCallHandler::daq_control_labels[n], n==settings.control_sel)) {
+                settings.control_sel = (usbCallHandler::daqControlOptions) n;
             }
         }
         ImGui::EndCombo();
@@ -209,7 +208,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         timer_on = false;
         timer = -1.f;
     }
-    if(daq_control_sel == daqControlOptions::Manual){
+    if(settings.control_sel == usbCallHandler::daqControlOptions::Manual){
         bool begin_daq = false;
         if(ImGui::Button("Begin")) {
             timer_on = true;
@@ -230,7 +229,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
             else if(doB)
                 librador_daq(2, end_daq ? 0.f : settings.duration);
         }
-    } else if (daq_control_sel == daqControlOptions::Triggered) {
+    } else if (settings.control_sel == usbCallHandler::daqControlOptions::Triggered) {
         if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
             settings.armed = !settings.armed;
         }

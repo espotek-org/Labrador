@@ -128,16 +128,17 @@ class usbCallHandler
 {
 public:
     enum daqUnitOptions {Volts, ADC, Bits, None, QUANT};
+    enum daqControlOptions {Manual, Triggered, QUANT2};
     struct daq_settings {
         float duration;
         float pre_trigger_time = -0.003;
         bool armed;
         int downsample_factor  = 1;
-        daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
+        daqUnitOptions units_sel[2] = {daqUnitOptions::None, daqUnitOptions::None};
+        daqControlOptions control_sel = daqControlOptions::Manual;
         const static int PATH_SIZE=128;
         char full_path[PATH_SIZE];
     };
-
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
     ~usbCallHandler();
     int setup_usb_control(int file_descriptor);
@@ -244,12 +245,15 @@ public:
 #endif
 
     // DAQ
+    const static char* daq_control_labels[];
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
     void spawn_daq_thread(int channel, float wait_time);
     void drive_daq(int channel, float wait_time);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
     bool poll_daq_status();
+
+
 
 private:
 
@@ -388,7 +392,6 @@ private:
     void free_transfers();
     void rearm_or_retire(struct libusb_transfer *transfer);
     void iso_polling_function(libusb_context *ctx);
-
 
     std::atomic<bool> iso_thread_shutdown_requested = false;
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
