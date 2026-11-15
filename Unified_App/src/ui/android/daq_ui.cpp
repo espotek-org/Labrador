@@ -203,7 +203,9 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     }
     INDENTRIGHT
     ImGui::BeginDisabled(daq_thread_active || !(doA || doB) || settings.duration == 0.f);
-    if(timer >= settings.duration) {
+    if(timer_on) {
+        timer += io.DeltaTime;
+    } else if(timer >= settings.duration) {
         timer_on = false;
         timer = -1.f;
     }
@@ -213,8 +215,6 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
             timer_on = true;
             timer = 0.f;
             begin_daq = true;
-        } else if(timer_on) {
-            timer += io.DeltaTime;
         }
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
@@ -233,9 +233,6 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     } else if (daq_control_sel == daqControlOptions::Triggered) {
         if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
             settings.armed = !settings.armed;
-        }
-        if(timer_on) {
-            timer += io.DeltaTime;
         }
         ImGui::SameLine();
         ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
