@@ -11,7 +11,7 @@
 /// recent few seconds of data, so "recording" means dumping the trailing
 /// window: librador_daq snapshots the buffer and writes the last
 /// (duration x sample rate) samples on its own thread;
-/// librador_poll_daq_status() reports when that thread has finished.
+/// librador_poll_daq_thread_status() reports when that thread has finished.
 /// </summary>
 class DAQControl : public ControlWidget
 {
@@ -43,7 +43,7 @@ public:
 		// poll every frame while active, flash "Saved" once it goes idle)
 		if (recording)
 		{
-			recording = librador_poll_daq_status();
+			recording = librador_poll_daq_thread_status();
 			if (!recording)
 				saved_flash = 1.0f; // linger period, mirrors daq_ui's timer2
 		}

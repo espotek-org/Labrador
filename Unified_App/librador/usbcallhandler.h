@@ -133,10 +133,10 @@ public:
         float duration;
         float pre_trigger_time = -0.003;
         bool armed;
-        int downsample_factor  = 1;
+        int downsample_factor = 1;
         daqUnitOptions units_sel[2] = {daqUnitOptions::None, daqUnitOptions::None};
         daqControlOptions control_sel = daqControlOptions::Manual;
-        const static int PATH_SIZE=128;
+        const static int PATH_SIZE = 128;
         char full_path[PATH_SIZE];
     };
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
@@ -251,9 +251,8 @@ public:
     void spawn_daq_thread(int channel, float wait_time);
     void drive_daq(int channel, float wait_time);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
-    bool poll_daq_status();
-
-
+    bool poll_daq_thread_status();
+    bool getDaqArmed();
 
 private:
 

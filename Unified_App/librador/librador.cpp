@@ -495,6 +495,12 @@ void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_tran
     if(!internal_librador_object) return;
     return internal_librador_object->usb_driver->setDaqSettings(new_daq_settings);
 }
+
+bool librador_get_daq_armed()
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->getDaqArmed();
+}
  
 char * librador_get_uart_string(int channel, bool* parity_check)
 {
@@ -613,10 +619,10 @@ bool librador_iso_thread_is_active()
     return internal_librador_object->usb_driver->isoThreadIsActive();
 }
 
-bool librador_poll_daq_status()
+bool librador_poll_daq_thread_status()
 {
     if(!internal_librador_object) return false;
-    return internal_librador_object->usb_driver->poll_daq_status();
+    return internal_librador_object->usb_driver->poll_daq_thread_status();
 }
 
 

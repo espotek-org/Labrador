@@ -387,7 +387,7 @@ void o1buffer::checkTriggered(int mostRecentAddress) {
     } 
 }
 
-int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq, bool* single_shot_reached, int* trigger_delay_out) {
+int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq, bool* triggered, bool* single_shot_reached, int* trigger_delay_out) {
     int tempAddress = mostRecentAddress - delay_samples;
     if((m_trigger_settings.trigger_type == TriggerType::Disabled) || (m_virtual_transform_settings.is_paused) || daq)
         return delay_samples;
@@ -397,6 +397,7 @@ int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
         if(m_is_triggered[tempAddress])
         {
+            *triggered = true;
             if(m_trigger_settings.is_single_shot)
             {
                 if(!(single_shot_reached == nullptr)) {
@@ -433,9 +434,9 @@ int o1buffer::setPaused(bool is_paused, int mostRecentAddressDelta, bool hard){
     return 0;
 }
 
-void o1buffer::copy_to_daq(){
+void o1buffer::copy_to_daq(int mostRecentAddressDelta){
     // caller should hold a mutex protection on 'buffer' access
-    mostRecentAddressDAQ = mostRecentAddress;
+    mostRecentAddressDAQ = mostRecentAddress + mostRecentAddressDelta;
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
 
