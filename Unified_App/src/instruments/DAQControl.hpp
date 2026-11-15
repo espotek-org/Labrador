@@ -135,7 +135,7 @@ public:
 				    {
 					    strcat(settings.full_path,".txt");
 				    }
-				    int error = librador_daq(channel);
+				    int error = librador_daq(channel, 0.f);
 				    if (error == 1) // librador_daq returns 1 on success
 				    {
 					    recording = true;

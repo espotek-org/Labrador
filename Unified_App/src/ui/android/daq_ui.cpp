@@ -202,28 +202,33 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::EndCombo();
     }
     INDENTRIGHT
-    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || settings.duration == 0.f);
+    ImGui::BeginDisabled(daq_thread_active || !(doA || doB) || settings.duration == 0.f);
+    if(timer >= settings.duration) {
+        timer_on = false;
+        timer = -1.f;
+    }
     if(daq_control_sel == daqControlOptions::Manual){
+        bool begin_daq = false;
         if(ImGui::Button("Begin")) {
             timer_on = true;
             timer = 0.f;
+            begin_daq = true;
         } else if(timer_on) {
             timer += io.DeltaTime;
         }
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
 
-        if(ImGui::Button("End") || (timer >= settings.duration)) {
-            timer_on = false;
-            timer = -1.f;
-            if(doA||doB)
-                daq_converting_and_saving = true;
+        bool end_daq = ImGui::Button("End");
+
+        if(begin_daq || end_daq) {
+            daq_thread_active = true;
             if(doA && doB)
-                librador_daq(3);
+                librador_daq(3, end_daq ? 0.f : settings.duration);
             else if(doA)
-                librador_daq(1);
+                librador_daq(1, end_daq ? 0.f : settings.duration);
             else if(doB)
-                librador_daq(2);
+                librador_daq(2, end_daq ? 0.f : settings.duration);
         }
     } else if (daq_control_sel == daqControlOptions::Triggered) {
         if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
@@ -280,8 +285,8 @@ void daqUI::init_file_dir()
 
 void daqUI::poll_status()
 {
-    if(daq_converting_and_saving) {
-        daq_converting_and_saving = librador_poll_daq_status();
+    if(daq_thread_active) {
+        daq_thread_active = librador_poll_daq_status();
         daq_finished = true;
     }
 }

@@ -828,12 +828,9 @@ int usbCallHandler::avrDebug(void){
     return 0;
 }
 
-void usbCallHandler::spawn_daq_thread(int channel) {
-    float sample_rate_base = !get_ch_enabled(channel) ? 0 : get_samples_per_second();
-    int numToGet = (m_daq_settings.duration * sample_rate_base) / m_daq_settings.downsample_factor;
-
+void usbCallHandler::spawn_daq_thread(int channel, float wait_time) {
     daq_thread_active = true;
-    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel);
+    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, wait_time);
     daq_thread_active = false;
 }
 
@@ -894,7 +891,8 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
     }
 }
 
-void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2]) {
+void usbCallHandler::drive_daq(int channel, float wait_time) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(int(wait_time * 1000)));
     LIBRADOR_LOG(LOG_DEBUG, "filepath: %s", m_daq_settings.full_path);
     SDL_IOStream* iostream = open_file(m_daq_settings.full_path);
     buffer_read_write_mutex.lock(); 
@@ -911,13 +909,17 @@ void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, 
     buffer_read_write_mutex.unlock(); 
 
     if((channel == 1) || (channel == 3)) {
-        daq_for_channel(1, numToGet, interval_samples, units_sel[0], iostream);
+        float sample_rate_base = !get_ch_enabled(1) ? 0 : get_samples_per_second();
+        int numToGet = (m_daq_settings.duration * sample_rate_base) / m_daq_settings.downsample_factor;
+        daq_for_channel(1, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[0], iostream);
     }
     if(channel == 3) {
         SDL_IOprintf(iostream, "\n");
     }
     if((channel == 2) || (channel == 3)) {
-        daq_for_channel(2, numToGet, interval_samples, units_sel[1], iostream);
+        float sample_rate_base = !get_ch_enabled(2) ? 0 : get_samples_per_second();
+        int numToGet = (m_daq_settings.duration * sample_rate_base) / m_daq_settings.downsample_factor;
+        daq_for_channel(2, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[1], iostream);
     }
 
     SDL_CloseIO(iostream);

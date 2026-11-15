@@ -246,8 +246,8 @@ public:
     // DAQ
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
-    void spawn_daq_thread(int channel);
-    void drive_daq(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2]);
+    void spawn_daq_thread(int channel, float wait_time);
+    void drive_daq(int channel, float wait_time);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
     bool poll_daq_status();
 

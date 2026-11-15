@@ -27,7 +27,7 @@ class daqUI : public UI_tile
     daqControlOptions daq_control_sel = daqControlOptions::Manual;
     
     int ch_sel = 1;
-    bool daq_converting_and_saving = false;
+    bool daq_thread_active = false;
     bool daq_finished = false;
     float timer = -1.f;
     float timer2 = -1.f;
