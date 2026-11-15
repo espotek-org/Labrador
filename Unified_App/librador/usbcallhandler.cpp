@@ -829,9 +829,9 @@ int usbCallHandler::avrDebug(void){
     return 0;
 }
 
-void usbCallHandler::spawn_daq_thread(int channel, float wait_time) {
+void usbCallHandler::spawn_daq_thread(float wait_time) {
     daq_thread_active = true;
-    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, wait_time);
+    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, wait_time);
     daq_thread_active = false;
 }
 
@@ -892,32 +892,32 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
     }
 }
 
-void usbCallHandler::drive_daq(int channel, float wait_time) {
+void usbCallHandler::drive_daq(float wait_time) {
     std::this_thread::sleep_for(std::chrono::milliseconds(int(wait_time * 1000)));
     LIBRADOR_LOG(LOG_DEBUG, "filepath: %s", m_daq_settings.full_path);
     SDL_IOStream* iostream = open_file(m_daq_settings.full_path);
     int backsamples = abs(m_daq_settings.pre_trigger_time) * get_samples_per_second();
     buffer_read_write_mutex.lock(); 
-    if((channel == 1) || (channel == 3)) {
+    if(m_daq_settings.doA) {
         if(deviceMode==6) {
             internal_o1_buffer_750->copy_to_daq(-backsamples);
         } else {
             internal_o1_buffer_375_CHA->copy_to_daq(-backsamples);
         }
     }
-    if((channel == 2) || (channel == 3)) {
+    if(m_daq_settings.doB) {
         internal_o1_buffer_375_CHB->copy_to_daq(-backsamples);
     }
     buffer_read_write_mutex.unlock(); 
 
     int numToGet = (m_daq_settings.duration * get_samples_per_second()) / m_daq_settings.downsample_factor;
-    if((channel == 1) || (channel == 3)) {
+    if(m_daq_settings.doA) {
         daq_for_channel(1, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[0], iostream);
     }
-    if(channel == 3) {
+    if(m_daq_settings.doA && m_daq_settings.doB) {
         SDL_IOprintf(iostream, "\n");
     }
-    if((channel == 2) || (channel == 3)) {
+    if(m_daq_settings.doB) {
         daq_for_channel(2, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[1], iostream);
     }
 
@@ -980,7 +980,7 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     if(triggered && m_daq_settings.armed && (m_daq_settings.control_sel == daqControlOptions::Triggered))
     {
         m_daq_settings.armed = false;
-        spawn_daq_thread(   , 0.f);
+        spawn_daq_thread(0.f);
     }
 
     return temp_to_return;

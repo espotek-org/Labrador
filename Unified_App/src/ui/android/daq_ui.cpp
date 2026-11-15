@@ -185,8 +185,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
     settings.downsample_factor = ImMax(ds,u8_one);
-    bool doA = (settings.units_sel[0] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(1);
-    bool doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(2);
+    settings.doA = (settings.units_sel[0] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(1);
+    settings.doB = (settings.units_sel[1] != usbCallHandler::daqUnitOptions::None) && librador_get_ch_enabled(2);
     INDENTRIGHT
 
     if(ImGui::BeginCombo("##daq_control_combo", usbCallHandler::daq_control_labels[settings.control_sel])) {
@@ -201,7 +201,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::EndCombo();
     }
     INDENTRIGHT
-    bool disabled = daq_thread_active || !(doA || doB) || settings.duration == 0.f;
+    bool disabled = daq_thread_active || !(settings.doA || settings.doB) || settings.duration == 0.f;
     ImGui::BeginDisabled(disabled);
     if(timer_on) {
         timer += io.DeltaTime;
@@ -223,12 +223,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
         if(begin_daq || end_daq) {
             daq_thread_active = true;
-            if(doA && doB)
-                librador_daq(3, end_daq ? 0.f : settings.duration);
-            else if(doA)
-                librador_daq(1, end_daq ? 0.f : settings.duration);
-            else if(doB)
-                librador_daq(2, end_daq ? 0.f : settings.duration);
+            librador_daq(end_daq ? 0.f : settings.duration);
         }
     } else if (settings.control_sel == usbCallHandler::daqControlOptions::Triggered) {
         if(disabled) ImGui::EndDisabled();

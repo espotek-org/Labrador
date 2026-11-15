@@ -138,6 +138,8 @@ public:
         daqControlOptions control_sel = daqControlOptions::Manual;
         const static int PATH_SIZE = 128;
         char full_path[PATH_SIZE];
+        bool doA;
+        bool doB;
     };
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
     ~usbCallHandler();
@@ -248,8 +250,8 @@ public:
     const static char* daq_control_labels[];
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
-    void spawn_daq_thread(int channel, float wait_time);
-    void drive_daq(int channel, float wait_time);
+    void spawn_daq_thread(float wait_time);
+    void drive_daq(float wait_time);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
     bool poll_daq_thread_status();
     bool getDaqArmed();

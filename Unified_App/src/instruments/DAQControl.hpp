@@ -108,22 +108,21 @@ public:
 		ImGui::TextColored(
 		    constants::GRAY_TEXT, "%d samples per channel", numToGet);
 
-		bool do_a = record_a && chActive(1);
-		bool do_b = record_b && chActive(2);
+		settings.doA = record_a && chActive(1);
+		settings.doB = record_b && chActive(2);
 
-		ImGui::BeginDisabled(!(do_a || do_b) || settings.duration == 0.0f);
+		ImGui::BeginDisabled(!(settings.doA || settings.doB) || settings.duration == 0.0f);
 		if (ImGui::Button("Start##daq"))
 		{
 			// librador_daq channel encoding (see usbcallhandler drive_daq):
 			// 1 = CH A, 2 = CH B, 3 = both
-			int channel = (do_a ? 1 : 0) | (do_b ? 2 : 0);
 			dialog_open = true;
 			// Async save dialog; the callback runs on the main thread during
 			// a later frame (PumpFileDialogResults), so start the DAQ inside
 			// it. TODO(mobile layout): Android needs Brent's documents-dir
 			// flow instead of a native save dialog.
 			ShowSaveFileDialog("txt",
-			    [this, channel](const char* path) {
+			    [this](const char* path) {
 				    dialog_open = false;
 				    if (!path)
 					    return; // user cancelled
@@ -135,7 +134,7 @@ public:
 				    {
 					    strcat(settings.full_path,".txt");
 				    }
-				    int error = librador_daq(channel, 0.f);
+				    int error = librador_daq(0.f);
 				    if (error == 1) // librador_daq returns 1 on success
 				    {
 					    recording = true;

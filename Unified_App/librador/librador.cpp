@@ -110,12 +110,12 @@ int librador_avr_debug(){
     return internal_librador_object->usb_driver->avrDebug();
 }
 
-int librador_daq(int channel, float wait_time)
+int librador_daq(float wait_time)
 {
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
 
-    internal_librador_object->usb_driver->spawn_daq_thread(channel, wait_time);
+    internal_librador_object->usb_driver->spawn_daq_thread(wait_time);
     return 1;
 }
 
