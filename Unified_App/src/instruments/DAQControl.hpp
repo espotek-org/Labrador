@@ -228,8 +228,8 @@ private:
 	float effectiveRate_kSa(int ch) const
 	{
         float base
-            = !librador_get_ch_enabled(ch) ? 0.0f : librador_get_samples_per_second()/1e3;
-		float rate = base * (librador_get_logic_enabled(ch) ? 8.0f : 1.0f);
+            = !chActive(ch) ? 0.0f : librador_get_samples_per_second()/1e3;
+		float rate = base * (chIsLogic(ch) ? 8.0f : 1.0f);
 		return rate / (float)settings.downsample_factor;
 	}
 

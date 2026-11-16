@@ -13,12 +13,14 @@ public:
     bool scope_enable[2] = {true,false};
     void draw(float width, inputsUI* inputs_ui = nullptr) override;
     bool changed_since_last();
+    bool ch_enabled(int ch);
     enum Mode {Ch1Scope,ScopeLogic,ScopeScope,Ch1Logic,LogicLogic,None,Scope750,Multimeter};
     Mode mode = Mode::Ch1Scope;
     bool mm = false; //multimeter
     bool logic_on();
     bool scopelogic_mode();
     int get_height() override;
+    bool logic_AB_enabled(int ch);
 };
 
 #endif // INPUTSUI_H

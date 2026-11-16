@@ -143,8 +143,6 @@ LIBRADORSHARED_EXPORT bool librador_get_daq_armed();
 
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
-LIBRADORSHARED_EXPORT bool librador_get_ch_enabled(int ch);
-LIBRADORSHARED_EXPORT bool librador_get_logic_enabled(int ch);
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);
 LIBRADORSHARED_EXPORT void librador_set_i2c_is_decoding(bool new_decode_on);
 LIBRADORSHARED_EXPORT char * librador_get_uart_string(int ch, bool* parity_check);

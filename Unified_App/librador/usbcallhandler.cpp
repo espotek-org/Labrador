@@ -1388,46 +1388,6 @@ double usbCallHandler::get_samples_per_second(){
     }
 }
 
-bool usbCallHandler::get_ch_enabled(int ch)
-{
-    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    switch(deviceMode){
-        case 0:
-        case 3:
-        case 6:
-        case 7:
-            return ch==1;
-        case 1:
-        case 2:
-        case 4:
-            return true;
-        case 5:
-            return false;
-        default:
-            return false;
-    }
-}
-
-bool usbCallHandler::get_logic_enabled(int ch)
-{
-    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    switch(deviceMode){
-        case 0:
-        case 2:
-        case 5:
-        case 6:
-        case 7:
-            return false;
-        case 1:
-            return ch==2;
-        case 3:
-            return ch==1;
-        case 4:
-            return true;
-        default:
-            return false;
-    }
-}
 
 int usbCallHandler::set_synchronous_pause_state(bool newState){
     if(newState && !synchronous_pause_state){
