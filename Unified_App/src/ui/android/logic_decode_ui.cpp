@@ -55,7 +55,7 @@ float logicDecodeUI::draw_grabber(float grabber_height, const char * label, floa
             ImGui::PushID(k);
             ImGui::SetCursorScreenPos(positions[k]);
             if(k==0) {
-                ImGui::PushItemWidth(ImGui::CalcTextSize(" A ").x + 2*style.FramePadding.x);
+                ImGui::PushItemWidth(ImGui::CalcTextSize(" 1 ").x + 2*style.FramePadding.x);
                 ImGui::LabelText("##console_ch_label"," %c ",chAB[ch-1]);
                 p0 = ImGui::GetItemRectMin() + style.FramePadding;
                 p1 = ImGui::GetItemRectMax() - style.FramePadding;

@@ -58,12 +58,12 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         }
 
         bool scope_checkbox_enable[2] = {
-            !logic_enable[1] && !mm,
-            scope_enable[0] && !(logic_enable[0]) && !scope750
+            !logic_enable[0] && !mm,
+            scope_enable[0] && !logic_enable[0] && !logic_enable[1] && !scope750
         };
         bool logic_checkbox_enable[2] = {
-            !scope_enable[1] && !scope750 && !mm,
-            logic_enable[0] && !scope_enable[0]
+            !scope_enable[0],
+            !scope_enable[1] && !scope750 && !mm && (scope_enable[0] || logic_enable[0])
         };
 
         bool checkbox_enable[2][2] = {
@@ -115,7 +115,7 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImVec2 row4_pos = row3_pos + ImVec2(0.f,row_height);
 
     bool* checkbox_bool[2] = {&scope750, &mm};
-    bool checkbox_enable[2] = {scope_enable[0] && !(scope_enable[1] || logic_enable[0]), (!scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !logic_enable[1])};
+    bool checkbox_enable[2] = {scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !logic_enable[1], (!scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !logic_enable[1])};
     ImVec2 positions[2] = 
     {
         row3_pos + center_checkbox_delta(col_width, style),
@@ -150,20 +150,13 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         update_device_mode();
 }
 
-bool inputsUI::logic_AB_enabled(int ch)
+bool inputsUI::logic_enabled(int ch)
 {
-    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    if(mode == Mode::ScopeLogic)
-        return ch==2;
-    else if (mode == Mode::Multimeter)
-        return false;
-    else
-        return logic_enable[ch-1];
+    return logic_enable[ch-1];
 }
 
 bool inputsUI::ch_enabled(int ch)
 {
-    // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
     if(mode == Mode::ScopeLogic)
         return true;
     else if (mode == Mode::Multimeter)
@@ -204,9 +197,9 @@ int inputsUI::get_height()
 
 void inputsUI::update_device_mode()
 {
-    if(scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !scope750)
+    if(scope_enable[0] && !scope_enable[1] && !logic_enable[1] && !scope750)
         mode = Mode::Ch1Scope;
-    else if (scope_enable[0] && logic_enable[0])
+    else if (scope_enable[0] && logic_enable[1])
         mode = Mode::ScopeLogic;
     else if (scope_enable[0] && scope_enable[1])
         mode = Mode::ScopeScope;
