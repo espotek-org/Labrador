@@ -829,22 +829,62 @@ int usbCallHandler::avrDebug(void){
     return 0;
 }
 
-void usbCallHandler::spawn_daq_thread(float wait_time) {
-    daq_thread_active = true;
-    daq_thread = new std::thread(&usbCallHandler::drive_daq, this, wait_time);
-    daq_thread_active = false;
+bool usbCallHandler::spawn_daq_thread(float wait_time) {
+    bool success;
+    daq_status_mutex.lock();
+    if(daq_status == daqStatus::On) {
+        success = false;
+    } else {
+        daq_status = daqStatus::On;
+        daq_thread = new std::thread(&usbCallHandler::drive_daq, this, wait_time);
+        success = true;
+    }
+    daq_status_mutex.unlock();
+    return success;
 }
 
-bool usbCallHandler::poll_daq_thread_status() {
-    if(daq_thread_active) {
-        return true;
-    } else {
+usbCallHandler::daqStatus usbCallHandler::poll_daq_thread_status() {
+    daqStatus to_return;
+    daq_status_mutex.lock();
+    if(daq_status == daqStatus::Off) {
         if(daq_thread && daq_thread->joinable()) {
             daq_thread->join();
             daq_thread = nullptr;
         }
-        return false;
     }
+    to_return = daq_status;
+    daq_status_mutex.unlock();
+    return to_return;
+}
+
+bool usbCallHandler::disarm_daq() {
+    bool success;
+    daq_status_mutex.lock();
+    if(daq_status == daqStatus::On) {
+        success = false;
+    } else if (daq_status == daqStatus::Off) {
+        success = true;
+    } else if (daq_status == daqStatus::Armed) {
+        daq_status = daqStatus::Off;
+        success = true;
+    }
+    daq_status_mutex.unlock();
+    return success;
+}
+
+bool usbCallHandler::arm_daq() {
+    bool success;
+    daq_status_mutex.lock();
+    if(daq_status == daqStatus::On) {
+        success = false;
+    } else if (daq_status == daqStatus::Off) {
+        daq_status = daqStatus::Armed;
+        success = true;
+    } else if (daq_status == daqStatus::Armed) {
+        success = true;
+    }
+    daq_status_mutex.unlock();
+    return success;
 }
 
 void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions unit_sel, SDL_IOStream* iostream) {
@@ -925,6 +965,9 @@ void usbCallHandler::drive_daq(float wait_time) {
 
     if(librador_get_host_hooks().daq_file_written)
         librador_get_host_hooks().daq_file_written(m_daq_settings.full_path);
+    daq_status_mutex.lock();
+    daq_status = daqStatus::Off;
+    daq_status_mutex.unlock();
 }
 
 std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq) {
@@ -977,9 +1020,11 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     }
     if(!daq)
         buffer_read_write_mutex.unlock();
-    if(triggered && m_daq_settings.armed && (m_daq_settings.control_sel == daqControlOptions::Triggered))
+    daq_status_mutex.lock();
+    bool daq_armed = daq_status == daqStatus::Armed;
+    daq_status_mutex.unlock();
+    if(triggered && daq_armed && (m_daq_settings.control_sel == daqControlOptions::Triggered))
     {
-        m_daq_settings.armed = false;
         spawn_daq_thread(0.f);
     }
 
@@ -1443,6 +1488,7 @@ void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_
 {
     setSettingsForChannel(channel, new_virtual_transform_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setVirtualTransformSettings);
 }
+
 void usbCallHandler::setDaqSettings(usbCallHandler::daq_settings new_daq_settings)
 {
     m_daq_settings = new_daq_settings;
@@ -1909,8 +1955,3 @@ int usbCallHandler::desktop_gobindar_recover(const char* hex_path){
     return desktop_flash_firmware(hex_path);
 }
 #endif
-
-bool usbCallHandler::getDaqArmed()
-{
-    return m_daq_settings.armed;
-}

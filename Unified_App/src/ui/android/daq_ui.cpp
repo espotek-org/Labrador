@@ -69,19 +69,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         SDL_SetNumberProperty(*propsIme, SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER, 2|2002);
     }
 #endif
-    if(daq_finished) {
-        daq_finished = false;
-        timer2 = 1;
-        strcpy(file_name2, file_name);
-    }
-    if(timer2 > 0) {
-        timer2 -= io.DeltaTime;
-        if(timer2 > 0) {
-            strcpy(file_name, "Saved");
-        } else {
-            strcpy(file_name, file_name2);
-        }
-    } else if(strcmp(file_name,"")==0 || strstr(file_name,"/")!=nullptr) {
+    if(strcmp(file_name,"")==0 || strstr(file_name,"/")!=nullptr) {
         strcpy(file_name, "filename");
     }
 
@@ -203,15 +191,15 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     INDENTRIGHT
     if(timer_on) {
         timer += io.DeltaTime;
-    } else if(timer >= settings.duration) {
+    }
+    if(timer >= settings.duration) {
         timer_on = false;
         timer = -1.f;
     }
     if(settings.control_sel == usbCallHandler::daqControlOptions::Manual){
-        ImGui::BeginDisabled(daq_thread_active || !(settings.doA || settings.doB) || settings.duration == 0.f);
+        ImGui::BeginDisabled((status == usbCallHandler::daqStatus::On) || !(settings.doA || settings.doB) || settings.duration == 0.f);
         bool begin_daq = false;
         if(ImGui::Button("Begin")) {
-            timer_on = true;
             timer = 0.f;
             begin_daq = true;
         }
@@ -220,14 +208,21 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
         bool end_daq = ImGui::Button("End");
 
+        bool success = false;
         if(begin_daq || end_daq) {
-            daq_thread_active = true;
-            librador_daq(end_daq ? 0.f : settings.duration);
+            success = librador_daq(end_daq ? 0.f : settings.duration);
+        }
+        if(success && begin_daq) {
+            timer_on = true;
         }
         ImGui::EndDisabled();
     } else if (settings.control_sel == usbCallHandler::daqControlOptions::Triggered) {
-        if(ImGui::Button(!settings.armed ? "Arm" : "Disarm")) {
-            settings.armed = !settings.armed;
+        if(ImGui::Button(status==usbCallHandler::daqStatus::Armed ? "Disarm" : "Arm")) {
+            if(status==usbCallHandler::daqStatus::Armed) {
+                librador_disarm_daq();
+            } else {
+                librador_arm_daq();
+            }
         }
         ImGui::SameLine();
         ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
@@ -276,16 +271,7 @@ void daqUI::init_file_dir()
 
 void daqUI::poll_status()
 {
-    // for triggered daq case: usbcallhandler detects a trigger, initiates daq,
-    // and sets 'armed' to false
-    if(settings.armed && !librador_get_daq_armed()) { 
-        daq_thread_active = true;
-        settings.armed = false;
-    }
-    if(daq_thread_active) {
-        daq_thread_active = librador_poll_daq_thread_status();
-        daq_finished = true;
-    }
+    status = librador_poll_daq_thread_status();
 }
 
 int daqUI::get_height()

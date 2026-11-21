@@ -115,8 +115,8 @@ int librador_daq(float wait_time)
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
 
-    internal_librador_object->usb_driver->spawn_daq_thread(wait_time);
-    return 1;
+    bool success = internal_librador_object->usb_driver->spawn_daq_thread(wait_time);
+    return success;
 }
 
 double librador_get_samples_per_second()
@@ -484,12 +484,6 @@ void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_tran
     return internal_librador_object->usb_driver->setDaqSettings(new_daq_settings);
 }
 
-bool librador_get_daq_armed()
-{
-    if(!internal_librador_object) return false;
-    return internal_librador_object->usb_driver->getDaqArmed();
-}
- 
 char * librador_get_uart_string(int channel, bool* parity_check)
 {
     if(!internal_librador_object) return nullptr;
@@ -607,10 +601,20 @@ bool librador_iso_thread_is_active()
     return internal_librador_object->usb_driver->isoThreadIsActive();
 }
 
-bool librador_poll_daq_thread_status()
+usbCallHandler::daqStatus librador_poll_daq_thread_status()
 {
-    if(!internal_librador_object) return false;
+    if(!internal_librador_object) return usbCallHandler::daqStatus::Off;
     return internal_librador_object->usb_driver->poll_daq_thread_status();
 }
 
+bool librador_disarm_daq()
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->disarm_daq();
+}
 
+bool librador_arm_daq()
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->arm_daq();
+}

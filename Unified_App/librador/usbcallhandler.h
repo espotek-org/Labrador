@@ -127,12 +127,12 @@ struct SDL_IOStream;
 class usbCallHandler
 {
 public:
+    enum daqStatus {Off, On, Armed};
     enum daqUnitOptions {Volts, ADC, Bits, None, QUANT};
     enum daqControlOptions {Manual, Triggered, QUANT2};
     struct daq_settings {
         float duration;
         float pre_trigger_time = -0.003;
-        bool armed;
         int downsample_factor = 1;
         daqUnitOptions units_sel[2] = {daqUnitOptions::None, daqUnitOptions::None};
         daqControlOptions control_sel = daqControlOptions::Manual;
@@ -141,6 +141,7 @@ public:
         bool doA;
         bool doB;
     };
+    daqStatus daq_status = daqStatus::Off;
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
     ~usbCallHandler();
     int setup_usb_control(int file_descriptor);
@@ -247,11 +248,13 @@ public:
     const static char* daq_control_labels[];
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
-    void spawn_daq_thread(float wait_time);
+    bool spawn_daq_thread(float wait_time);
     void drive_daq(float wait_time);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
-    bool poll_daq_thread_status();
-    bool getDaqArmed();
+    std::mutex daq_status_mutex;
+    daqStatus poll_daq_thread_status();
+    bool disarm_daq();
+    bool arm_daq();
 
 private:
 
@@ -394,7 +397,6 @@ private:
     std::atomic<bool> iso_thread_shutdown_requested = false;
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
     std::atomic<bool> iso_thread_active = false;
-    std::atomic<bool> daq_thread_active = false;
 
     daq_settings m_daq_settings;
 

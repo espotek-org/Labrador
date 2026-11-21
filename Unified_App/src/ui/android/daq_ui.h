@@ -22,12 +22,10 @@ class daqUI : public UI_tile
     bool changed = false;
     usbCallHandler::daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
     usbCallHandler::daq_settings settings;
+    usbCallHandler::daqStatus status = usbCallHandler::daqStatus::Off;
     
     int ch_sel = 1;
-    bool daq_thread_active = false;
-    bool daq_finished = false;
     float timer = -1.f;
-    float timer2 = -1.f;
     bool timer_on = false;
     int in_sample_rate;
     const ImU8 u8_one = 1;
@@ -45,7 +43,6 @@ public:
     bool changed_since_last();
     int get_height() override;
     char file_name[path_size/2]; 
-    char file_name2[path_size/2]; 
 };
 
 #endif // DAQUI_H

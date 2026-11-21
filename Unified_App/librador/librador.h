@@ -117,7 +117,9 @@ LIBRADORSHARED_EXPORT std::vector<double> * librador_get_analog_data_sincelast(i
 LIBRADORSHARED_EXPORT std::vector<double> * librador_get_digital_data(int channel, double timeWindow_seconds, int numToGet, double delay_seconds, bool daq = false);
 
 LIBRADORSHARED_EXPORT int librador_daq(float wait_time);
-LIBRADORSHARED_EXPORT bool librador_poll_daq_thread_status();
+LIBRADORSHARED_EXPORT usbCallHandler::daqStatus librador_poll_daq_thread_status();
+LIBRADORSHARED_EXPORT bool librador_disarm_daq();
+LIBRADORSHARED_EXPORT bool librador_arm_daq();
 
 LIBRADORSHARED_EXPORT std::vector<double> librador_get_time_array(double delay, double timeWindow_seconds, int n_samples);
 
@@ -139,8 +141,6 @@ LIBRADORSHARED_EXPORT void * librador_logger_get_userdata(void);
 LIBRADORSHARED_EXPORT void librador_set_trigger_settings(int ch, o1buffer::trigger_settings new_trigger_settings);
 LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buffer::virtual_transform_settings new_virtual_transform_settings);
 LIBRADORSHARED_EXPORT void librador_set_daq_settings(usbCallHandler::daq_settings new_daq_settings);
-LIBRADORSHARED_EXPORT bool librador_get_daq_armed();
-
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);
