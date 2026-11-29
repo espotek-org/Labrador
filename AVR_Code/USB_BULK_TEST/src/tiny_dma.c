@@ -77,19 +77,33 @@ void tiny_dma_apply_transport(void){
 	}
 }
 #endif
-void tiny_dma_flush(void){
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
+//Stops one DMA channel and puts it back in its reset state.
+//Writing CTRLA to zero does not stop a channel that is in the middle of a
+//burst: it stops when the burst ends, and until then RESET is ignored (it
+//can only be set on a disabled channel).  A channel that came through its
+//"reset" that way kept its settings and its transfer-complete flag.  After
+//iso6, which runs the ADC channels without their interrupt, that flag is
+//always set, so the next write that enabled the interrupt ran the handler
+//in the middle of tiny_dma_set_mode_X, and the handler enabled the channel
+//before its set-up was finished: the second ADC channel then ran a third of
+//a frame ahead of the first and copied the wrong byte until the next mode
+//set.  Interrupts are off for these few cycles so the handler cannot re-arm
+//the channel in between.  The wait is bounded; a burst is one byte.
+static void tiny_dma_stop_channel(DMA_CH_t *ch){
+	unsigned char i;
+	irqflags_t flags = cpu_irq_save();
+	ch->CTRLA = 0x00;
+	for(i = 0; (ch->CTRLA & DMA_CH_ENABLE_bm) && (i < 200); i++);
+	ch->CTRLA = DMA_CH_RESET_bm;
+	cpu_irq_restore(flags);
+}
 
-	DMA.CH1.CTRLA = 0x00;
-	DMA.CH1.CTRLA = DMA_CH_RESET_bm;
-	
-	DMA.CH2.CTRLA = 0x00;
-	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
-	
-	DMA.CH3.CTRLA = 0x00;
-	DMA.CH3.CTRLA = DMA_CH_RESET_bm;
-	
+void tiny_dma_flush(void){
+	tiny_dma_stop_channel(&DMA.CH0);
+	tiny_dma_stop_channel(&DMA.CH1);
+	tiny_dma_stop_channel(&DMA.CH2);
+	tiny_dma_stop_channel(&DMA.CH3);
+
 	b1_state = 0;
 	b2_state = 0;
 	usb_state = 0;
