@@ -764,7 +764,11 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
             LIBRADOR_LOG(LOG_WARNING, "Transfer not being rearmed!  %d armed transfers remaining\n", iso_thread_shutdown_remaining_transfers.load());
         }
     } else {
-        // Normal teardown: every in-flight transfer retires here once.
+        // Normal teardown: every in-flight transfer retires here once.  Any
+        // that were being held for a restart (hold_for_resync) retire with
+        // the first of them, since that restart is not going to happen.
+        iso_thread_shutdown_remaining_transfers -= iso6_resync_held;
+        iso6_resync_held = 0;
         iso_thread_shutdown_remaining_transfers--;
         LIBRADOR_LOG(LOG_DEBUG, "Transfer not being rearmed!  %d armed transfers remaining\n", iso_thread_shutdown_remaining_transfers.load());
     }
@@ -776,10 +780,19 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
 // start the alignment afresh, after every packet already queued, and they
 // are all submitted again in the order a new stream submits them, so the
 // endpoints start within a frame or two of each other as they do at a
-// stream's start.  A held transfer counts as retired, so a teardown in the
-// meantime finishes when the ones still in flight retire.
+// stream's start.
+//
+// A held transfer stays counted as armed.  The polling thread leaves when
+// iso_thread_shutdown_remaining_transfers reaches zero, and these callbacks
+// run on whichever thread is handling libusb's events, which is the caller's
+// own thread while it is inside a synchronous control transfer.  When held
+// transfers were counted as retired, the count stood at zero from the last
+// one being held until they had all been submitted again, and a polling
+// thread that looked in that moment left for good: nothing handled events
+// any more, the stream stalled, and the teardown freed transfers that were
+// still in flight (an access violation on 32-bit Windows 10).  If the stream
+// is torn down while transfers are held, rearm_or_retire() retires them.
 void usbCallHandler::hold_for_resync(){
-    iso_thread_shutdown_remaining_transfers--;
     if(++iso6_resync_held < total_inflight_transfers()) return;
     iso6_resync_held = 0;
     iso6_resync_wanted = false;
