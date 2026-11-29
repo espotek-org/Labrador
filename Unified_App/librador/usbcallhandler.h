@@ -333,6 +333,10 @@ private:
     short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // XOR of packet n at [n % ISO6_HIST], -1 if not a full slice
     uint64_t iso6_received[MAX_DATA_ENDPOINTS];      // packets received per endpoint
     uint64_t iso6_skip[MAX_DATA_ENDPOINTS];          // packets to drop on arrival to reach the new alignment
+    // Whether each stream has delivered a packet with something in it since
+    // it was started or restarted; see handle_iso6_packet().
+    bool iso6_begun[MAX_DATA_ENDPOINTS] = {};
+    bool iso6_meta_begun = false;
     struct RecentMeta { uint64_t index; unsigned char c0, c1; };
     std::deque<RecentMeta> recent_meta;              // the last ISO6_HIST metas (iso6 and iso1)
     int meta_misses = 0;

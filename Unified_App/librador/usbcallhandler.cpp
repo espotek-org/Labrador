@@ -107,8 +107,10 @@ void usbCallHandler::reset_alignment_state(){
         iso6_queues[k].clear();
         iso6_received[k] = 0;
         iso6_skip[k] = 0;
+        iso6_begun[k] = false;
         for(int i = 0; i < ISO6_HIST; i++) iso6_hist[k][i] = -1;
     }
+    iso6_meta_begun = false;
     recent_meta.clear();
     meta_misses = 0;
     aligned_from_frame = 0;
@@ -148,7 +150,22 @@ void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
 
 // iso6: queue per-endpoint packets, assemble frames in lockstep once all
 // six endpoints have delivered their slice of the frame.
+//
+// A stream counts from its first packet that carries a slice.  Transfers that
+// have just been started can come back with their first packets empty, and
+// not the same number on each endpoint: after hold_for_resync() resubmitted
+// everything on 32-bit Windows 10, endpoint 0 began with 15 to 18 more or
+// fewer empty packets than the other five, though the first packets with
+// data arrived within a frame or two of each other on all six.  Counted as
+// frames, those empty packets put the endpoints 17 to 19 frames apart, beyond
+// what realign_iso6() searches, so every restart ended in another: 20 in a
+// row in one session, which never produced a good frame.  The meta stream
+// counts from its first meta in the same way.
 void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int length){
+    if(!iso6_begun[ep_index]){
+        if(length != ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT) return;
+        iso6_begun[ep_index] = true;
+    }
     const uint64_t n = iso6_received[ep_index]++;
     if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
         unsigned char c = 0;
@@ -232,6 +249,12 @@ void usbCallHandler::drain_iso6_queues(){
 // scoring immediately then mis-reported about 0.6% bad and 12%
 // unvalidated frames on a healthy stream.
 void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
+    if(active_transport == LABRADOR_TRANSPORT_ISO6 && !iso6_meta_begun){
+        // As for the data endpoints (handle_iso6_packet): the empty packets a
+        // freshly started stream begins with are not counted.
+        if(length == 0) return;
+        iso6_meta_begun = true;
+    }
     meta_frame_counter++;
     if(length == 0) return;   // device had no meta armed that frame
     if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || data[1] != AIO_HDR_MAGIC1_META){
