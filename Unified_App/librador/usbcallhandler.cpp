@@ -831,7 +831,7 @@ int usbCallHandler::avrDebug(void){
 
 bool usbCallHandler::spawn_daq_thread(bool dont_wait, bool fromTrigger) {
     bool success;
-    float wait_time; // = m_daq_settings.duration;
+    float wait_time;
     if(dont_wait) {
         wait_time = 0.f;
     } else if(fromTrigger) {
@@ -955,10 +955,7 @@ void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
             samples_since_trigger = internal_o1_buffer_750->getSamplesSinceDaqTrigger();
         }
     }
-//     int total_samples_delta = samples_since_trigger + abs(m_daq_settings.pre_trigger_time) * get_samples_per_second();
     int total_samples_delta = abs(m_daq_settings.pre_trigger_time) * get_samples_per_second();
-    LIBRADOR_LOG(LOG_DEBUG, "pt time: %.3f", abs(m_daq_settings.pre_trigger_time));
-    LIBRADOR_LOG(LOG_DEBUG, "duration time: %.3f", m_daq_settings.duration);
 
     if(m_daq_settings.doA) {
         if(deviceMode==6) {

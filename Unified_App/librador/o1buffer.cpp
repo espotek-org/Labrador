@@ -172,11 +172,6 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
         m_ac_offset_adc_units = 0;
     }
 
-    if(daq) {
-        LIBRADOR_LOG(LOG_DEBUG, "fda2: %d", firstDaqAddress);
-        LIBRADOR_LOG(LOG_DEBUG, "FDA: %d", (firstDaqAddress + int(round((numToGet - 1) * interval_samples))) % NUM_SAMPLES_PER_CHANNEL);
-        LIBRADOR_LOG(LOG_DEBUG, "MRA: %d", mostRecentAddress);
-    }
     for(int i=0;i<numToGet;i++){
         tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_samples): (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
         if(tempAddress < 0)
@@ -392,7 +387,6 @@ void o1buffer::checkTriggered(int mostRecentAddress) {
     } 
     if(m_is_triggered[mostRecentAddress] && parent->isDaqArmed()) {
         firstDaqAddress = mostRecentAddress;
-        LIBRADOR_LOG(LOG_DEBUG, "WHYWHY");
         parent->spawn_daq_thread(false, true);
     }
 }
@@ -457,11 +451,9 @@ int o1buffer::getSamplesSinceDaqTrigger() {
 
 void o1buffer::copy_to_daq(int total_samples_delta){
     // caller should hold a mutex protection on 'buffer' access
-    LIBRADOR_LOG(LOG_DEBUG, "tsd: %d", total_samples_delta);
     firstDaqAddress = mostRecentAddress - total_samples_delta;
     if(firstDaqAddress < 0)
         firstDaqAddress += NUM_SAMPLES_PER_CHANNEL;
-    LIBRADOR_LOG(LOG_DEBUG, "fda: %d", firstDaqAddress);
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
 
