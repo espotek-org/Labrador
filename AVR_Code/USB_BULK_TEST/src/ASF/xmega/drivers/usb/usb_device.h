@@ -193,18 +193,22 @@ static inline void usb_pad_init(void)
 #ifndef USB_WORKAROUND_DO_NOT_USE_RMW
 /*
  * Read modify write new instructions for Xmega
- * inline asm implementation with R16 register.
- * This should be removed later on when the new instructions
- * will be available within the compiler.
+ * inline asm implementation.
  *
+ * Labrador: ASF wrote these with R16 hard-coded and the instruction as a raw
+ * .dc.w word, from before the assembler knew LAC/LAS/XCH/LAT.  R16 is
+ * call-saved, so every function using them pushed and popped it, and that
+ * made the USB transfer-complete handler's prologue push registers on every
+ * iso6 packet (see src/usb_isr.s).  The register is now the compiler's choice.
+ * The instruction leaves the register's old memory value in it, hence "+r".
  */
 // Load and Clear
 #ifdef __GNUC__
 #define LACR16(addr,msk) \
-   __asm__ __volatile__ ( \
-         "ldi r16, %1" "\n\t" \
-         ".dc.w 0x9306" "\n\t"\
-         ::"z" (addr), "M" (msk):"r16")
+   do { \
+      uint8_t rmw_reg = (msk); \
+      __asm__ __volatile__ ("lac Z, %0" : "+r" (rmw_reg) : "z" (addr)); \
+   } while (0)
 #else
 #define LACR16(addr,msk) __lac((unsigned char)msk,(unsigned char*)addr)
 #endif
@@ -212,10 +216,10 @@ static inline void usb_pad_init(void)
 // Load and Set
 #ifdef __GNUC__
 #define LASR16(addr,msk) \
-   __asm__ __volatile__ ( \
-         "ldi r16, %1" "\n\t" \
-         ".dc.w 0x9305" "\n\t"\
-         ::"z" (addr), "M" (msk):"r16")
+   do { \
+      uint8_t rmw_reg = (msk); \
+      __asm__ __volatile__ ("las Z, %0" : "+r" (rmw_reg) : "z" (addr)); \
+   } while (0)
 #else
 #define LASR16(addr,msk) __las((unsigned char)msk,(unsigned char*)addr)
 #endif
@@ -223,10 +227,10 @@ static inline void usb_pad_init(void)
 // Exchange
 #ifdef __GNUC__
 #define XCHR16(addr,msk) \
-   __asm__ __volatile__ ( \
-         "ldi r16, %1" "\n\t" \
-         ".dc.w 0x9304" "\n\t"\
-         ::"z" (addr), "M" (msk):"r16")
+   do { \
+      uint8_t rmw_reg = (msk); \
+      __asm__ __volatile__ ("xch Z, %0" : "+r" (rmw_reg) : "z" (addr)); \
+   } while (0)
 #else
 #define XCHR16(addr,msk) __xch(msk,addr)
 #endif
@@ -234,10 +238,10 @@ static inline void usb_pad_init(void)
 // Load and toggle
 #ifdef __GNUC__
 #define LATR16(addr,msk) \
-   __asm__ __volatile__ ( \
-         "ldi r16, %1" "\n\t" \
-         ".dc.w 0x9307" "\n\t"\
-         ::"z" (addr), "M" (msk):"r16")
+   do { \
+      uint8_t rmw_reg = (msk); \
+      __asm__ __volatile__ ("lat Z, %0" : "+r" (rmw_reg) : "z" (addr)); \
+   } while (0)
 #else
 #define LATR16(addr,msk) __lat(msk,addr)
 #endif

@@ -238,7 +238,7 @@ Interpretation gotchas (each of these was a real multi-day trap):
   frames — the tool that pinpointed the half-parity and DMA-phase bugs.
 - A board that reports the wrong firmware (aio_peek/harness print it)
   may have been downgraded by a stale app build with auto-flash — check
-  before diagnosing "corruption" (expected: 0x000E variant 03).
+  before diagnosing "corruption" (expected: 0x000F variant 03).
 
 ## 5. Automatic QA of a release build (`--auto-qa`, no QA build needed)
 
