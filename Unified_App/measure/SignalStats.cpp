@@ -14,6 +14,22 @@ double scopeLsbVolts(double gain)
 
 bool RisingCrossings::feed(uint64_t index, double volts, double* position)
 {
+    m_window[0] = m_window[1];
+    m_window[1] = m_window[2];
+    m_window[2] = volts;
+    if (m_filled < 3)
+        m_filled++;
+    if (m_filled < 3)
+        return false;
+    const double tested = m_period >= SLOW_PERIOD_SAMPLES
+                              ? std::max(std::min(m_window[0], m_window[1]),
+                                         std::min(std::max(m_window[0], m_window[1]), m_window[2]))
+                              : m_window[1];
+    return test(index - 1, tested, position);
+}
+
+bool RisingCrossings::test(uint64_t index, double volts, double* position)
+{
     bool crossed = false;
     if (!m_armed)
     {
@@ -28,6 +44,10 @@ bool RisingCrossings::feed(uint64_t index, double volts, double* position)
         *position = static_cast<double>(index) - 1.0 + std::clamp(fraction, 0.0, 1.0);
         m_armed = false;
         crossed = true;
+        if (m_have_crossing)
+            m_period = index - m_last_crossing;
+        m_last_crossing = index;
+        m_have_crossing = true;
     }
     m_previous = volts;
     m_have_previous = true;
