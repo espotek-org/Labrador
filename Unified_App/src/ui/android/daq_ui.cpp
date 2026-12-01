@@ -210,7 +210,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
         bool success = false;
         if(begin_daq || end_daq) {
-            success = librador_daq(end_daq ? 0.f : settings.duration);
+            success = librador_daq(end_daq);
         }
         if(success && begin_daq) {
             timer_on = true;

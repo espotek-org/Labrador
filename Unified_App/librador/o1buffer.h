@@ -10,6 +10,7 @@
 #define MULTIMETER_INVERT
 
 class uartStyleDecoder;
+class usbCallHandler;
 struct UartSettings;
 
 class o1buffer
@@ -33,8 +34,9 @@ public:
             return (offset == other.offset) && (gain == other.gain) && (is_ac == other.is_ac) && (is_paused == other.is_paused);
         }
     };
-    o1buffer(double sps);
+    o1buffer(usbCallHandler* parent, double sps);
     ~o1buffer();
+    usbCallHandler* parent;
     int reset(bool hard);
     void add(int value, int address);
     int addVector(int *firstElement, int numElements);
@@ -44,7 +46,7 @@ public:
     int get(int address, bool daq = false);
     int mostRecentAddress = 0;
     int mostRecentAddressPaused = 0;
-    int mostRecentAddressDAQ = 0;
+    int firstDaqAddress = 0;
     int stream_index_at_last_call = 0;
     int distanceFromMostRecentAddress(int index);
     void resetTrigger(double scope_gain, bool twelve_bit_multimeter);
@@ -60,7 +62,7 @@ public:
     double frontendGain = (75.0/1075.0);
     double voltage_ref = 1.65;
     int setPaused(bool is_paused, int mostRecentAddressDelta = 0, bool hard = false);
-    void copy_to_daq(int mostRecentAddressDelta = 0);
+    void copy_to_daq(int samples_since_trigger);
     bool getPaused();
     bool setTriggerSettings(trigger_settings new_trigger_settings);
     bool setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);
@@ -72,6 +74,7 @@ public:
     void UartDecode();
     char * getUart_String(bool* parity_check);
     double get_filtered_sample(int index, int filter_type, int filter_size, double scope_gain, bool twelve_bit_multimeter, bool daq = false);
+    int getSamplesSinceDaqTrigger();
 private:
     trigger_settings m_trigger_settings;
     virtual_transform_settings m_virtual_transform_settings;

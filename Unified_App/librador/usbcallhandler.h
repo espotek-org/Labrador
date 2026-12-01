@@ -248,15 +248,16 @@ public:
     const static char* daq_control_labels[];
     const static char* daq_unit_labels[] ;//= {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
     static constexpr bool daqUnitIsForScope[daqUnitOptions::QUANT] = {true, true, false, false};
-    bool spawn_daq_thread(float wait_time, int triggeredDaqMostRecentAddressDelta = 0);
-    void drive_daq(float wait_time, int triggeredDaqMostRecentAddressDelta = 0);
+    bool spawn_daq_thread(bool dont_wait, bool fromTrigger);
+    void drive_daq(float wait_time, bool from_trigger);
     void daq_for_channel(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel, SDL_IOStream* iostream);
     std::mutex daq_status_mutex;
+    std::mutex daq_settings_mutex;
     std::condition_variable daq_copying_cond_var;
-    std::atomic<bool> triggered_daq_copying_in_progress = false;
     daqStatus poll_daq_thread_status();
     bool disarm_daq();
     bool arm_daq();
+    bool isDaqArmed();
 
 private:
 

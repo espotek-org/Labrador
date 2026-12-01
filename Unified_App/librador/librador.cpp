@@ -110,12 +110,12 @@ int librador_avr_debug(){
     return internal_librador_object->usb_driver->avrDebug();
 }
 
-int librador_daq(float wait_time)
+int librador_daq(bool dont_wait)
 {
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
 
-    bool success = internal_librador_object->usb_driver->spawn_daq_thread(wait_time);
+    bool success = internal_librador_object->usb_driver->spawn_daq_thread(dont_wait, false);
     return success;
 }
 

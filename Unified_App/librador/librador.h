@@ -116,7 +116,7 @@ LIBRADORSHARED_EXPORT std::vector<double> * librador_get_analog_data_by_rate(int
 LIBRADORSHARED_EXPORT std::vector<double> * librador_get_analog_data_sincelast(int channel, double timeWindow_max_seconds, double sample_rate_hz, double delay_seconds, int filter_mode);
 LIBRADORSHARED_EXPORT std::vector<double> * librador_get_digital_data(int channel, double timeWindow_seconds, int numToGet, double delay_seconds, bool daq = false);
 
-LIBRADORSHARED_EXPORT int librador_daq(float wait_time);
+LIBRADORSHARED_EXPORT int librador_daq(bool dont_wait);
 LIBRADORSHARED_EXPORT usbCallHandler::daqStatus librador_poll_daq_thread_status();
 LIBRADORSHARED_EXPORT bool librador_disarm_daq();
 LIBRADORSHARED_EXPORT bool librador_arm_daq();
