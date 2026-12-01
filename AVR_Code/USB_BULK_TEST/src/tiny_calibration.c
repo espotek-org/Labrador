@@ -88,7 +88,7 @@ void tiny_calibration_maintain(){
 	if((median_TRFCNT == 65535) && (global_mode != 255)){
 		if(!median_TRFCNT_delay){  
 			median_TRFCNT_delay--;  
-		} else median_TRFCNT = DMA.CH0.TRFCNT;
+		} else median_TRFCNT = DMA.CH2.TRFCNT;
 	}
 	return;
 }
@@ -196,7 +196,7 @@ void tiny_calibration_layer2(){
 	if(median_TRFCNT == 65535){
 		return;
 	}
-	unsigned int TRFCNT_temp = DMA.CH0.TRFCNT;
+	unsigned int TRFCNT_temp = DMA.CH2.TRFCNT;
 	TRFCNT_temp = TRFCNT_temp % (global_mode > 5 ? PACKET_SIZE : HALFPACKET_SIZE);
 	
 	if((TRFCNT_temp > median_TRFCNT) &&  (magnitude_difference(TRFCNT_temp, median_TRFCNT) > MAXIMUM_DEVIATION)){
