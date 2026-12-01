@@ -660,7 +660,7 @@ void Suite::wiring(TestContext& ctx, int ch)
     ctx.measure("CH" + std::to_string(other) + " AC RMS (should stay at the noise floor)", "V",
                 idle.rms_ac_v, std::nullopt, std::nullopt, 0.1);
     const std::string cond = "sg" + std::to_string(ch) + "_ch" + std::to_string(ch);
-    // A window that still lost frames after every retake can't say where the wires go: lost
+    // A window that lost frames can't say where the wires go: lost
     // frames are filled with repeats, and iso6 endpoints out of step put one input's samples
     // on the other. (A Windows 7 VM whose iso6 stream lost most of its frames was reported
     // as "the loopback wires look swapped".) That is a fault of the stream. The tests that
@@ -673,8 +673,8 @@ void Suite::wiring(TestContext& ctx, int ch)
         const std::string reason =
             "the SG" + std::to_string(ch) + "->CH" + std::to_string(ch) + " loopback could not be checked: " +
             std::to_string(lost) + " of " + std::to_string(f.ok + lost) +
-            " USB frames were lost or corrupt in the window, in each of " + std::to_string(MEASURE_TRIES) +
-            " tries, over the default transport (" + transportName(session().activeTransport()) +
+            " USB frames were lost or corrupt in the window, over the default transport (" +
+            transportName(session().activeTransport()) +
             "); the hw.transport tests show which transports work";
         m_runner.setCondition(cond, false, reason);
         ctx.fail(reason);
