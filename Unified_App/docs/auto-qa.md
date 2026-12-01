@@ -176,7 +176,7 @@ expected waveform (green dashed) over it.
 | `hw.siggen.chN.sine_6vpp_x3`, `sine_6vpp_x3_831hz` | a 0.5-6.5 V sine, at 2237 Hz and at 831 Hz, through the generators' x3 output stage, which needs the PSU raised to 8 V, so this also shows the PSU setting takes effect |
 | `hw.siggen.dc_levels` | DC at 0.25, 0.5, 1, 2, 3, 4 and 6 V on both generators, read on both inputs, plus each channel's gain (slope) and offset, plotted against the limits |
 | `hw.gain.x0_5` ... `x64`, `hw.gain.x0_5_831hz` ... `x64_831hz` | for each of the eight scope gains, a 2237 Hz sine (831 Hz for the `_831hz` tests) filling most of that gain's input range on both inputs: unclipped, levels, frequency and shape |
-| `hw.sweep.f10hz` ... `f49487hz` | a 2 Vpp sine at 10, 50, 113, 354.1, 1250, 1789, 5477, 10477, 19433 and 49487 Hz on each generator in turn: frequency, levels and (up to 20 kHz) shape. From 113 Hz up the points are chosen by the frequency the generator really makes, so that a lost USB frame shows (see "Frequencies that show a lost frame") |
+| `hw.sweep.f10hz` ... `f44527hz` | a 2 Vpp sine at 10, 50, 113, 354.1, 1250, 1789, 5477, 10477, 19433 and 44527 Hz on each generator in turn: frequency, levels and (up to 20 kHz) shape. From 113 Hz up the points are chosen by the frequency the generator really makes, so that a lost USB frame shows (see "Frequencies that show a lost frame") |
 | `hw.mode.scope1`, `hw.mode.scope1_831hz` | CH1-only mode streams 375 kS/s and no CH2, with a 2237 Hz sine and with an 831 Hz one |
 | `hw.mode.scope1_750k`, `hw.mode.scope1_750k_831hz` | CH1-only 750 kS/s mode with a 10477 Hz sine and with an 831 Hz one |
 | `hw.isolation.sgA_to_chB.{sine,square}` | a 6 Vpp 2237 Hz sine or square on one generator, the other parked: the idle input's AC RMS as a fraction of the driven one's |
@@ -248,16 +248,17 @@ holds them with their derivations.
 | Stream | a healthy link loses nothing | 0 bad, 0 dropped, 0 period anomalies, rate within 0.5 %, pause at most 0.25 s |
 
 Captures broken by lost USB frames give shape residuals of 55-180 % and
-frequencies off by a factor of two, so a lossy link fails the affected tests
-on its own, and each such test also notes how many frames were lost in its
-window. A capture that had lost or corrupt frames is judged as it is, never
+frequencies off by a factor of two. A check of a swing or a level alone can
+still pass on such a capture (the wiring test did, with 28 of 64 frames lost),
+so every capture also records how many of its frames were lost or corrupt, and
+any at all fail the test. A capture that had lost or corrupt frames is never
 taken again, so a stream fault fails the test that saw it as well as the
 `hw.transport` tests. Three measured effects shaped the tests
 rather than the limits: with
 both generators running, one generator's DAC steps couple into the other input
 above about 10 kHz, so the per-waveform and sweep tests drive one generator at
 a time; above 20 kHz the scope sees fewer than 19 samples per period and a sine
-fits as well as a triangle, so the 49487 Hz point checks frequency and levels
+fits as well as a triangle, so the 44527 Hz point checks frequency and levels
 only; and the fit lets frequency float within the frequency tolerance, because
 a generator's few hundred ppm of offset, accumulated over a thousand periods,
 would otherwise read as a wrong shape.
@@ -272,7 +273,10 @@ itself. What counts is the frequency the generator really makes. Its timer and
 the scope's ADC share one clock, so a request is rounded to whole timer ticks:
 2 kHz becomes 1994.68 Hz, a period of exactly 188 samples and a shift of 0.995,
 and even 997 Hz becomes 997.34 Hz, exactly 376 samples. 2237 Hz becomes
-2239.64 Hz (a shift of 0.24) and 831 Hz becomes 829.65 Hz (0.83).
+2242.15 Hz (a shift of 0.24) and 831 Hz becomes 829.65 Hz (0.83). A
+generator plays up to 512 samples a period at up to 1 MSa/s, so the high
+frequencies are rounded hardest: 49487 Hz becomes exactly 50 kHz (20 samples of
+48 ticks), which is why the sweep's top point is 44527 Hz (44526.9 Hz, 0.53).
 
 Every waveform test records this shift for its generator from the frequency
 librador reports, and fails if it is under 0.1 or over 0.9, so a frequency that

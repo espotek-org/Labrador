@@ -250,7 +250,7 @@ The plain release binary tests itself and the board in one run:
 
 Phase 1, on a worker thread behind a status screen: hardware loopback tests
 through librador (wiring, noise, every waveform on both generators, DC levels,
-all eight gains, a 10 Hz-50 kHz sweep, scope modes, crosstalk, triggers, each
+all eight gains, a 10 Hz-45 kHz sweep, scope modes, crosstalk, triggers, each
 USB transport with a 60 s soak) and a firmware round trip (0x0007 and back
 through the DFU bootloader). Phase 2: a 36-shot screenshot tour driven through
 the app's own layout/theme/page/text-size setters, with live traces, then

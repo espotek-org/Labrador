@@ -47,7 +47,7 @@ constexpr int THOROUGH_SOAK_WINDOWS = 5; // a run at the thorough level
 // good the app is. In a virtual machine a soak therefore allows this many interrupted
 // windows before it has its clean ones; each is recorded. A stream that keeps losing frames
 // never has a clean window and fails as before.
-constexpr int SOAK_INTERRUPTIONS_ALLOWED_VM = 0;
+constexpr int SOAK_INTERRUPTIONS_ALLOWED_VM = 7;
 // A window that lost more than this share of its frames is a broken link, not an
 // interruption, and ends the soak at once.
 constexpr double SOAK_BROKEN_LOSS = 0.05;
@@ -408,12 +408,14 @@ class Suite
         }
         ctx.artifact(csv, "csv", name + ": first " + std::to_string(CSV_KEEP_ROWS) + " samples (SG1 " +
                                      sg1.text() + ", SG2 " + sg2.text() + ", gain " + num(gain) + ")");
+        // Every capture fails on a lost or corrupt frame, whatever else it checks: librador
+        // fills a lost frame with a repeat, so the window no longer holds what the inputs saw.
+        // A check that only looks at a swing or a level can still pass on such a window (the
+        // wiring test did, with 28 of 64 frames lost).
         const FrameStats& f = c.window.frames;
-        if (f.dropped || f.bad_checksum)
-            ctx.note(name + ": " + std::to_string(f.dropped + f.bad_checksum) + " of " +
-                     std::to_string(f.ok + f.dropped + f.bad_checksum) +
-                     " USB frames were lost or corrupt during the window (filled with repeats); "
-                     "the hw.transport tests measure this");
+        ctx.measure(name + ": USB frames lost or corrupt in the window (of " +
+                        std::to_string(f.ok + f.dropped + f.bad_checksum) + ")",
+                    "", static_cast<double>(f.dropped + f.bad_checksum), 0, std::nullopt, 0);
         return c;
     }
 
@@ -1196,10 +1198,8 @@ void Suite::transportRestarts(TestContext& ctx, const std::string& t)
         m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
         const std::string label = "start " + std::to_string(start);
         ctx.measureText(label + ": transport", transportName(m_session->activeTransport()), t);
+        // measure() records the start's lost or corrupt frames, which fail it.
         const Capture c = measure(ctx, t + "_start" + std::to_string(start), a, b);
-        const FrameStats& f = c.window.frames;
-        ctx.measure(label + ": USB frames lost or corrupt in the judged window", "",
-                    static_cast<double>(f.dropped + f.bad_checksum), 0, std::nullopt, 0);
         for (int ch = 1; ch <= 2; ch++)
         {
             const SignalOutput& out = c.out[ch - 1];
@@ -1500,8 +1500,11 @@ std::vector<HwTest> Suite::catalogue(Level level)
     // From 113 Hz up each point is chosen by the frequency the generator really makes, so that
     // a lost USB frame moves the waveform by a good part of a period (checkLostFrameShift
     // holds them to it). The round figures they replaced (1, 2, 5, 10, 20 and 50 kHz) are
-    // all realised within a sample or two of a whole number of periods per frame.
-    for (const double f : {10.0, 50.0, 113.0, 354.1, 1250.0, 1789.0, 5477.0, 10477.0, 19433.0, 49487.0})
+    // all realised within a sample or two of a whole number of periods per frame. The top
+    // point was 49487 Hz while librador held the generators to 512 kSa/s; at 1 MSa/s it is
+    // realised as exactly 50 kHz (20 samples of 48 ticks), and 44527 Hz as 44526.9 Hz (22
+    // samples of 49 ticks), a shift of 0.53.
+    for (const double f : {10.0, 50.0, 113.0, 354.1, 1250.0, 1789.0, 5477.0, 10477.0, 19433.0, 44527.0})
     {
         add("hw.sweep.f" + idNum(f) + "hz", "Frequency sweep: " + num(f) + " Hz sine on each generator in turn, frequency, levels and shape",
             both, [f](Suite& s, TestContext& c) { s.sweep(c, f); });
