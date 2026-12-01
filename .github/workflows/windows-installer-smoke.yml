@@ -80,6 +80,9 @@ jobs:
           foreach ($inf in 'atxmega32a4u.inf','labrador.inf','usbgobindar_dummy_device.inf') {
             Check ($drivers -match [regex]::Escape($inf)) "driver store has $inf"
           }
+          # The bootloader package must be dated after Atmel's 06/20/2019 one (#457).
+          $boot = ($drivers -split "`n`n") | Where-Object { $_ -match 'atxmega32a4u\.inf' }
+          Check (@($boot | Where-Object { $_ -match 'Driver Version:\s+12/01/2026 1\.2\.6\.0' }).Count -ge 1) "bootloader package dated 12/01/2026 ($((($boot -split "`n") | Select-String 'Driver Version').Line -join '; '))"
           "--- staged driver packages (pnputil) ---"
           ($drivers -split "`n") | Select-String -Pattern 'Original Name|Provider Name|Class Name|Driver Version' | ForEach-Object { $_.Line.Trim() }
           "--- TrustedPublisher certificates (dpscat) ---"

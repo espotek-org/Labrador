@@ -154,6 +154,27 @@ jobs:
           cp ../Desktop_Interface/build_win/appicon.ico packaging/windows/appicon.ico
           ls -R "$STAGE" | head -60
 
+      # The bootloader (03EB:2FE4) has to get this package, not Atmel's
+      # atmel_usb_dfu.inf for the same device (offered by Windows Update and
+      # installed with Atmel/Microchip tools). Windows ranks signed packages
+      # equally, so the newer DriverVer wins: Atmel's is 06/20/2019 and this
+      # one was 02/24/2013, so such a PC put the bootloader on Atmel's package,
+      # which installs the libusb0 service but copies no libusb0.sys, and every
+      # firmware update failed (#457). Dating it after Atmel's makes it win.
+      # Nothing is signed yet: Setup runs dpscat, which creates and signs the
+      # catalog on the user's PC from the INF as shipped. The INF is UTF-16;
+      # Set-Content writes it back as ASCII, which dpscat and dpinst accept.
+      - name: Date the bootloader driver package after Atmel's
+        shell: pwsh
+        run: |
+          $inf = 'packaging/windows/staging/driver/Bootloader_Install/ATxmega32A4U.inf'
+          $before = (Select-String -Path $inf -Pattern '^DriverVer').Line
+          (Get-Content $inf) -replace '^DriverVer\s*=.*$', 'DriverVer   = 12/01/2026, 1.2.6.0' | Set-Content -Encoding ASCII $inf
+          $after = (Select-String -Path $inf -Pattern '^DriverVer').Line
+          "before: $before"
+          "after:  $after"
+          if ($after -ne 'DriverVer   = 12/01/2026, 1.2.6.0') { throw "DriverVer not rewritten in $inf" }
+
       # The CLI needs no display, so it can exercise the staged layout the
       # installer reproduces under {app}.  update-firmware with no board must
       # get as far as looking for one, which proves it found assets\firmware

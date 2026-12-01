@@ -59,6 +59,13 @@ driver installer with the board unplugged, then retry the update. The driver
 is the same one earlier (Qt) installers set up, so an existing install does
 not need to change anything. Do **not** use Zadig to swap drivers.
 
+On PCs that have had Atmel or Microchip tools installed, or that got Atmel's
+DFU driver from Windows Update, older versions left the bootloader under
+*Atmel Corporation* in Device Manager with error code 18, and every update
+failed (#457). The installer's bootloader driver now ranks above Atmel's.
+If Device Manager still shows the bootloader under Atmel, put the board in
+bootloader mode and run the driver installer above while it is plugged in.
+
 ## "Sorry to Interrupt!" — the misconfigured-board dialog
 
 If the app detects a board with corrupted/incompatible firmware
