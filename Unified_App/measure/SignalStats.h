@@ -15,22 +15,47 @@ double scopeLsbVolts(double gain);
 // noise around the level is not mistaken for edges. Fed sample by sample so a
 // stream can be scanned in chunks; positions are fractional sample indices,
 // linearly interpolated between the two samples either side of the level.
+//
+// An input can carry single-sample spikes of several ADC steps (CH2 of the QA
+// tester's board does: up to five steps, 0.23 V at gain 4, where the hysteresis
+// for a 1.6 V swing is 0.2 V). Just after a slow edge had crossed the level, one
+// re-armed the detector, so the next sample counted as a second crossing (an
+// 831 Hz triangle read 850 Hz); just before, one counted as the crossing itself.
+// Either way a soak saw a short and a long period. So once the signal has shown a
+// period of at least SLOW_PERIOD_SAMPLES, each sample is tested as the median of
+// itself and its two neighbours, which removes any single-sample excursion and
+// leaves a monotonic edge, and so the crossing times, as they were. A faster
+// signal, whose peaks a median would shave, is tested as it is. Either way the
+// detector runs one sample behind its input and never tests the last sample fed.
 class RisingCrossings
 {
   public:
     RisingCrossings(double level, double hysteresis) : m_level(level), m_hysteresis(hysteresis) {}
 
     // `index` is the sample's absolute position in the stream; calls must be in order.
-    // Returns true and sets *position when this sample completes a crossing.
+    // Returns true and sets *position when the sample before this one completes a
+    // crossing.
     bool feed(uint64_t index, double volts, double* position);
 
   private:
+    bool test(uint64_t index, double volts, double* position);
+
     double m_level;
     double m_hysteresis;
+    double m_window[3] = {0, 0, 0}; // the last three samples fed, oldest first
+    int m_filled = 0;               // how many of them there are, up to 3
     bool m_armed = false;
     bool m_have_previous = false;
     double m_previous = 0;
+    bool m_have_crossing = false;
+    uint64_t m_last_crossing = 0;   // index of the last crossing's sample
+    uint64_t m_period = 0;          // samples between the last two crossings; 0 until there are two
 };
+
+// A period of at least this many samples leaves a sine or a triangle monotonic for
+// two samples either side of its mid level, so a 3-sample median can't move a
+// crossing, and only shaves its peaks by a fifth or less.
+constexpr uint64_t SLOW_PERIOD_SAMPLES = 10;
 
 // What `measure` reports for one channel's window of samples.
 struct ChannelStats
