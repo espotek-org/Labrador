@@ -42,6 +42,12 @@
 #define BUFFER_SIZE (PACKET_SIZE*2)
 #define DACBUF_SIZE 512
 
+//A free cycle in a run of CPU data-bus accesses.  The CPU has the bus ahead
+//of the DMA controller, and a signal generator's DMA channel holds one
+//pending trigger, so a run much over 24 bus cycles can cost it a sample;
+//see src/usb_isr.s.
+#define BUS_GAP() __asm__ __volatile__ ("nop" ::: "memory")
+
 COMPILER_WORD_ALIGNED
 extern volatile unsigned char isoBuf[BUFFER_SIZE];
 COMPILER_WORD_ALIGNED

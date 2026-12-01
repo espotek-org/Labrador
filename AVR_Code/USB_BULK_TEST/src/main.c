@@ -379,9 +379,11 @@ static void main_aio_bulk_send(void)
 	bulk_hdr[1] = AIO_HDR_MAGIC1_BULK;
 	bulk_hdr[2] = aio_seq & 0xff;
 	bulk_hdr[3] = (aio_seq >> 8) & 0xff;
+	BUS_GAP();
 	bulk_hdr[4] = PACKET_SIZE & 0xff;
 	bulk_hdr[5] = (PACKET_SIZE >> 8) & 0xff;
 	bulk_hdr[6] = csum;
+	BUS_GAP();
 	bulk_hdr[7] = global_mode;
 	//Diagnostic snapshot of the acquisition DMA state at kick time, in
 	//otherwise-unused pad bytes.  The host can correlate checksum failures
@@ -389,13 +391,17 @@ static void main_aio_bulk_send(void)
 	//being transmitted.
 	bulk_hdr[8] = usb_state;
 	bulk_hdr[9] = DMA.CH0.DESTADDR0;
+	BUS_GAP();
 	bulk_hdr[10] = DMA.CH0.DESTADDR1;
 	bulk_hdr[11] = DMA.CH0.TRFCNTL;
 	bulk_hdr[12] = DMA.CH0.TRFCNTH;
+	BUS_GAP();
 	bulk_hdr[13] = DMA.CH1.DESTADDR0;
 	bulk_hdr[14] = DMA.CH1.DESTADDR1;
+	BUS_GAP();
 	bulk_hdr[15] = DMA.CH1.TRFCNTL;
 	bulk_hdr[16] = DMA.CH1.TRFCNTH;
+	BUS_GAP();
 }
 
 static void main_aio_meta_fill_and_arm(udd_ep_id_t meta_ep)
@@ -407,10 +413,13 @@ static void main_aio_meta_fill_and_arm(udd_ep_id_t meta_ep)
 	iso_meta_buf[0] = AIO_HDR_MAGIC0;
 	iso_meta_buf[1] = AIO_HDR_MAGIC1_META;
 	iso_meta_buf[2] = meta_prev_seq & 0xff;
+	BUS_GAP();
 	iso_meta_buf[3] = (meta_prev_seq >> 8) & 0xff;
 	iso_meta_buf[4] = meta_prev_csum0;
+	BUS_GAP();
 	iso_meta_buf[5] = meta_prev_csum1;
 	iso_meta_buf[6] = usb_state;
+	BUS_GAP();
 	iso_meta_buf[7] = meta_prev_mode;
 	meta_busy = 1;
 	if (!udd_ep_run(meta_ep, false, (uint8_t *)iso_meta_buf, sizeof(iso_meta_buf), meta_callback)) {
@@ -518,10 +527,13 @@ void main_sof_action(void)
 
 	uds.trfcntL0 = DMA.CH0.TRFCNTL;
 	uds.trfcntH0 = DMA.CH0.TRFCNTH;	
+	BUS_GAP();
 	uds.trfcntL1 = DMA.CH1.TRFCNTL;
 	uds.trfcntH1 = DMA.CH1.TRFCNTH;
+	BUS_GAP();
 	uds.counterL = TC_CALI.CNTL;
 	uds.counterH = TC_CALI.CNTH;
+	BUS_GAP();
 	if((DMA.CH0.TRFCNT > 325) && (DMA.CH0.TRFCNT < 425)){
 		currentTrfcnt = DMA.CH0.TRFCNT;
 		asm("nop");
@@ -720,17 +732,10 @@ void iso_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_ep_id_t
 			//SET_INTERFACE cannot start the stream.
 			return;
 		}
-		if(active_transport == TRANSPORT_ISO6){
-			unsigned short offset = (ep - 0x81) * 125;
-			if (global_mode < 5){
-				if(ep > 0x83) offset += 375; //Shift from range [375, 750]  to [750, 1125]  Don't do this in modes 6 and 7 because they use 750 byte long sub-buffers.
-				udd_ep_run(ep, false, (uint8_t *)&isoBuf[usb_state * HALFPACKET_SIZE + offset], 125, iso_callback);
-			}
-			else{
-				udd_ep_run(ep, false, (uint8_t *)&isoBuf[usb_state * PACKET_SIZE + offset], 125, iso_callback);
-			}
-		}
-		else if(active_transport == TRANSPORT_ISO1){
+		//iso6 data endpoints never get here with a completed transfer: once
+		//armed they are re-armed by the transfer-complete interrupt itself
+		//(usb_device.c), and their job only ends when it is aborted.
+		if(active_transport == TRANSPORT_ISO1){
 			udd_ep_run(UDI_AIO_EP_ISO1_IN, false, (uint8_t *)&isoBuf[usb_state * PACKET_SIZE], PACKET_SIZE, iso_callback);
 		}
 		return;

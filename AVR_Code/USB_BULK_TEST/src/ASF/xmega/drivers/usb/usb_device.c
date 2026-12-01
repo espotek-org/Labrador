@@ -58,6 +58,7 @@
 #include "sysclk.h"
 #include "udd.h"
 #include "usb_device.h"
+#include "globals.h"
 #include <string.h>
 
 #ifndef UDD_NO_SLEEP_MGR
@@ -290,7 +291,9 @@ static void udd_ctrl_setup_received(void);
 static void udd_ctrl_in_sent(void);
 
 //! \brief Managed reception of OUT packet on control endpoint
-static void udd_ctrl_out_received(void);
+//! Labrador: kept out of line so that udd_interrupt_tc needs no call-saved
+//! registers (see src/usb_isr.s).
+static void udd_ctrl_out_received(void) __attribute__((noinline));
 
 //! \brief Managed underflow event of IN packet on control endpoint
 //! It is used to detect a DATA phase stopped by the host via a ZLP request.
@@ -402,7 +405,11 @@ bool udd_ep_is_valid(udd_ep_id_t ep);
  *
  * \param ep   endpoint number to manage
  */
-static void udd_ep_trans_complet(udd_ep_id_t ep);
+// Labrador: udd_ep_trans_complet is the assembly in src/usb_isr.s, which
+// saves the call-saved registers with gaps for the DMA controller and calls
+// udd_ep_trans_complet_body; OS_task stops the body saving them again.
+void udd_ep_trans_complet(udd_ep_id_t ep);
+void udd_ep_trans_complet_body(udd_ep_id_t ep) __attribute__((OS_task));
 
 /**
  * \brief Returns the size of endpoint
@@ -787,13 +794,48 @@ bool udd_ep_wait_stall_clear(udd_ep_id_t ep,
 
 /**
  * \internal
+ * \brief USB bus reset: abort every endpoint job and set the control endpoint up again
+ *
+ * Labrador: out of line so that its loop counter, which lives across calls
+ * in a call-saved register, does not put a push and a pop on every SOF
+ * through udd_interrupt_bus_event's prologue (see src/usb_isr.s).
+ */
+static void __attribute__((noinline)) udd_interrupt_bus_reset(void)
+{
+#if (0!=USB_DEVICE_MAX_EP)
+	// Abort all endpoint jobs on going
+	uint8_t i;
+	for (i = 1; i < USB_DEVICE_MAX_EP; i++) {
+		udd_ep_abort(i);
+		udd_ep_abort(i | USB_EP_DIR_IN);
+	}
+#endif
+	udc_reset();
+
+	// Reset USB address to 0
+	udd_set_device_address(0);
+	// Alloc and configure control endpoint
+	udd_ep_init(0, USB_EP_TYPE_CONTROL, USB_DEVICE_EP_CTRL_SIZE);
+	udd_ep_init(0 | USB_EP_DIR_IN, USB_EP_TYPE_CONTROL,
+			USB_DEVICE_EP_CTRL_SIZE);
+	udd_control_out_set_buf(&udd_ctrl_buffer);
+	// Reset endpoint control management
+	udd_ctrl_init();
+}
+
+/**
+ * \internal
  * \brief Function called by USB bus event interrupt
  *
  * USB bus event interrupt includes :
  * - USB line events SOF, reset, suspend, resume, wakeup
  * - endpoint control errors underflow, overflow, stall
+ *
+ * Labrador: called from USB_BUSEVENT_vect in src/usb_isr.s, which saves and
+ * restores the registers around it.
  */
-ISR(USB_BUSEVENT_vect)
+void udd_interrupt_bus_event(void);
+void udd_interrupt_bus_event(void)
 {
 	if (udd_is_start_of_frame_event()) {
 		udd_ack_start_of_frame_event();
@@ -809,25 +851,7 @@ ISR(USB_BUSEVENT_vect)
 	}
 	if (udd_is_reset_event()) {
 		udd_ack_reset_event();
-#if (0!=USB_DEVICE_MAX_EP)
-		// Abort all endpoint jobs on going
-		uint8_t i;
-		for (i = 1; i < USB_DEVICE_MAX_EP; i++) {
-			udd_ep_abort(i);
-			udd_ep_abort(i | USB_EP_DIR_IN);
-		}
-#endif
-		udc_reset();
-
-		// Reset USB address to 0
-		udd_set_device_address(0);
-		// Alloc and configure control endpoint
-		udd_ep_init(0, USB_EP_TYPE_CONTROL, USB_DEVICE_EP_CTRL_SIZE);
-		udd_ep_init(0 | USB_EP_DIR_IN, USB_EP_TYPE_CONTROL,
-				USB_DEVICE_EP_CTRL_SIZE);
-		udd_control_out_set_buf(&udd_ctrl_buffer);
-		// Reset endpoint control management
-		udd_ctrl_init();
+		udd_interrupt_bus_reset();
 		goto udd_interrupt_bus_event_end;
 	}
 
@@ -858,8 +882,14 @@ udd_interrupt_bus_event_end:
  * \brief Function called by USB transfer complete interrupt
  *
  * USB transfer complete interrupt includes events about endpoint transfer on all endpoints.
+ *
+ * Labrador: called from USB_TRNCOMPL_vect in src/usb_isr.s.  No value here
+ * lives across a call, so the function needs no call-saved register and its
+ * prologue pushes nothing; keep it that way, or the iso6 fast path pays for
+ * a run of pushes again (check with avr-objdump after changing it).
  */
-ISR(USB_TRNCOMPL_vect)
+void udd_interrupt_tc(void);
+void udd_interrupt_tc(void)
 {
 #if (0!=USB_DEVICE_MAX_EP)
 	uint8_t ep_index;
@@ -911,6 +941,37 @@ ISR(USB_TRNCOMPL_vect)
 		udd_ctrl_in_sent();
 		goto udd_interrupt_tc_end; // Interrupt acked by control endpoint managed
 	}
+#ifdef AIO_INTERFACE
+	// Labrador: the six iso6 data endpoints are re-armed here for the next
+	// frame with four register writes.  Going through the job's completion,
+	// the callback and udd_ep_run took about 700 CPU cycles a packet, seven
+	// times a frame, nearly all of them on the data bus; the CPU has the bus
+	// ahead of the DMA controller, and a DMA channel keeps only one pending
+	// trigger, so the signal generators' DMA dropped timer ticks and their
+	// waveforms ran slow (SG2 0.27% on iso6).  Each endpoint is armed once
+	// through udd_ep_run when the interface is enabled; that job stays busy
+	// until udd_ep_abort ends it when the interface goes.
+	if ((active_transport == TRANSPORT_ISO6)
+			&& (ep >= (1 | USB_EP_DIR_IN)) && (ep <= (6 | USB_EP_DIR_IN))) {
+		uint8_t slice = (ep & USB_EP_ADDR_MASK) - 1;
+		uint16_t start = slice * 125;
+		// usb_state is only ever 0 or 1.  Adding rather than multiplying
+		// keeps this path inside the call-clobbered registers, so the
+		// function's prologue stays empty (see src/usb_isr.s).
+		if (global_mode < 5) {
+			// Modes 0-4: slices 0-2 are the first channel's half, 3-5 the second's.
+			if (slice > 2) start += HALFPACKET_SIZE;
+			if (usb_state) start += HALFPACKET_SIZE;
+		} else if (usb_state) {
+			start += PACKET_SIZE;
+		}
+		udd_endpoint_in_reset_nb_sent(ep_ctrl);
+		udd_endpoint_in_set_bytecnt(ep_ctrl, 125);
+		udd_endpoint_set_buf(ep_ctrl, (uint8_t *)&isoBuf[start]);
+		udd_endpoint_clear_NACK0(ep_ctrl);
+		goto udd_interrupt_tc_end;
+	}
+#endif
 	Assert(udd_ep_is_valid(ep));
 	// Manage end of transfer on endpoint bulk/interrupt/isochronous
 	udd_ep_trans_complet(ep);
@@ -1353,7 +1414,7 @@ bool udd_ep_is_valid(udd_ep_id_t ep)
 	return (USB_DEVICE_MAX_EP >= ep);
 }
 
-static void udd_ep_trans_complet(udd_ep_id_t ep)
+void udd_ep_trans_complet_body(udd_ep_id_t ep)
 {
 	UDD_EP_t *ep_ctrl;
 	udd_ep_job_t *ptr_job;

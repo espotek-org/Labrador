@@ -92,6 +92,7 @@ src/tiny_dac.o \
 src/tiny_dma.o \
 src/tiny_timer.o \
 src/tiny_uart.o \
+src/usb_isr.o \
 src/ASF/common/services/usb/class/vendor/device/example/atxmega256a3bu_xmega_a3bu_xplained/ui.o \
 src/ASF/common/services/clock/xmega/sysclk.o \
 src/ASF/common/services/sleepmgr/xmega/sleepmgr.o \
@@ -105,7 +106,7 @@ src/ASF/xmega/drivers/usb/usb_device.o
 
 DEPS = $(OBJS:%.o=%.d)
 
-VERSION = 000E
+VERSION = 000F
 VARIANTS = 01 02 03
 EXEEXTS = .elf .map .lss .hex .srec .eep
 EXES = $(foreach variant,$(VARIANTS),$(foreach ext,$(EXEEXTS),labrafirm_$(VERSION)_$(variant)$(ext)))
