@@ -2,8 +2,9 @@
 # libusb 1.0.30 release sources with Labrador's fix for the libusb-win32
 # (libusb0.sys) bootloader driver already applied (deps/libusb/README.md
 # has the provenance, the patch and how to update it).  Provides the static
-# target `labrador_libusb` that librador and libdfuprog link instead of the
-# system/MSYS2 libusb.  Nothing is downloaded at configure time.
+# target `labrador_libusb` that librador links instead of the system/MSYS2
+# libusb (libdfuprog flashes through libusb0.dll on Windows).  Nothing is
+# downloaded at configure time.
 
 set(_libusb_root ${CMAKE_CURRENT_LIST_DIR}/../deps/libusb)
 set(_libusb_src ${_libusb_root}/libusb)
