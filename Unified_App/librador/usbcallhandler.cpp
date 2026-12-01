@@ -831,9 +831,13 @@ int usbCallHandler::avrDebug(void){
 
 bool usbCallHandler::spawn_daq_thread(bool dont_wait, bool fromTrigger) {
     bool success;
-    float wait_time = m_daq_settings.duration;
+    float wait_time; // = m_daq_settings.duration;
     if(dont_wait) {
         wait_time = 0.f;
+    } else if(fromTrigger) {
+        wait_time = m_daq_settings.duration - fabs(m_daq_settings.pre_trigger_time);
+    } else {
+        wait_time = m_daq_settings.duration;
     }
     daq_status_mutex.lock();
     if(daq_status == daqStatus::On) {
@@ -958,13 +962,13 @@ void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
 
     if(m_daq_settings.doA) {
         if(deviceMode==6) {
-            internal_o1_buffer_750->copy_to_daq(total_samples_delta);
+            internal_o1_buffer_750->copy_to_daq(total_samples_delta + samples_since_trigger);
         } else {
-            internal_o1_buffer_375_CHA->copy_to_daq(total_samples_delta);
+            internal_o1_buffer_375_CHA->copy_to_daq(total_samples_delta + samples_since_trigger);
         }
     }
     if(m_daq_settings.doB) {
-        internal_o1_buffer_375_CHB->copy_to_daq(total_samples_delta);
+        internal_o1_buffer_375_CHB->copy_to_daq(total_samples_delta + samples_since_trigger);
     }
     buffer_read_write_mutex.unlock();
 

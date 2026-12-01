@@ -447,6 +447,7 @@ int o1buffer::setPaused(bool is_paused, int mostRecentAddressDelta, bool hard){
 // to synchronize the daq start points of multiple buffers;
 // if this gets called, the buffer should have recently encountered a trigger point
 //    that set firstDaqAddress
+// caller should ensure mostRecentAddress isn't being used by another thread
 int o1buffer::getSamplesSinceDaqTrigger() {
     int diff = mostRecentAddress - firstDaqAddress;
     if(diff < 0)
@@ -456,16 +457,10 @@ int o1buffer::getSamplesSinceDaqTrigger() {
 
 void o1buffer::copy_to_daq(int total_samples_delta){
     // caller should hold a mutex protection on 'buffer' access
-//     if (m_trigger_settings.trigger_type != o1buffer::TriggerType::Disabled) {
-//         firstDaqAddress = mostRecentAddress;
-//     } else {
-//     firstDaqAddress = mostRecentAddress - total_samples_delta;
-//     firstDaqAddress = firstDaqAddress - total_samples_delta;
     LIBRADOR_LOG(LOG_DEBUG, "tsd: %d", total_samples_delta);
-    firstDaqAddress = firstDaqAddress - total_samples_delta;
+    firstDaqAddress = mostRecentAddress - total_samples_delta;
     if(firstDaqAddress < 0)
         firstDaqAddress += NUM_SAMPLES_PER_CHANNEL;
-//     }
     LIBRADOR_LOG(LOG_DEBUG, "fda: %d", firstDaqAddress);
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
