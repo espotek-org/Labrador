@@ -80,6 +80,13 @@ void tiny_dma_apply_transport(void){
 	//Match the DMA priority scheme to the transport and rebuild the current
 	//acquisition mode so block lengths and interrupts fit the new regime.
 	DMA.CTRL = DMA_ENABLE_bm | DMA_PRIMODE_CH0123_gc;
+	//A mode request the main loop has not built yet stands: re-posting
+	//global_mode here replaced it with the mode it was replacing (mode 2
+	//requested, then the stream started, left the DMA in mode 0 with the
+	//ADC set up for mode 2, and CH2 streaming zeros).
+	if(modeChanged){
+		return;
+	}
 	if(global_mode < 8){
 		tiny_dma_delayed_set(global_mode);
 	}
@@ -111,6 +118,14 @@ void tiny_dma_flush(void){
 	tiny_dma_stop_channel(&DMA.CH3);
 	tiny_dma_stop_channel(&DMA.CH0);
 	tiny_dma_stop_channel(&DMA.CH1);
+	//A channel's reset leaves its block-complete and error flags set in
+	//DMA.INTFLAGS.  tiny_dma_set_mode_X then enabled the channel's interrupt
+	//with a flag still set, the handler ran at once and re-armed the channel
+	//before the synchronised start, and CH2's ADC channel ran ahead of CH1's
+	//for the rest of the session: by 210 samples (0.56 ms) on bulk in mode 2
+	//in the first session after a boot, on 0x000E and 0x000F alike.  All four
+	//channels are stopped here, so no new flag can be set until they restart.
+	DMA.INTFLAGS = 0xFF;
 
 	b1_state = 0;
 	b2_state = 0;
@@ -778,12 +793,14 @@ ISR(DMA_CH2_vect){
 	//uds.dma_ch0_cntL = dma_ch0_ran & 0xff;
 	//uds.dma_ch0_cntH = (dma_ch0_ran >> 8) & 0xff;
 
+	if(tiny_dma_acq_repeats()){
+		//The repeating regimes leave this interrupt off; tiny_adc_queue_gain
+		//arms it for the wrap, where frame buffer 0 begins.
+		DMA.CH2.CTRLB = 0x00;
+		if(adc_gain_pending) tiny_adc_switch_now(0, tiny_dma_acq_block_bytes());
+		return;
+	}
 	#if defined(AIO_INTERFACE) || defined(SINGLE_ENDPOINT_INTERFACE)
-	#ifdef AIO_INTERFACE
-	//Only the single-shot regimes (iso1/bulk) re-arm from this interrupt;
-	//iso6 runs the channel in repeat mode with the interrupt disabled.
-	if(active_transport == TRANSPORT_ISO6) return;
-	#endif
 	DMA.CH2.CTRLA = 0x00;
 	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH2.TRFCNT = HALFPACKET_SIZE;
@@ -794,6 +811,14 @@ ISR(DMA_CH2_vect){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
 	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
+	//Tag the buffer this block fills and switch a queued gain; after the
+	//re-arm, so the block starts as soon as it did before.  In mode 2 the
+	//switch waits for channel 3's interrupt, which runs next: made here, it
+	//would hold channel 3 un-armed while it waits for the ADC, and channel 3
+	//would miss a conversion.
+	unsigned char b = usb_state ? 0 : 1;
+	acq_set_tag(b, adc_gain_code);
+	if(adc_gain_pending && global_mode != 2) tiny_adc_switch_now(b, HALFPACKET_SIZE);
 	#endif
 }
 
@@ -817,5 +842,7 @@ ISR(DMA_CH3_vect){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
 	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
+	//Mode 2's gain switch, now both channels are re-armed (see DMA_CH2_vect).
+	if(adc_gain_pending && global_mode == 2) tiny_adc_switch_now(usb_state ? 0 : 1, HALFPACKET_SIZE);
 	#endif
 }

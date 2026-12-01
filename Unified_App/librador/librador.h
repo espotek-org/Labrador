@@ -39,7 +39,9 @@ LIBRADORSHARED_EXPORT int librador_get_active_transport();
 //   frames_bad_checksum  frames stomped by the ADC/DMA loop mid-flight
 //                        (bulk drops these before they reach the scope
 //                        buffers; iso counts them after the fact via the
-//                        lag-1 meta endpoint)
+//                        lag-1 meta endpoint), and iso frames whose gain
+//                        could not be told: two or more in a row without a
+//                        meta across a gain change (firmware 0x0010)
 //   frames_dropped       frames lost in transit (sequence-number gaps)
 //   frames_unvalidated   frames received without a pairable meta record
 // Any pointer may be null.  Returns -1 before librador_init.

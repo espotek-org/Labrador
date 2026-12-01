@@ -127,7 +127,8 @@ static volatile unsigned char meta_busy = 0;
 static volatile unsigned short meta_prev_seq;
 static volatile unsigned char meta_prev_csum0;
 static volatile unsigned char meta_prev_csum1;
-static volatile unsigned char meta_prev_mode;
+static volatile unsigned char meta_prev_counts;
+static volatile unsigned char meta_prev_tags;
 static volatile unsigned char meta_prev_valid = 0;
 volatile unsigned char aio_dbg[8];
 
@@ -267,6 +268,7 @@ int main(void){
 					tiny_dma_set_mode_7();
 					break;
 				}
+				tiny_adc_dma_rebuilt();
 			}
 	}
 }
@@ -319,6 +321,7 @@ static void main_aio_bulk_send(void)
 	//Send the newest complete frame, numbered with the current aio_seq.
 	unsigned short i;
 	unsigned char csum;
+	unsigned char sent_buffer;
 	bulk_pending = 0;
 	if (global_mode >= 5) {
 		//Modes 6/7 run the DMA as a free-running circular buffer that is
@@ -335,6 +338,7 @@ static void main_aio_bulk_send(void)
 		unsigned char safe_half;
 		if (written > BUFFER_SIZE) written = 0; //TRFCNT mid-reload
 		safe_half = (written < PACKET_SIZE) ? 1 : 0;
+		sent_buffer = safe_half;
 		bulk_payload_ptr = &isoBuf[safe_half * PACKET_SIZE];
 		bulk_seg1_len = BULK_HEAD_XFER_LEN;
 		bulk_seg2_len = 0;
@@ -351,6 +355,7 @@ static void main_aio_bulk_send(void)
 		//sent; a quiet DC input masks that from the checksum (new bytes
 		//== old bytes), which is how it survived testing.
 		unsigned char tx_half = usb_state ^ 1;
+		sent_buffer = tx_half;
 		bulk_payload_ptr = &isoBuf[tx_half * PACKET_SIZE];
 		bulk_seg1_len = BULK_HEAD_XFER_LEN;
 		bulk_seg2_len = 0;
@@ -384,12 +389,18 @@ static void main_aio_bulk_send(void)
 	bulk_hdr[5] = (PACKET_SIZE >> 8) & 0xff;
 	bulk_hdr[6] = csum;
 	BUS_GAP();
-	bulk_hdr[7] = global_mode;
+	//The gain tag of the buffer being sent and the counts that go with it
+	//(see tiny_adc.h), read together so a switch cannot fall between them.
+	{
+		irqflags_t flags = cpu_irq_save();
+		bulk_hdr[7] = acq_switch_n1 | (acq_switch_n2 << 4);
+		bulk_hdr[8] = sent_buffer ? acq_tag[1] : acq_tag[0];
+		cpu_irq_restore(flags);
+	}
 	//Diagnostic snapshot of the acquisition DMA state at kick time, in
 	//otherwise-unused pad bytes.  The host can correlate checksum failures
 	//with where the ADC write pointer actually was relative to the half
 	//being transmitted.
-	bulk_hdr[8] = usb_state;
 	bulk_hdr[9] = DMA.CH2.DESTADDR0;
 	BUS_GAP();
 	bulk_hdr[10] = DMA.CH2.DESTADDR1;
@@ -418,9 +429,9 @@ static void main_aio_meta_fill_and_arm(udd_ep_id_t meta_ep)
 	iso_meta_buf[4] = meta_prev_csum0;
 	BUS_GAP();
 	iso_meta_buf[5] = meta_prev_csum1;
-	iso_meta_buf[6] = usb_state;
+	iso_meta_buf[6] = meta_prev_tags;
 	BUS_GAP();
-	iso_meta_buf[7] = meta_prev_mode;
+	iso_meta_buf[7] = meta_prev_counts;
 	meta_busy = 1;
 	if (!udd_ep_run(meta_ep, false, (uint8_t *)iso_meta_buf, sizeof(iso_meta_buf), meta_callback)) {
 		meta_busy = 0;
@@ -437,7 +448,13 @@ static void main_aio_meta_kick(udd_ep_id_t meta_ep)
 	meta_prev_seq = aio_seq;
 	meta_prev_csum0 = aio_frame_csum(0);
 	meta_prev_csum1 = aio_frame_csum(1);
-	meta_prev_mode = global_mode;
+	{
+		//Read together, so a switch cannot fall between them.
+		irqflags_t flags = cpu_irq_save();
+		meta_prev_counts = acq_switch_n1 | (acq_switch_n2 << 4);
+		meta_prev_tags = acq_tag[0] | (acq_tag[1] << 4);
+		cpu_irq_restore(flags);
+	}
 	meta_prev_valid = 1;
 	if (!meta_busy) {
 		main_aio_meta_fill_and_arm(meta_ep);
@@ -492,6 +509,26 @@ void meta_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_ep_id_
 	if (meta_prev_valid) {
 		main_aio_meta_fill_and_arm(ep);
 	}
+}
+#endif
+
+#ifdef AIO_INTERFACE
+//The repeating regimes have no interrupt as each frame buffer begins, so the
+//buffer the ADC is writing is tagged here with the gain it is being written
+//at, except the buffer a gain switch began (tiny_adc_switch_body), whose tag
+//stands until the writer has moved on.  SOF is phase-locked about half a
+//frame away from the buffer boundaries; interrupts are off for the few
+//cycles all the same, so a switch cannot land between the read and the write.
+static inline void main_acq_tag_upkeep(void)
+{
+	if(!tiny_dma_acq_repeats()) return;
+	irqflags_t flags = cpu_irq_save();
+	unsigned char w = (DMA.CH2.TRFCNT < tiny_dma_acq_half_bytes()) ? 1 : 0;
+	if(w != acq_switched_buffer){
+		acq_switched_buffer = ACQ_NO_SWITCH;
+		acq_set_tag(w, adc_gain_code);
+	}
+	cpu_irq_restore(flags);
 }
 #endif
 
@@ -567,7 +604,15 @@ void main_sof_action(void)
 		debugOnNextEnd = 0;
 	}
 	#if defined(AIO_INTERFACE)
-		if(active_transport == TRANSPORT_ISO6){
+		//iso6, and iso1 in modes 6 and 7, send the half the DMA has finished,
+		//found from where it is now.  iso1 in modes 0-2 alternates: the
+		//acquisition DMA's block interrupt starts each block in the half
+		//usb_state does not name, so the two stay in step.  In modes 6 and 7
+		//the DMA runs free over both halves and nothing ties it to usb_state:
+		//alternating sent the half being written in about half of all
+		//sessions, and every frame of such a session was torn (bulk picks its
+		//half from the DMA in these modes for the same reason).
+		if((active_transport == TRANSPORT_ISO6) || ((active_transport == TRANSPORT_ISO1) && (global_mode >= 5))){
 			if(global_mode < 5){
 				usb_state = (DMA.CH2.TRFCNT < 375) ? 1 : 0;
 			}
@@ -578,6 +623,7 @@ void main_sof_action(void)
 		else{
 			usb_state = !usb_state;
 		}
+		main_acq_tag_upkeep();
 		if(main_b_vendor_enable){
 			switch(active_transport){
 				case TRANSPORT_BULK:

@@ -317,7 +317,7 @@ directory per iteration instead.
  "planned": [{"id": "hw.board.present", "group": "hw", "title": "...", "level": "quick",
               "iteration": 1, "prerequisite": false}],
  "suite": {"name": "labrador --auto-qa", "commit": "<sha the build was configured from, or null>"},
- "app": {"version": "2.0.123", "labrador": "<argv[0]>", "labrador_cli": null, "firmware": "labrafirm_000F_03.hex"},
+ "app": {"version": "2.0.123", "labrador": "<argv[0]>", "labrador_cli": null, "firmware": "labrafirm_0010_03.hex"},
  "platform": {"os": "macOS", "os_version": "14.7.6", "arch": "x86_64", "hostname": "...",
               "virtual_machine": false, "hypervisor": null},
  "started_at": "2026-11-23T08:29:10Z", "finished_at": "2026-11-23T08:45:51Z",

@@ -12,6 +12,7 @@ extern "C"
 #include <thread>
 #include <vector>
 #include <deque>
+#include <array>
 #include <chrono>
 #include <atomic>
 #include <condition_variable>
@@ -95,7 +96,7 @@ extern "C"
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x000F
+#define EXPECTED_FIRMWARE_VERSION 0x0010
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
@@ -328,7 +329,9 @@ private:
     // score_pending_meta().  Scoring a meta the moment it arrives was wrong
     // for iso6, where the six data slices of a frame may still sit in
     // iso6_queues when the meta is processed.
-    struct PendingMeta { uint64_t index; unsigned char c0, c1; };
+    // tags and counts: the meta's bytes 6 and 7, the two frame buffers' gain
+    // tags and the counts behind a switch (see FrameGain).
+    struct PendingMeta { uint64_t index; unsigned char c0, c1, tags, counts; };
     std::deque<PendingMeta> pending_meta;
     void score_pending_meta();
     // iso6 reassembly: per-endpoint packet queues consumed in lockstep
@@ -393,11 +396,52 @@ private:
     void ingest_thread_function();
     void queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned char *data, int length);
 
+    // The gain a frame's samples were taken at.  Firmware 0x0010 tags each
+    // frame buffer with the ADC GAIN code its samples were converted at
+    // (librador's gainMask >> 2) and, when the gain changed in that buffer,
+    // with how many of each channel's samples the DMA had written by then;
+    // the first old_samples[ch] samples of the frame are at the previous
+    // gain.  Bulk frames carry it in their header, iso frames in the meta
+    // that validates them (see AVR_Code/USB_BULK_TEST/src/tiny_adc.h).
+    struct FrameGain { uint8_t code; bool switched; uint8_t old_samples[2]; };
+    FrameGain frame_gain_from_tag(unsigned char tag, unsigned char counts) const;
+    // The gain of the newest sample dispatched; frames whose tag never
+    // arrives (an iso frame no meta validated) are taken to be at it.
+    uint8_t stream_gain_code = 0;
+
     // Timebase preservation: lost or torn frames are replaced with a
     // repeat of the last good frame (sample-and-hold) so the sample clock
-    // in the o1buffers stays honest instead of silently compressing.
+    // in the o1buffers stays honest instead of silently compressing.  The
+    // repeat keeps the gains the frame was taken at.
     unsigned char last_good_frame[ISO_PACKET_SIZE] = {0};
+    FrameGain last_good_gain = {0, false, {0, 0}};
+    uint8_t last_good_prev_code = 0;
     void dispatch_lost_frames(uint64_t count);
+    // Scales a frame's analog samples to the o1buffers' gain-64 steps and
+    // adds it; prev_code is the gain of the samples before a switch.
+    void add_frame(const unsigned char *frame750, const FrameGain &gain, uint8_t prev_code);
+
+    // iso frames wait here until the meta that validates them gives their
+    // gain (one to three frames, usually), so that they are dispatched
+    // with it; one no meta tagged goes once no meta can (its slot has left
+    // the checksum ring's reach), with the gain untagged_frame_gain() finds.
+    struct PendingFrame { uint64_t index; bool lost; std::array<unsigned char, ISO_PACKET_SIZE> data; };
+    std::deque<PendingFrame> pending_frames;
+    // counts: the meta's byte 7, kept so that a frame before this one can be
+    // given the switch these counts describe (untagged_frame_gain).
+    // conflict: two metas matched this frame and disagreed on its gain, so
+    // it has none.
+    struct FrameGainSlot { uint64_t index; bool known; FrameGain gain; unsigned char counts; bool conflict; };
+    FrameGainSlot frame_gain_ring[CSUM_RING_SIZE];
+    // Metas matching their frame in a row at the same lag either side of
+    // meta_lag: at three, that is the lag (see score_pending_meta).
+    int off_lag_run = 0;
+    int off_lag_last = 0;
+    FrameGain untagged_frame_gain(uint64_t index);
+    int last_matched_half = -1;             // the buffer half the last validated frame came from
+    uint64_t last_matched_index = 0;
+    void queue_iso_frame(const unsigned char *frame750);  // nullptr: a lost frame
+    void flush_iso_frames(bool all);
     std::thread *iso_polling_thread = nullptr;
     std::thread *daq_thread = nullptr;
     //Control Vars
@@ -410,6 +454,8 @@ private:
     double psu_offset = 0;
     uint16_t gainMask = 0x0000;
     double current_scope_gain = 1;
+    // o1buffer units per ADC step at the gain set now (the trigger's hysteresis is in ADC steps).
+    int trigger_steps_per_lsb() const { return (int)(o1buffer::kNormalisedScopeGain / current_scope_gain); }
     bool synchronous_pause_state = false;
     i2c::i2cDecoder* m_i2c_decoder;
 
@@ -442,7 +488,7 @@ private:
     int resolve_transport();                     // AUTO -> platform default, macOS iso lockout
     int configure_transport_endpoints();         // fill pipeID/meta/packet sizes
     int start_streaming();                       // claim iface, alt 1, submit transfers
-    void dispatch_frame(unsigned char *frame750);// deviceMode switch into o1buffers
+    void dispatch_frame(const unsigned char *frame750, const FrameGain &gain);// deviceMode switch into o1buffers
     void note_frame_csum(unsigned char csum, bool valid);
     void handle_data_iso_packet(unsigned char *data, int length);
     void handle_iso6_packet(int ep_index, unsigned char *data, int length);
@@ -487,14 +533,14 @@ void usbCallHandler::setSettingsForChannel(int ch, T channel_scope_settings, o1b
     if(ch==1) {
         trigger_reset_needed = (ch1_375->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch1_375->resetTrigger(current_scope_gain, deviceMode==7);
+            ch1_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
         trigger_reset_needed = (ch1_750->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch1_750->resetTrigger(current_scope_gain, deviceMode==7);
+            ch1_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     } else if (ch==2) {
         trigger_reset_needed = (ch2_375->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch2_375->resetTrigger(current_scope_gain, deviceMode==7);
+            ch2_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     }
 }
 #endif // USBCALLHANDLER_H

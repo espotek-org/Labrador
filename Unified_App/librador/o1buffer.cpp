@@ -75,20 +75,6 @@ int o1buffer::addVector(int *firstElement, int numElements){
     return 0;
 }
 
-int o1buffer::addVector(char *firstElement, int numElements){
-    int currentAddress = mostRecentAddress;
-
-    buffer_mutex2.lock();
-    for(int i=0; i< numElements; i++){
-        currentAddress = (currentAddress + 1) % NUM_SAMPLES_PER_CHANNEL;
-        add(firstElement[i], currentAddress);
-        checkTriggered(currentAddress);
-    }
-    buffer_mutex2.unlock();
-
-    return 0;
-}
-
 int o1buffer::addVector(unsigned char *firstElement, int numElements){
     int currentAddress = mostRecentAddress;
 
@@ -101,24 +87,6 @@ int o1buffer::addVector(unsigned char *firstElement, int numElements){
     buffer_mutex2.unlock();
     return 0;
 }
-
-int o1buffer::addVector(short *firstElement, int numElements){
-    int currentAddress = mostRecentAddress;
-
-    buffer_mutex2.lock();
-    for(int i=0; i< numElements; i++){
-        currentAddress = (currentAddress + 1) % NUM_SAMPLES_PER_CHANNEL;
-    #ifdef MULTIMETER_INVERT
-        add(-firstElement[i] >> 4, currentAddress);
-    #else
-        add(firstElement[i] >> 4, currentAddress);
-    #endif
-        checkTriggered(currentAddress);
-    }
-    buffer_mutex2.unlock();
-    return 0;
-}
-
 
 int o1buffer::get(int address, bool daq){
     int *read_buffer;
@@ -147,7 +115,7 @@ inline void o1buffer::updateMostRecentAddress(int newAddress){
 
 //This function places samples in a buffer than can be plotted on the streamingDisplay.
 //A small delay, is added in case the packets arrive out of order.
-std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samples, int delay_samples, int filter_mode, double scope_gain, bool twelve_bit_multimeter, bool daq){
+std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samples, int delay_samples, int filter_mode, bool twelve_bit_multimeter, bool daq){
     std::vector<double>* outvec;
     if(daq) {
         outvec = &convertedStream_double_daq;
@@ -166,8 +134,8 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
         tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), scope_gain, twelve_bit_multimeter, daq);
-        m_ac_offset_adc_units = inverseSampleConvert(window_mean + (twelve_bit_multimeter ? 0 : voltage_ref), scope_gain, twelve_bit_multimeter);
+        window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), twelve_bit_multimeter, daq);
+        m_ac_offset_adc_units = inverseSampleConvert(window_mean + (twelve_bit_multimeter ? 0 : voltage_ref), twelve_bit_multimeter);
     } else {
         m_ac_offset_adc_units = 0;
     }
@@ -179,9 +147,9 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
         }
         double *data = outvec->data();
         if(m_virtual_transform_settings.is_ac)
-            data[i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, round(interval_samples), scope_gain, twelve_bit_multimeter, daq) - window_mean) + m_virtual_transform_settings.offset;
+            data[i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, round(interval_samples), twelve_bit_multimeter, daq) - window_mean) + m_virtual_transform_settings.offset;
         else
-            data[i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, round(interval_samples), scope_gain, twelve_bit_multimeter, daq) + m_virtual_transform_settings.offset;
+            data[i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, round(interval_samples), twelve_bit_multimeter, daq) + m_virtual_transform_settings.offset;
 //         outvec->replace(i, buffer[tempAddress]);
     }
     return outvec;
@@ -219,7 +187,7 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
     return outvec;
 }
 
-std::vector<double> *o1buffer::getSinceLast(int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode, double scope_gain, bool twelve_bit_multimeter){
+std::vector<double> *o1buffer::getSinceLast(int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode, bool twelve_bit_multimeter){
 
     //Calculate what sample the feasible window begins at
     //printf_debugging("o1buffer::getSinceLast()\n")
@@ -253,9 +221,9 @@ std::vector<double> *o1buffer::getSinceLast(int feasible_window_begin, int feasi
         }
         double *data = convertedStream_double.data();
         if(m_virtual_transform_settings.is_ac)
-            data[numToGet-1-i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, interval_samples, scope_gain, twelve_bit_multimeter) - get_filtered_sample(tempAddress, 1, actual_sample_distance, scope_gain, twelve_bit_multimeter)) + m_virtual_transform_settings.offset;
+            data[numToGet-1-i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, interval_samples, twelve_bit_multimeter) - get_filtered_sample(tempAddress, 1, actual_sample_distance, twelve_bit_multimeter)) + m_virtual_transform_settings.offset;
         else
-            data[numToGet-1-i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, interval_samples, scope_gain, twelve_bit_multimeter) + m_virtual_transform_settings.offset;
+            data[numToGet-1-i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, interval_samples, twelve_bit_multimeter) + m_virtual_transform_settings.offset;
         //convertedStream_double.replace(i, buffer[tempAddress]);
     }
 
@@ -282,7 +250,7 @@ int o1buffer::distanceFromMostRecentAddress(int index){
 }
 
 //replace with get_filtered_sample
-double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size, double scope_gain, bool twelve_bit_multimeter, bool daq){
+double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size, bool twelve_bit_multimeter, bool daq){
     double accum = 0;
     int currentPos = index - (filter_size / 2);
     int end = currentPos + filter_size;
@@ -298,7 +266,7 @@ double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size
     switch(filter_type){
         case 0: //No filter
 //             buffer[index];
-            return sampleConvert(read_buffer[index], scope_gain, twelve_bit_multimeter);
+            return sampleConvert(read_buffer[index], twelve_bit_multimeter);
         case 1: //Moving Average filter
             if(currentPos < 0){
                 currentPos += NUM_SAMPLES_PER_CHANNEL;
@@ -310,14 +278,14 @@ double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size
                 accum += read_buffer[currentPos];
                 currentPos = (currentPos + 1) % NUM_SAMPLES_PER_CHANNEL;
             }
-            return sampleConvert(accum/((double)filter_size), scope_gain, twelve_bit_multimeter);
+            return sampleConvert(accum/((double)filter_size), twelve_bit_multimeter);
         break;
         default: //Default to "no filter"
             return (unsigned char) read_buffer[index];
     }
 }
 
-double o1buffer::sampleConvert(int sample, double scope_gain, bool twelve_bit_multimeter) const {
+double o1buffer::sampleConvert(int sample, bool twelve_bit_multimeter) const {
     double voltageLevel;
     double TOP;
 
@@ -325,13 +293,13 @@ double o1buffer::sampleConvert(int sample, double scope_gain, bool twelve_bit_mu
         TOP = 2048;
     } else TOP = 128;
 
-    voltageLevel = ((double)sample * (vcc/2)) / (frontendGain * scope_gain * TOP);
+    voltageLevel = ((double)sample * (vcc/2)) / (frontendGain * kNormalisedScopeGain * TOP);
     if (!twelve_bit_multimeter) voltageLevel += voltage_ref;
 
     return voltageLevel;
 }
 
-short o1buffer::inverseSampleConvert(double voltageLevel, double scope_gain, bool twelve_bit_multimeter) const {
+int o1buffer::inverseSampleConvert(double voltageLevel, bool twelve_bit_multimeter) const {
     double TOP;
 
     if(twelve_bit_multimeter){
@@ -340,13 +308,13 @@ short o1buffer::inverseSampleConvert(double voltageLevel, double scope_gain, boo
 
     if (!twelve_bit_multimeter) voltageLevel -= voltage_ref;
 
-    short sample = round( (voltageLevel * (frontendGain * scope_gain * TOP)) / (vcc/2) );
+    int sample = round( (voltageLevel * (frontendGain * kNormalisedScopeGain * TOP)) / (vcc/2) );
 
     return sample;
 }
 
 // gets called by setsettingsforchannel in usbcallhandler.h
-void o1buffer::resetTrigger(double scope_gain, bool twelve_bit_multimeter)
+void o1buffer::resetTrigger(int steps_per_lsb, bool twelve_bit_multimeter)
 {
     double TOP;
 
@@ -357,12 +325,12 @@ void o1buffer::resetTrigger(double scope_gain, bool twelve_bit_multimeter)
     // user sets m_trigger_settings.trigger_level based on what they see in the waveform that includes virtual transforms; these transforms are compensated for in actual_trigger_level
     double actual_trigger_level = (m_trigger_settings.trigger_level - m_virtual_transform_settings.offset)/m_virtual_transform_settings.gain;
 
-    short new_triggerLevelADC = inverseSampleConvert(actual_trigger_level, scope_gain, twelve_bit_multimeter);
+    int new_triggerLevelADC = inverseSampleConvert(actual_trigger_level, twelve_bit_multimeter);
     buffer_mutex2.lock();
     memset(m_is_triggered, false, sizeof(bool) * NUM_SAMPLES_PER_CHANNEL);
     m_triggerSeekState = TriggerSeekState::Invalid;
     m_triggerLevelADC = new_triggerLevelADC;
-    m_triggerSensitivity = static_cast<short>((1 + abs(actual_trigger_level * kTriggerSensitivityMultiplier )) * TOP / 128.);
+    m_triggerSensitivity = static_cast<int>((1 + abs(actual_trigger_level * kTriggerSensitivityMultiplier )) * TOP / 128.) * steps_per_lsb;
     buffer_mutex2.unlock();
 
     LIBRADOR_LOG(LOG_DEBUG, "Trigger Level: %d", m_triggerLevelADC);

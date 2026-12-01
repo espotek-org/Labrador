@@ -1143,6 +1143,20 @@ static bool udc_reqvend(void){
 			PORTB.OUT = udd_g_ctrlreq.req.wValue;
 			return 1;			
 		case 0xa5: //Control Gain and Scope modes
+			//Labrador: a request for the mode the board is already in only
+			//changes the scope gain (librador sends one on every gain change,
+			//and repeats the mode with every mode request).  It is queued for
+			//the start of the next frame buffer and nothing else changes (see
+			//tiny_adc.h).  Setting the mode up again turned the ADC off and on
+			//and rebuilt every DMA channel at a new phase, which tore or lost
+			//frames on every gain change.
+			//The DMA must be in that mode too, with no rebuild pending: a
+			//transport change re-posts the mode, and until it is rebuilt a
+			//full set is what puts it right.
+			if((udd_g_ctrlreq.req.wValue == adc_scope_mode) && (udd_g_ctrlreq.req.wValue == global_mode) && !modeChanged){
+				tiny_adc_queue_gain(udd_g_ctrlreq.req.wIndex);
+				return 1;
+			}
 			switch(udd_g_ctrlreq.req.wValue){
 				case 0:  //Mode 0
 					tiny_adc_setup(0, 0);
@@ -1184,6 +1198,8 @@ static bool udc_reqvend(void){
 				default:
 					return 0;
 			}
+			adc_scope_mode = udd_g_ctrlreq.req.wValue;
+			tiny_adc_gain_set_directly(udd_g_ctrlreq.req.wIndex);
 			return 1;
 		case 0xa6:  //Digital out???
 			PORTE.OUT = udd_g_ctrlreq.req.wValue;

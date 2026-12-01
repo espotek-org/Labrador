@@ -45,7 +45,7 @@ struct BoardCalibration
 struct FrameStats
 {
     uint64_t ok = 0;
-    uint64_t bad_checksum = 0; // frames corrupted on the board (see librador.h)
+    uint64_t bad_checksum = 0; // frames corrupted on the board, or of unknown gain (see librador.h)
     uint64_t dropped = 0;      // frames lost in transit, filled with a repeat
     uint64_t unvalidated = 0;  // frames whose checksum record never arrived (iso only)
 

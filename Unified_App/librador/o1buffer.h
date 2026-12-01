@@ -12,9 +12,16 @@
 class uartStyleDecoder;
 struct UartSettings;
 
+// Analog samples are stored in steps of the ADC at gain 64: dispatch_frame
+// (usbcallhandler.cpp) multiplies each raw sample by 64 / the gain it was
+// taken at, which the firmware tags every frame with (0x0010), so a gain
+// change never relabels samples already taken.  The gains are powers of two
+// from 0.5 to 64, so the factor is a whole number from 128 to 1.  Digital
+// samples (the logic analyser's bytes) are stored as they come.
 class o1buffer
 {
 public:
+    static constexpr double kNormalisedScopeGain = 64;
     enum TriggerType {Disabled, Rising, Falling};
     struct trigger_settings {
         TriggerType trigger_type = TriggerType::Disabled;
@@ -38,9 +45,7 @@ public:
     int reset(bool hard);
     void add(int value, int address);
     int addVector(int *firstElement, int numElements);
-    int addVector(char *firstElement, int numElements);
     int addVector(unsigned char *firstElement, int numElements);
-    int addVector(short *firstElement, int numElements);
     int get(int address, bool daq = false);
     int mostRecentAddress = 0;
     // Samples written since the last reset(); sample k lives at the address
@@ -50,10 +55,12 @@ public:
     int mostRecentAddressDAQ = 0;
     int stream_index_at_last_call = 0;
     int distanceFromMostRecentAddress(int index);
-    void resetTrigger(double scope_gain, bool twelve_bit_multimeter);
-    std::vector<double> *getMany_double(int numToGet, double interval_samples, int delay_sample, int filter_mode, double scope_gain, bool twelve_bit_multimeter, bool daq = false);
+    // steps_per_lsb: stored units per ADC step at the gain set now (kNormalisedScopeGain / gain),
+    // for the trigger's hysteresis, which is counted in ADC steps.
+    void resetTrigger(int steps_per_lsb, bool twelve_bit_multimeter);
+    std::vector<double> *getMany_double(int numToGet, double interval_samples, int delay_sample, int filter_mode, bool twelve_bit_multimeter, bool daq = false);
     std::vector<double> *getMany_singleBit(int numToGet, double interval_subsamples, int delay_subsamples, bool daq = false);
-    std::vector<double> *getSinceLast(int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode, double scope_gain, bool twelve_bit_multimeter);
+    std::vector<double> *getSinceLast(int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode, bool twelve_bit_multimeter);
     double vcc = 3.3;
     // Conversion constants, adjustable via usbCallHandler::set_channel_calibration
     // (Qt parity: isobuffer m_frontendGain / m_voltage_ref).
@@ -68,7 +75,7 @@ public:
     // False if any of them was overwritten or has not arrived yet.
     // Caller must hold the buffer mutex (as for copy_to_daq).
     bool copyWindow(uint64_t start, int num, int *out) const;
-    double toVolts(int raw_sample, double scope_gain) const { return sampleConvert(raw_sample, scope_gain, false); }
+    double toVolts(int raw_sample) const { return sampleConvert(raw_sample, false); }
     bool getPaused();
     bool setTriggerSettings(trigger_settings new_trigger_settings);
     bool setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);
@@ -79,7 +86,7 @@ public:
     int m_bufferLen = NUM_SAMPLES_PER_CHANNEL;
     void UartDecode();
     char * getUart_String(bool* parity_check);
-    double get_filtered_sample(int index, int filter_type, int filter_size, double scope_gain, bool twelve_bit_multimeter, bool daq = false);
+    double get_filtered_sample(int index, int filter_type, int filter_size, bool twelve_bit_multimeter, bool daq = false);
 private:
     trigger_settings m_trigger_settings;
     virtual_transform_settings m_virtual_transform_settings;
@@ -91,12 +98,12 @@ private:
     std::vector<double> convertedStream_double_daq;
     std::vector<uint8_t> convertedStream_digital;
     void updateMostRecentAddress(int newAddress);
-    double sampleConvert(int sample, double scope_gain, bool twelve_bit_multimeter) const;
-    short inverseSampleConvert(double voltageLevel, double scope_gain, bool twelve_bit_multimeter) const;
+    double sampleConvert(int sample, bool twelve_bit_multimeter) const;
+    int inverseSampleConvert(double voltageLevel, bool twelve_bit_multimeter) const;
     enum TriggerSeekState {Invalid, AboveTriggerLevel, BelowTriggerLevel};
     TriggerSeekState m_triggerSeekState = TriggerSeekState::Invalid;
-    short m_triggerLevelADC;
-    short m_triggerSensitivity;
+    int m_triggerLevelADC;
+    int m_triggerSensitivity;
     const double kTriggerSensitivityMultiplier = 4;
     void checkTriggered(int mostRecentAddress);
     int m_ac_offset_adc_units = 0;

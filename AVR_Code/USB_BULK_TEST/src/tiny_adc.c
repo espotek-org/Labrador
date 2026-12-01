@@ -7,6 +7,7 @@
 
 #include "tiny_adc.h"
 #include "globals.h"
+#include "tiny_dma.h"
 #include "string.h"
 #include <asf.h>
 #include <stdio.h>
@@ -39,6 +40,134 @@ void tiny_adc_setup(unsigned char ch2_enable, unsigned char seven_fiddy_ksps){
 	tiny_adc_pid_setup();
 		
 	return;
+}
+
+volatile unsigned int adc_scope_mode = 255;
+volatile unsigned char adc_gain_pending = 0;
+static volatile unsigned char adc_gain_ch0;
+static volatile unsigned char adc_gain_ch2;
+static volatile unsigned char adc_gain_next_code;
+volatile unsigned char adc_switch_buffer;
+volatile unsigned short adc_switch_block_start;
+volatile unsigned char adc_gain_code = 0;
+volatile unsigned char acq_tag[2] = {0, 0};
+volatile unsigned char acq_switched_buffer = ACQ_NO_SWITCH;
+volatile unsigned char acq_switch_n1 = ACQ_COUNTS_NONE;
+volatile unsigned char acq_switch_n2 = ACQ_COUNTS_NONE;
+
+//A mode request (0xa5) for the mode the board is already in: wIndex carries
+//the gain bits for CH0 in its low byte and for CH2 in its high byte, as for a
+//full mode set (tiny_adc_ch0setup, tiny_adc_ch1setup).  Runs in the USB
+//interrupt.  The DMA interrupt that applies it is at a higher level, so the
+//values are written before the pending flag.  In the repeating regimes the
+//block-complete interrupt is off, so it is armed for the next wrap, after
+//clearing the flag earlier wraps left set.
+void tiny_adc_queue_gain(unsigned int gain_masks){
+	adc_gain_ch0 = (gain_masks & 0x1c) | ADC_CH_INPUTMODE_DIFFWGAIN_gc;
+	adc_gain_ch2 = ((gain_masks >> 8) & 0x1c) | ADC_CH_INPUTMODE_DIFFWGAIN_gc;
+	adc_gain_next_code = (gain_masks >> 2) & 0x07;
+	adc_gain_pending = 1;
+	if(tiny_dma_acq_repeats()){
+		DMA.INTFLAGS = DMA_CH2TRNIF_bm;
+		DMA.CH2.CTRLB = DMA_CH_TRNINTLVL_HI_gc;
+	}
+}
+
+void tiny_adc_gain_set_directly(unsigned int gain_masks){
+	adc_gain_pending = 0;
+	adc_gain_code = (gain_masks >> 2) & 0x07;
+	acq_switch_n1 = ACQ_COUNTS_NONE;
+	acq_switch_n2 = ACQ_COUNTS_NONE;
+	acq_tag[0] = adc_gain_code;
+	acq_tag[1] = adc_gain_code;
+	acq_switched_buffer = ACQ_NO_SWITCH;
+}
+
+void tiny_adc_dma_rebuilt(void){
+	irqflags_t flags = cpu_irq_save();
+	if(adc_gain_pending){
+		adc_gain_pending = 0;
+		ADCA.CH0.CTRL = adc_gain_ch0;
+		BUS_GAP();
+		ADCA.CH2.CTRL = adc_gain_ch2;
+		BUS_GAP();
+		adc_gain_code = adc_gain_next_code;
+	}
+	acq_switch_n1 = ACQ_COUNTS_NONE;
+	acq_switch_n2 = ACQ_COUNTS_NONE;
+	acq_tag[0] = adc_gain_code;
+	BUS_GAP();
+	acq_tag[1] = adc_gain_code;
+	acq_switched_buffer = ACQ_NO_SWITCH;
+	cpu_irq_restore(flags);
+}
+
+//The gain write falls a fixed time after a conversion of channel 0 finishes,
+//between the points where moving it changes which conversion is the first at
+//the new gain.  Measured on the board, in cycles of these delays: modes 0, 1
+//and 7 (a sample every 128 CPU cycles) change at about 72 and so at -56, mode
+//6 (every 64) at about 10 and 74, and mode 2 at about 0 for CH1 and 57 for
+//CH2.  Anything that holds the CPU up can only make the write later.  Mode
+//6's is short of the middle of its window so that the counts, taken after
+//the delay, come well before the next conversion.
+#define ACQ_EDGE_TO_WRITE_CYCLES 8
+#define ACQ_EDGE_TO_WRITE_CYCLES_MODE2 28
+#define ACQ_EDGE_TO_WRITE_CYCLES_750K 28
+
+void tiny_adc_switch_body(void){
+	unsigned short block = adc_switch_block_start, c1, c2, done, done2;
+	unsigned char code, b = adc_switch_buffer;
+	const unsigned char mode2 = (global_mode == 2);
+	//Called from a high-level interrupt.  Interrupts are off from here to
+	//the write, so nothing can move the write: a sample period at most
+	//waiting for the conversion, then about 80 cycles, under 4 us in all.
+	//The USART the logic analyser reads (mode 1) buffers two bytes, so its
+	//DMA can wait that long.
+	cpu_irq_disable();
+	ADCA.CH0.INTFLAGS = ADC_CH_CHIF_bm;
+	while(!(ADCA.CH0.INTFLAGS & ADC_CH_CHIF_bm));
+	if(global_mode == 6) __builtin_avr_delay_cycles(ACQ_EDGE_TO_WRITE_CYCLES_750K);
+	else if(mode2) __builtin_avr_delay_cycles(ACQ_EDGE_TO_WRITE_CYCLES_MODE2);
+	else __builtin_avr_delay_cycles(ACQ_EDGE_TO_WRITE_CYCLES);
+	//The counts as of this conversion, while the next is still well away.
+	//Its transfers (both channels' in mode 2, on the same trigger) start as
+	//the flag is set, but the generators' channels come first and the USB
+	//module's memory reads can hold them up: wait until neither is pending,
+	//then until two reads agree, so one under way (a two-byte burst in mode
+	//7) has finished.  Taken straight after the conversion, before the
+	//request showed as pending, they were one short once in 300 switches.
+	do{
+		while(DMA.STATUS & (DMA_CH2PEND_bm | DMA_CH3PEND_bm));
+		c1 = DMA.CH2.TRFCNT;
+		c2 = DMA.CH3.TRFCNT;
+		BUS_GAP();
+		BUS_GAP();
+		BUS_GAP();
+		BUS_GAP();
+	}while(c1 != DMA.CH2.TRFCNT || c2 != DMA.CH3.TRFCNT);
+	done = (global_mode == 7) ? (block - c1) >> 1 : block - c1;  //two bytes a sample in mode 7
+	done2 = mode2 ? block - c2 : 0;
+	if(done > ACQ_SWITCH_MAX_N || done2 > ACQ_SWITCH_MAX_N){
+		//Too far into the buffer to say in four bits: the next buffer tries
+		//again (the repeating regimes re-arm the block-complete interrupt for
+		//their next wrap).
+		cpu_irq_enable();
+		if(tiny_dma_acq_repeats()){
+			DMA.INTFLAGS = DMA_CH2TRNIF_bm;
+			DMA.CH2.CTRLB = DMA_CH_TRNINTLVL_HI_gc;
+		}
+		return;
+	}
+	ADCA.CH0.CTRL = adc_gain_ch0;
+	ADCA.CH2.CTRL = adc_gain_ch2;
+	cpu_irq_enable();
+	code = adc_gain_next_code;
+	adc_gain_pending = 0;
+	adc_gain_code = code;
+	acq_switch_n1 = (unsigned char)done;
+	acq_switch_n2 = (unsigned char)done2;
+	acq_set_tag(b, code | ACQ_TAG_SWITCHED);
+	acq_switched_buffer = b;
 }
 
 void tiny_adc_ch0setup(unsigned char gain_mask){
@@ -82,12 +211,4 @@ uint8_t ReadCalibrationByte(uint8_t index){
 	NVM_CMD = NVM_CMD_NO_OPERATION_gc;
 
 	return( result );
-}
-
-ISR(ADCA_CH0_vect){
-	asm("nop");
-	asm("nop");
-	asm("nop");
-	asm("nop");
-	ADCA.CH0.INTFLAGS = 0x01;
 }

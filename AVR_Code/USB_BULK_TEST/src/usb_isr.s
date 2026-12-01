@@ -1,6 +1,7 @@
 /*
- * usb_isr.s - entry and exit of the two USB interrupts, written by hand so
- * that they leave the data bus free every few cycles.
+ * usb_isr.s - entry and exit of the two USB interrupts, and the gain
+ * switch's register saving, written by hand so that they leave the data bus
+ * free every few cycles.
  *
  * The signal generators are DMA channels that move one sample per timer tick
  * (every 48 CPU cycles at 1 MSa/s).  An XMEGA DMA channel holds only one
@@ -92,6 +93,62 @@ USB_BUSEVENT_vect:
 	call	udd_interrupt_bus_event
 	usb_isr_leave
 	.size	USB_BUSEVENT_vect, . - USB_BUSEVENT_vect
+
+	; The gain switch (tiny_adc.c), called from the acquisition DMA's block
+	; interrupts.  The C body saves no call-saved register it doesn't use,
+	; but may clobber the call-clobbered ones; saving them here, with gaps,
+	; keeps the interrupts' own prologues short (they run every frame, the
+	; switch once per gain change).  SREG is saved too, since the callers'
+	; inline call declares nothing clobbered.
+	.global	tiny_adc_switch_saved
+	.type	tiny_adc_switch_saved, @function
+tiny_adc_switch_saved:
+	push	r0			; the caller's CALL was 2 bus cycles
+	in	r0, _SFR_IO_ADDR(SREG)
+	nop
+	push	r0
+	push	r18
+	nop
+	push	r19
+	push	r20
+	push	r21
+	push	r22
+	nop
+	push	r23
+	push	r24
+	push	r25
+	push	r26
+	nop
+	push	r27
+	push	r30
+	push	r31
+	nop
+	call	tiny_adc_switch_body
+	nop
+	pop	r31
+	pop	r30
+	nop
+	pop	r27
+	pop	r26
+	nop
+	pop	r25
+	pop	r24
+	nop
+	pop	r23
+	pop	r22
+	nop
+	pop	r21
+	pop	r20
+	nop
+	pop	r19
+	pop	r18
+	nop
+	pop	r0
+	out	_SFR_IO_ADDR(SREG), r0
+	pop	r0
+	nop
+	ret
+	.size	tiny_adc_switch_saved, . - tiny_adc_switch_saved
 
 	; Transaction complete on any endpoint, and SETUP packets.
 	.global	USB_TRNCOMPL_vect

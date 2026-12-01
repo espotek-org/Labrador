@@ -22,19 +22,59 @@
 // per-frame headers (see the AIO_* notes in usbcallhandler.h).
 // ---------------------------------------------------------------------------
 
-void usbCallHandler::dispatch_frame(unsigned char *frame750){
-    buffer_read_write_mutex.lock();
+// o1buffer steps (gain 64) per ADC step, by ADC GAIN code: 1, 2, 4, 8, 16,
+// 32, 64 and 0.5.
+static const int kStepsPerAdcStep[8] = {64, 32, 16, 8, 4, 2, 1, 128};
+
+// How many conversions were already under way in the ADC when firmware
+// 0x0010 set a new gain, by device mode and channel: a switched frame's first
+// n + this samples are at the previous gain, n being the count the firmware
+// sends.  The firmware takes the count as of a conversion of ADC channel 0
+// and writes the gain a fixed time after it (AVR_Code tiny_adc.c), so these
+// are constants of that timing and of each mode's ADC set-up; measured on the
+// board with DC levels on both inputs and gain switches over bulk and iso6.
+// Modes 3 and 4 have no analog input.
+static const uint8_t kSwitchPipeline[8][2] = {
+    {3, 0}, {3, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {4, 0}, {4, 0},
+};
+
+usbCallHandler::FrameGain usbCallHandler::frame_gain_from_tag(unsigned char tag, unsigned char counts) const {
+    FrameGain g;
+    g.code = tag & 0x07;
+    g.switched = (tag & 0x08) != 0;
+    const int mode = deviceMode & 7;
+    g.old_samples[0] = g.switched ? (counts & 0x0f) + kSwitchPipeline[mode][0] : 0;
+    g.old_samples[1] = g.switched ? (counts >> 4) + kSwitchPipeline[mode][1] : 0;
+    return g;
+}
+
+// One channel's raw samples into gain-64 steps: the first `old` at prev_code's
+// gain, the rest at code's.
+template <typename Raw>
+static void scale_samples(const Raw *raw, int n, int old, uint8_t prev_code, uint8_t code, int *out){
+    for(int i = 0; i < n; i++){
+        out[i] = (int)raw[i] * kStepsPerAdcStep[(i < old ? prev_code : code) & 7];
+    }
+}
+
+void usbCallHandler::add_frame(const unsigned char *frame750, const FrameGain &gain, uint8_t prev_code){
+    int a[ISO_PACKET_SIZE], b[ISO_PACKET_SIZE / 2];
+    const signed char *s8 = (const signed char *)frame750;
     switch(deviceMode){
     case 0:
-        internal_o1_buffer_375_CHA->addVector((char*) frame750, 375);
+        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_375_CHA->addVector(a, 375);
         break;
     case 1:
-        internal_o1_buffer_375_CHA->addVector((char*) frame750, 375);
+        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_375_CHA->addVector(a, 375);
         internal_o1_buffer_375_CHB->addVector((unsigned char*) &frame750[375], 375);
         break;
     case 2:
-        internal_o1_buffer_375_CHA->addVector((char*) frame750, 375);
-        internal_o1_buffer_375_CHB->addVector((char*) &frame750[375], 375);
+        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
+        scale_samples(s8 + 375, 375, gain.old_samples[1], prev_code, gain.code, b);
+        internal_o1_buffer_375_CHA->addVector(a, 375);
+        internal_o1_buffer_375_CHB->addVector(b, 375);
         break;
     case 3:
         internal_o1_buffer_375_CHA->addVector((unsigned char*) frame750, 375);
@@ -44,13 +84,36 @@ void usbCallHandler::dispatch_frame(unsigned char *frame750){
         internal_o1_buffer_375_CHB->addVector((unsigned char*) &frame750[375], 375);
         break;
     case 6:
-        internal_o1_buffer_750->addVector((char*) frame750, 750);
+        scale_samples(s8, 750, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_750->addVector(a, 750);
         break;
-    case 7:
-        internal_o1_buffer_375_CHA->addVector((short*) frame750, 375);
+    case 7: {
+        // 12-bit left-adjusted results, inverted (the multimeter's input).
+        int raw12[375];
+        for(int i = 0; i < 375; i++){
+            const short v = (short)(frame750[2 * i] | (frame750[2 * i + 1] << 8));
+#ifdef MULTIMETER_INVERT
+            raw12[i] = -v >> 4;
+#else
+            raw12[i] = v >> 4;
+#endif
+        }
+        scale_samples(raw12, 375, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_375_CHA->addVector(a, 375);
         break;
     }
+    }
+}
+
+void usbCallHandler::dispatch_frame(const unsigned char *frame750, const FrameGain &gain){
+    const uint8_t prev_code = stream_gain_code;
+    buffer_read_write_mutex.lock();
+    add_frame(frame750, gain, prev_code);
     buffer_read_write_mutex.unlock();
+    stream_gain_code = gain.code;
+    memcpy(last_good_frame, frame750, ISO_PACKET_SIZE);
+    last_good_gain = gain;
+    last_good_prev_code = prev_code;
 }
 
 static unsigned char xor_csum_750(const unsigned char *p){
@@ -65,9 +128,66 @@ void usbCallHandler::dispatch_lost_frames(uint64_t count){
     if(count > 250){
         count = 250;
     }
+    buffer_read_write_mutex.lock();
     for(uint64_t i = 0; i < count; i++){
-        dispatch_frame(last_good_frame);
+        add_frame(last_good_frame, last_good_gain, last_good_prev_code);
     }
+    buffer_read_write_mutex.unlock();
+}
+
+// iso frames, in order, until their gain is known (see pending_frames).
+void usbCallHandler::queue_iso_frame(const unsigned char *frame750){
+    PendingFrame f;
+    f.index = data_frame_counter;
+    f.lost = frame750 == nullptr;
+    if(frame750) memcpy(f.data.data(), frame750, ISO_PACKET_SIZE);
+    pending_frames.push_back(f);
+}
+
+// Dispatches waiting iso frames from the oldest while each one's gain is
+// known, its meta can no longer arrive, or `all`.  A lost frame is a repeat
+// of the last good one, which keeps its own gains, so it needs no tag.
+void usbCallHandler::flush_iso_frames(bool all){
+    while(!pending_frames.empty()){
+        const PendingFrame &f = pending_frames.front();
+        if(f.lost){
+            dispatch_lost_frames(1);
+            pending_frames.pop_front();
+            continue;
+        }
+        const FrameGainSlot &slot = frame_gain_ring[f.index % CSUM_RING_SIZE];
+        const bool known = slot.known && slot.index == f.index;
+        // score_pending_meta() scores a meta once its candidate frames are in,
+        // or as its queue nears the ring's length, so a frame this far back
+        // has had every chance of a meta.
+        const bool out_of_reach = data_frame_counter - f.index > (uint64_t)(CSUM_RING_SIZE / 2);
+        if(!known && !out_of_reach && !all) return;
+        dispatch_frame(f.data.data(), known ? slot.gain : untagged_frame_gain(f.index));
+        pending_frames.pop_front();
+    }
+}
+
+// The gain of iso frame `index`, which no meta tagged (its meta was lost, or
+// the alignment with the metas was in doubt), from the first tagged frame
+// after it.  The gain only changes in a switched frame, and the buffer after
+// a switched one carries the new gain unswitched: so when that frame is the
+// next one, this one was the switched frame, with the counts its successor's
+// meta still carries (the firmware keeps them until the next switch).  When
+// untagged frames before it are two or more, the switch was in one of them
+// and which is unknown: each counts as a bad frame and keeps the gain before.
+// Counts of 0xFF say the gain was last set by a full mode set, which
+// restarts the buffers (and set_device_mode() discards what came before).
+usbCallHandler::FrameGain usbCallHandler::untagged_frame_gain(uint64_t index){
+    const FrameGain before{stream_gain_code, false, {0, 0}};
+    for(uint64_t i = index + 1; i < data_frame_counter && i - index < (uint64_t)CSUM_RING_SIZE; i++){
+        const FrameGainSlot &s = frame_gain_ring[i % CSUM_RING_SIZE];
+        if(!(s.known && s.index == i)) continue;
+        if(s.gain.switched || s.gain.code == stream_gain_code || s.counts == 0xFF) return before;
+        if(i == index + 1) return frame_gain_from_tag(s.gain.code | 0x08, s.counts);
+        frames_bad_checksum++;
+        return before;
+    }
+    return before;
 }
 
 void usbCallHandler::note_frame_csum(unsigned char csum, bool valid){
@@ -76,6 +196,7 @@ void usbCallHandler::note_frame_csum(unsigned char csum, bool valid){
     data_frame_counter++;
     // A newly noted frame may complete the candidate window of a waiting meta.
     score_pending_meta();
+    flush_iso_frames(false);
 }
 
 void usbCallHandler::note_seq(uint16_t seq){
@@ -97,11 +218,19 @@ void usbCallHandler::note_seq(uint16_t seq){
 void usbCallHandler::reset_frame_state(){
     seq_started = false;
     reset_alignment_state();
+    // Until a frame says otherwise, the gain is the one last set.
+    stream_gain_code = (gainMask >> 2) & 0x07;
 }
 
 // Everything reset_frame_state() resets but the sequence tracking, so the
 // frames a restart of the transfers misses still count as dropped.
 void usbCallHandler::reset_alignment_state(){
+    // The frame counter restarts, so frames still waiting for their gain go
+    // now, with what is known of it.
+    flush_iso_frames(true);
+    for(int i = 0; i < CSUM_RING_SIZE; i++) frame_gain_ring[i] = FrameGainSlot{};
+    off_lag_run = 0;
+    last_matched_half = -1;
     data_frame_counter = 0;
     meta_frame_counter = 0;
     pending_meta.clear();
@@ -141,14 +270,13 @@ void usbCallHandler::get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint6
 // iso1 data packet: one packet per frame, 750 bytes when healthy.
 void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
     if(length == ISO_PACKET_SIZE){
+        queue_iso_frame(data);
         note_frame_csum(xor_csum_750(data), true);
-        memcpy(last_good_frame, data, ISO_PACKET_SIZE);
-        dispatch_frame(data);
     } else {
         // Device skipped this frame (or partial) - hole in the stream.
+        queue_iso_frame(nullptr);
         note_frame_csum(0, false);
         if(length != 0) frames_bad_checksum++;
-        dispatch_lost_frames(1);
     }
 }
 
@@ -208,8 +336,8 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
 // 0's packet number, which meta pairing and realign_iso6() rely on.
 void usbCallHandler::iso6_dropped_packet(int ep_index){
     if(ep_index == 0){
+        queue_iso_frame(nullptr);
         note_frame_csum(0, false);
-        dispatch_lost_frames(1);
     }
 }
 
@@ -232,12 +360,11 @@ void usbCallHandler::drain_iso6_queues(){
             iso6_queues[k].pop_front();
         }
         if(complete){
+            queue_iso_frame(frame);
             note_frame_csum(xor_csum_750(frame), true);
-            memcpy(last_good_frame, frame, ISO_PACKET_SIZE);
-            dispatch_frame(frame);
         } else {
+            queue_iso_frame(nullptr);
             note_frame_csum(0, false);
-            dispatch_lost_frames(1);
         }
     }
 }
@@ -266,10 +393,11 @@ void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
         return;
     }
     note_seq((uint16_t)(data[2] | (data[3] << 8)));
-    pending_meta.push_back({meta_frame_counter - 1, data[4], data[5]});
+    pending_meta.push_back({meta_frame_counter - 1, data[4], data[5], data[6], data[7]});
     recent_meta.push_back({meta_frame_counter - 1, data[4], data[5]});
     if(recent_meta.size() > ISO6_HIST) recent_meta.pop_front();
     score_pending_meta();
+    flush_iso_frames(false);
 }
 
 // Scores every pending meta whose candidate frames (meta_lag -2..+2 around
@@ -282,18 +410,68 @@ void usbCallHandler::score_pending_meta(){
         const bool window_complete = (long)data_frame_counter > (long)p.index + meta_lag + 2;
         const bool about_to_lap = pending_meta.size() > CSUM_RING_SIZE / 2;
         if(!window_complete && !about_to_lap) return;
-        bool matched = false;
         bool any_candidate = false;
-        for(long lag = meta_lag - 2; lag <= meta_lag + 2; lag++){
-            long idx = (long)p.index + lag;
+        // The expected lag first, then one either side, then two: the first
+        // frame that matches one of the meta's checksums is the one it
+        // describes.  (Requiring the match to be the only one in the window
+        // left too many frames untagged: an 8-bit XOR of a signal near zero
+        // takes few values, so a neighbour often matches too.)
+        static const int kLagOrder[5] = {0, -1, 1, -2, 2};
+        int hit_lag = 0;
+        long hit_idx = -1;
+        bool hit_m0 = false, hit_m1 = false;
+        for(int o = 0; o < 5; o++){
+            long idx = (long)p.index + meta_lag + kLagOrder[o];
             if(idx < 0 || idx >= (long)data_frame_counter) continue;
             if((long)data_frame_counter - idx > CSUM_RING_SIZE) continue;
             int slot = idx % CSUM_RING_SIZE;
             if(!frame_csum_valid[slot]) continue;
             any_candidate = true;
-            if(frame_csum_ring[slot] == p.c0 || frame_csum_ring[slot] == p.c1){
-                matched = true;
+            const bool m0 = frame_csum_ring[slot] == p.c0, m1 = frame_csum_ring[slot] == p.c1;
+            if(m0 || m1){
+                hit_idx = idx;
+                hit_lag = kLagOrder[o];
+                hit_m0 = m0;
+                hit_m1 = m1;
                 break;
+            }
+        }
+        const bool matched = hit_idx >= 0;
+        if(matched){
+            // Which buffer half the frame was (the meta has both halves'
+            // checksums and tags).  When both checksums match, the halves
+            // alternate frame by frame.
+            int half = hit_m0 ? 0 : 1;
+            if(hit_m0 && hit_m1 && last_matched_half >= 0)
+                half = ((uint64_t)hit_idx - last_matched_index) % 2 ? 1 - last_matched_half : last_matched_half;
+            last_matched_half = half;
+            last_matched_index = (uint64_t)hit_idx;
+            const FrameGain g = frame_gain_from_tag(half ? p.tags >> 4 : p.tags & 0x0f, p.counts);
+            FrameGainSlot &s = frame_gain_ring[hit_idx % CSUM_RING_SIZE];
+            if(s.index == (uint64_t)hit_idx && (s.known || s.conflict)){
+                // A second meta matched this frame too: if the two disagree on
+                // its gain, it has none.
+                if(s.conflict || s.gain.code != g.code || s.gain.switched != g.switched){
+                    s.known = false;
+                    s.conflict = true;
+                }
+            } else {
+                s = {(uint64_t)hit_idx, true, g, p.counts, false};
+            }
+            // The lag the metas keep matching at is the lag: a session can
+            // settle one off, and the metas then never miss, so realign_iso1/6
+            // never runs.
+            if(hit_lag == 0){
+                off_lag_run = 0;
+            } else if(off_lag_run > 0 && hit_lag == off_lag_last){
+                if(++off_lag_run >= 3){
+                    LIBRADOR_LOG(LOG_DEBUG, "meta lag %ld -> %ld: three metas in a row matched there\n", meta_lag, meta_lag + hit_lag);
+                    meta_lag += hit_lag;
+                    off_lag_run = 0;
+                }
+            } else {
+                off_lag_last = hit_lag;
+                off_lag_run = 1;
             }
         }
         if(matched){
@@ -550,6 +728,7 @@ void usbCallHandler::realign_iso6(){
         if(d > advance) advance = d;
     }
     meta_lag = best_lag;
+    off_lag_run = 0;
     for(int k = 0; k < n_ep; k++){
         long move = best_shift[k] + advance - (next[k] - next[0]);
         while(move > 0 && !iso6_queues[k].empty()){
@@ -600,12 +779,14 @@ void usbCallHandler::realign_iso1(){
     LIBRADOR_LOG(LOG_DEBUG, "iso1 realigned: meta lag %ld (was %ld), %d of %d metas matched\n",
         best_lag, meta_lag, best_hits, ISO6_JUDGE_METAS);
     meta_lag = best_lag;
+    off_lag_run = 0;
     aligned_from_frame = data_frame_counter;
 }
 
 // Bulk stream parser: the 750-byte payload, then the header [EB 57 seqL
-// seqH lenL lenH csum mode], 9 diagnostic bytes and 1 pad byte; fixed
-// 768-byte stride (firmware 0x000D and later).
+// seqH lenL lenH csum counts tag], 8 diagnostic bytes and 1 pad byte; fixed
+// 768-byte stride (firmware 0x000D and later; counts and tag, the frame's
+// gain, from 0x0010: see FrameGain).
 void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
     // Diagnostic: raw stream capture (LABRADOR_DUMP_BULK=<path>, first 1 MB)
     static FILE *dump_fp = nullptr;
@@ -647,8 +828,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
         note_seq(seq);
         if(xor_csum_750(payload) == csum){
             frames_ok++;
-            memcpy(last_good_frame, payload, ISO_PACKET_SIZE);
-            dispatch_frame(payload);
+            dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
         } else {
             // Stomped mid-flight by the ADC/DMA loop - substitute a hold of
             // the last good frame rather than plot torn data or silently
@@ -1430,7 +1610,7 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
         for(int i = 0; i < numToGet; i++) {
             int i2 = buffer_for_daq->mostRecentAddressDAQ + (i - (numToGet-1)) * interval_samples;
             ix = i2 >= 0 ? i2 : i2 + buffer_for_daq->m_bufferLen;
-            SDL_IOprintf(iostream, "%.0f ", buffer_for_daq->get_filtered_sample(ix, -1, 0, 0.0, false, true));
+            SDL_IOprintf(iostream, "%.0f ", buffer_for_daq->get_filtered_sample(ix, -1, 0, false, true));
         }
     }
 }
@@ -1478,14 +1658,14 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     case 0:
         if(channel == 1) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, false, daq);
+            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 1:
         if(channel == 1) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
             internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, false, daq);
+            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 2:
@@ -1498,19 +1678,19 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
         } else {
             delay_including_trigger = delay_sample;
         }
-        if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, false, daq);
-        else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, false, daq);
+        if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+        else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         break;
     case 6:
         if(channel == 1){
             delay_including_trigger = internal_o1_buffer_750->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_750->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, false, daq);
+            temp_to_return = internal_o1_buffer_750->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 7:
         if(channel == 1) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, current_scope_gain, true, daq);
+            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, true, daq);
         }
         break;
     }
@@ -1588,20 +1768,20 @@ std::vector<double> *usbCallHandler::getMany_sincelast(int channel, int feasible
     buffer_read_write_mutex.lock();
         switch(deviceMode){
         case 0:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 1:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 2:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
-            else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 6:
-            if(channel == 1) temp_to_return = internal_o1_buffer_750->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_750->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 7:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, current_scope_gain, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         }
         buffer_read_write_mutex.unlock();
@@ -1635,11 +1815,11 @@ int usbCallHandler::set_device_mode(int mode){
     {
         std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
         internal_o1_buffer_375_CHA->reset(false);
-        internal_o1_buffer_375_CHA->resetTrigger(current_scope_gain, deviceMode==7);
+        internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
         internal_o1_buffer_375_CHB->reset(false);
-        internal_o1_buffer_375_CHB->resetTrigger(current_scope_gain, deviceMode==7);
+        internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
         internal_o1_buffer_750->reset(false);
-        internal_o1_buffer_750->resetTrigger(current_scope_gain, deviceMode==7);
+        internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     }
 
     return 0;
@@ -1679,10 +1859,10 @@ int usbCallHandler::set_channel_calibration(int channel, double vref, double gai
     // ADC-unit trigger levels are derived from the conversion constants
     // (inverseSampleConvert); recompute them like setSettingsForChannel does.
     if(channel == 1){
-        internal_o1_buffer_375_CHA->resetTrigger(current_scope_gain, deviceMode==7);
-        internal_o1_buffer_750->resetTrigger(current_scope_gain, deviceMode==7);
+        internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+        internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     } else {
-        internal_o1_buffer_375_CHB->resetTrigger(current_scope_gain, deviceMode==7);
+        internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     }
     return 0;
 }
@@ -1771,13 +1951,13 @@ int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, doub
     if(!buf) return -1;
     if(!buf->copyWindow(start, num, raw.data())) return -2;
     for(int i = 0; i < num; i++){
-        volts_out[i] = buf->toVolts(raw[i], current_scope_gain);
+        volts_out[i] = buf->toVolts(raw[i]);
     }
     return 0;
 }
 
 int usbCallHandler::set_gain(double newGain){
-    LIBRADOR_LOG(LOG_DEBUG, "set_gain(%f) -> 0xa5 DMA rebuild\n", newGain);
+    LIBRADOR_LOG(LOG_DEBUG, "set_gain(%f) -> 0xa5, gain only\n", newGain);
     //See XMEGA_AU Manual, page 359.  ADC.CTRL.GAIN.
     if(newGain==0.5) gainMask = 0x07;
     else if (newGain == 1) gainMask = 0x00;
