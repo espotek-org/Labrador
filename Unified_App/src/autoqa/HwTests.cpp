@@ -47,7 +47,7 @@ constexpr int THOROUGH_SOAK_WINDOWS = 5; // a run at the thorough level
 // good the app is. In a virtual machine a soak therefore allows this many interrupted
 // windows before it has its clean ones; each is recorded. A stream that keeps losing frames
 // never has a clean window and fails as before.
-constexpr int SOAK_INTERRUPTIONS_ALLOWED_VM = 7;
+constexpr int SOAK_INTERRUPTIONS_ALLOWED_VM = 0;
 // A window that lost more than this share of its frames is a broken link, not an
 // interruption, and ends the soak at once.
 constexpr double SOAK_BROKEN_LOSS = 0.05;
