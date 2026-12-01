@@ -53,10 +53,18 @@ void tiny_dma_setup(void){
 	//Turn on DMA
 	PR.PRGEN &=0b111111110; //Turn on DMA clk
 	#if defined(AIO_INTERFACE)
-		//Fixed priority, ADC channels first: with round-robin the signal
-		//generator's DAC channels (CH2/CH3) delay the ADC re-arm cadence
-		//enough to slip the double-buffer phase (measured: bulk checksum
-		//pass rate fell from ~99.9% to ~67% with the fgen running).
+		//Fixed priority, CH0 first.  The signal generators' channels are
+		//CH0/CH1 in every mode and acquisition (ADC, or the logic analyser's
+		//UART/SPI data) is CH2/CH3.  A generator channel moves one sample
+		//per timer tick and holds only one pending trigger, so any wait for
+		//the bus that outlasts a tick drops a sample and the waveform runs
+		//slow; an acquisition channel has a whole frame's buffer behind it.
+		//Measured on firmware 0x000F with SG1 and SG2 at 1 MSa/s, generators
+		//first took the last few dropped generator samples on bulk to none,
+		//with the ADC dropping none and the frame checksums unchanged.
+		//Round-robin is not an option: it let the generators delay the ADC
+		//re-arm cadence enough to slip the double-buffer phase (bulk
+		//checksum pass rate fell from ~99.9% to ~67% with them running).
 		DMA.CTRL = DMA_ENABLE_bm | DMA_PRIMODE_CH0123_gc;
 	#elif !defined(SINGLE_ENDPOINT_INTERFACE)
 		DMA.CTRL = DMA_ENABLE_bm | DMA_PRIMODE_CH0123_gc;
@@ -99,10 +107,10 @@ static void tiny_dma_stop_channel(DMA_CH_t *ch){
 }
 
 void tiny_dma_flush(void){
-	tiny_dma_stop_channel(&DMA.CH0);
-	tiny_dma_stop_channel(&DMA.CH1);
 	tiny_dma_stop_channel(&DMA.CH2);
 	tiny_dma_stop_channel(&DMA.CH3);
+	tiny_dma_stop_channel(&DMA.CH0);
+	tiny_dma_stop_channel(&DMA.CH1);
 
 	b1_state = 0;
 	b2_state = 0;
@@ -124,70 +132,70 @@ void tiny_dma_set_mode_0(void){
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH2.REPCNT = 1; //Do not repeat
-		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH0.REPCNT = 1; //Do not repeat
+		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH2.REPCNT = 0; //Repeat forever!
-		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH0.REPCNT = 0; //Repeat forever!
+		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH2.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH2.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH2.TRFCNT = auxDacBufLen;
+	DMA.CH0.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH0.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH0.TRFCNT = auxDacBufLen;
 
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
-	
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
-	
-	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-		
-	DMA.CH3.REPCNT = 0; //Repeat forever!
-	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-	DMA.CH3.CTRLB = 0x00; //Hi interrupt on block complete
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = dacBuf_len;
-
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
-	
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
-	
-	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
-	
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
-		
-	DMA.CH0.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH0.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-	DMA.CH0.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
-		
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
 	DMA.CH0.SRCADDR2 = 0x00;
-		
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
+	
+	//Must enable last for REPCNT won't work!
+	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+		
+	DMA.CH1.REPCNT = 0; //Repeat forever!
+	DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+	DMA.CH1.CTRLB = 0x00; //Hi interrupt on block complete
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = dacBuf_len;
+
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
+	DMA.CH1.SRCADDR2 = 0x00;
+	
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
+	DMA.CH1.DESTADDR2 = 0x00;
+	
+	//Must enable last for REPCNT won't work!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	
+	DMA.CH2.CTRLA = 0x00;
+	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
+		
+	DMA.CH2.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH2.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+	DMA.CH2.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+		
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
+		
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
 		
 	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
 }
 
@@ -201,26 +209,26 @@ void tiny_dma_set_mode_1(void){
 	tiny_dma_flush();
 	
 	//AUX channel (to keep it tx, therefore always rx)
-	DMA.CH2.CTRLA = 0x00;
-	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
+	DMA.CH0.CTRLA = 0x00;
+	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 		
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH2.CTRLB = 0x00;  //No int
-	DMA.CH2.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH2.TRFCNT = 0;
-	DMA.CH2.REPCNT = 0;
+	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
+	DMA.CH0.CTRLB = 0x00;  //No int
+	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRFCNT = 0;
+	DMA.CH0.REPCNT = 0;
 		
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR2 = 0x00;
 		
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH0.DESTADDR2 = 0x00;
 		
 	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
 
 	USARTC0.DATA = 0x55;
 	USARTC0.DATA = 0x55;
@@ -228,64 +236,64 @@ void tiny_dma_set_mode_1(void){
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH3.REPCNT = 1; //Do not repeat
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH1.REPCNT = 1; //Do not repeat
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH3.REPCNT = 0; //Repeat forever!
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH1.REPCNT = 0; //Repeat forever!
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH3.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = auxDacBufLen;
+	DMA.CH1.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = auxDacBufLen;
 
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
-	
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
-	
-	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
-	DMA.CH1.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH1.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH1.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH1.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
-		
-	DMA.CH1.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
-	DMA.CH1.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
 	DMA.CH1.SRCADDR2 = 0x00;
-		
-	DMA.CH1.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH1.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
+	
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
 	DMA.CH1.DESTADDR2 = 0x00;
 	
-	DMA.CH0.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH0.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-	DMA.CH0.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	//Must enable last for REPCNT won't work!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
-	DMA.CH0.SRCADDR2 = 0x00;
+	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+		
+	DMA.CH3.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
+	DMA.CH3.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH3.SRCADDR2 = 0x00;
+		
+	DMA.CH3.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
+	DMA.CH3.DESTADDR2 = 0x00;
 	
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
-	DMA.CH0.DESTADDR2 = 0x00;
+	DMA.CH2.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH2.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+	DMA.CH2.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
+	
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
 	
 	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
 }
 
 void tiny_dma_loop_mode_1(void){
@@ -301,88 +309,88 @@ void tiny_dma_set_mode_2(void){
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH2.REPCNT = 1; //Do not repeat
-		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH0.REPCNT = 1; //Do not repeat
+		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH2.REPCNT = 0; //Repeat forever!
-		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH0.REPCNT = 0; //Repeat forever!
+		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH2.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH2.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH2.TRFCNT = auxDacBufLen;
+	DMA.CH0.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH0.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH0.TRFCNT = auxDacBufLen;
 
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
-	
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
-	
-	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
-	DMA.CH3.REPCNT = 0; //Repeat forever!
-	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-	DMA.CH3.CTRLB = 0x00; //Hi interrupt on block complete
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = dacBuf_len;
-
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
-	
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
-	
-	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
-	
-	DMA.CH0.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH0.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-	DMA.CH0.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
-	
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
 	DMA.CH0.SRCADDR2 = 0x00;
 	
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
 	
-				
-	DMA.CH1.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH1.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH1.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-	DMA.CH1.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
-				
-	DMA.CH1.SRCADDR0 = (( (uint16_t) &ADCA.CH2.RESL) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH1.SRCADDR1 = (( (uint16_t) &ADCA.CH2.RESL) >> 8) & 0xFF;
+	//Must enable last for REPCNT won't work!
+	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	
+	DMA.CH1.REPCNT = 0; //Repeat forever!
+	DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+	DMA.CH1.CTRLB = 0x00; //Hi interrupt on block complete
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = dacBuf_len;
+
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
 	DMA.CH1.SRCADDR2 = 0x00;
-				
-	DMA.CH1.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH1.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
+	
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
 	DMA.CH1.DESTADDR2 = 0x00;
+	
+	//Must enable last for REPCNT won't work!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	
+	DMA.CH2.CTRLA = 0x00;
+	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
+	
+	DMA.CH2.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH2.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+	DMA.CH2.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
+	
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
+	
+				
+	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+				
+	DMA.CH3.SRCADDR0 = (( (uint16_t) &ADCA.CH2.RESL) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH3.SRCADDR1 = (( (uint16_t) &ADCA.CH2.RESL) >> 8) & 0xFF;
+	DMA.CH3.SRCADDR2 = 0x00;
+				
+	DMA.CH3.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
+	DMA.CH3.DESTADDR2 = 0x00;
 				
 	//Must enable last for REPCNT won't work!
 
 	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
 }
 
@@ -399,98 +407,98 @@ void tiny_dma_set_mode_3(void){
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH3.REPCNT = 1; //Do not repeat
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH1.REPCNT = 1; //Do not repeat
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH3.REPCNT = 0; //Repeat forever!
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH1.REPCNT = 0; //Repeat forever!
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH3.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = auxDacBufLen;
+	DMA.CH1.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = auxDacBufLen;
 
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
+	DMA.CH1.SRCADDR2 = 0x00;
 		
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
+	DMA.CH1.DESTADDR2 = 0x00;
 		
 	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 
-	DMA.CH2.REPCNT = 0; //Repeat forever!
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-	DMA.CH2.CTRLB = 0x00; //Hi interrupt on block complete
-	DMA.CH2.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH2.TRFCNT = dacBuf_len;
+	DMA.CH0.REPCNT = 0; //Repeat forever!
+	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+	DMA.CH0.CTRLB = 0x00; //Hi interrupt on block complete
+	DMA.CH0.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH0.TRFCNT = dacBuf_len;
 
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR2 = 0x00;
 		
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
+	DMA.CH0.DESTADDR2 = 0x00;
 		
 	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 
 	
 	//AUX channel (to keep it tx, therefore always rx)
-	DMA.CH1.CTRLA = 0x00;
-	DMA.CH1.CTRLA = DMA_CH_RESET_bm;
+	DMA.CH3.CTRLA = 0x00;
+	DMA.CH3.CTRLA = DMA_CH_RESET_bm;
 	
-	DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH1.CTRLB = 0x00;  //No int
-	DMA.CH1.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH1.TRFCNT = 0;
-	DMA.CH1.REPCNT = 0;
+	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
+	DMA.CH3.CTRLB = 0x00;  //No int
+	DMA.CH3.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH3.TRFCNT = 0;
+	DMA.CH3.REPCNT = 0;
 	
-	DMA.CH1.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
-	DMA.CH1.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
-	DMA.CH1.SRCADDR2 = 0x00;
+	DMA.CH3.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
+	DMA.CH3.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
+	DMA.CH3.SRCADDR2 = 0x00;
 	
-	DMA.CH1.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
-	DMA.CH1.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
-	DMA.CH1.DESTADDR2 = 0x00;
+	DMA.CH3.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
+	DMA.CH3.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH3.DESTADDR2 = 0x00;
 	
 	//Must enable last for REPCNT won't work!
-	DMA.CH1.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH3.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
 	
 	USARTC0.DATA = 0x55;
 		
 	//Actual data being transferred
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
+	DMA.CH2.CTRLA = 0x00;
+	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
 		
-	DMA.CH0.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH0.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH0.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	DMA.CH2.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH2.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH2.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
 		
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
-	DMA.CH0.SRCADDR2 = 0x00;
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
 		
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
-	DMA.CH0.DESTADDR2 = 0x00;
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
 		
 	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 
 	//Must enable last for REPCNT won't work!
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 }
 
 void tiny_dma_loop_mode_3(void){
@@ -504,95 +512,95 @@ void tiny_dma_set_mode_4(void){
 	tiny_dma_flush();
 	
 	//AUX channel (to keep it tx, therefore always rx)
-	DMA.CH2.CTRLA = 0x00;
-	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
+	DMA.CH0.CTRLA = 0x00;
+	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH2.CTRLB = 0x00;  //No int
-	DMA.CH2.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH2.TRFCNT = 0;
-	DMA.CH2.REPCNT = 0;
+	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
+	DMA.CH0.CTRLB = 0x00;  //No int
+	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRFCNT = 0;
+	DMA.CH0.REPCNT = 0;
 	
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dummy) >> 0) & 0xFF;
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dummy) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR2 = 0x00;
 	
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF;
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH0.DESTADDR2 = 0x00;
 	
 	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
 	
 	USARTC0.DATA = 0x55;
 	
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH3.REPCNT = 1; //Do not repeat
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH1.REPCNT = 1; //Do not repeat
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH3.REPCNT = 0; //Repeat forever!
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH1.REPCNT = 0; //Repeat forever!
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH3.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = auxDacBufLen;
+	DMA.CH1.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = auxDacBufLen;
 
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
+	DMA.CH1.SRCADDR2 = 0x00;
 	
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
+	DMA.CH1.DESTADDR2 = 0x00;
 	
 	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
 	//Actual data being transferred
-	DMA.CH0.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH0.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
-	DMA.CH0.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	DMA.CH2.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH2.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH2.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
 		
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
-	DMA.CH0.SRCADDR2 = 0x00;
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &USARTC0.DATA) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
 		
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
-	DMA.CH0.DESTADDR2 = 0x00;
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
 		
 		
-	DMA.CH1.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH1.CTRLB = DMA_STANDARD_INTERRUPT;
-	DMA.CH1.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_SPIC_gc;
-	DMA.CH1.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
+	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
+	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_SPIC_gc;
+	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
 		
-	DMA.CH1.SRCADDR0 = (( (uint16_t) &SPIC.DATA) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH1.SRCADDR1 = (( (uint16_t) &SPIC.DATA) >> 8) & 0xFF;
-	DMA.CH1.SRCADDR2 = 0x00;
+	DMA.CH3.SRCADDR0 = (( (uint16_t) &SPIC.DATA) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH3.SRCADDR1 = (( (uint16_t) &SPIC.DATA) >> 8) & 0xFF;
+	DMA.CH3.SRCADDR2 = 0x00;
 		
-	DMA.CH1.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH1.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
-	DMA.CH1.DESTADDR2 = 0x00;
+	DMA.CH3.DESTADDR0 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
+	DMA.CH3.DESTADDR2 = 0x00;
 		
 	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 
 	// Hack: manually trigger a transfer to ensure zero phase difference.
-	DMA.CH0.CTRLA |= DMA_CH_TRFREQ_bm;
+	DMA.CH2.CTRLA |= DMA_CH_TRFREQ_bm;
 }
 
 void tiny_dma_loop_mode_4(void){
@@ -610,73 +618,73 @@ void tiny_dma_set_mode_6(void){
 	
 	tiny_dma_flush();
 	
-	DMA.CH2.REPCNT = 0; //Repeat forever!
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-	DMA.CH2.CTRLB = 0x00; //Hi interrupt on block complete
-	DMA.CH2.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH2.TRFCNT = dacBuf_len;
+	DMA.CH0.REPCNT = 0; //Repeat forever!
+	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+	DMA.CH0.CTRLB = 0x00; //Hi interrupt on block complete
+	DMA.CH0.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH0.TRFCNT = dacBuf_len;
 
-	DMA.CH2.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH2.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
-	DMA.CH2.SRCADDR2 = 0x00;
+	DMA.CH0.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH0.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
+	DMA.CH0.SRCADDR2 = 0x00;
 	
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
-	DMA.CH2.DESTADDR2 = 0x00;
+	DMA.CH0.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH0.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
+	DMA.CH0.DESTADDR2 = 0x00;
 	
 	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
 	// TX UART waveform
 	if(!repeat_forever)
 	{
-		DMA.CH3.REPCNT = 1; //Do not repeat
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH1.REPCNT = 1; //Do not repeat
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 	}
 	// Remaining waveforms
 	else
 	{
-		DMA.CH3.REPCNT = 0; //Repeat forever!
-		DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH1.REPCNT = 0; //Repeat forever!
+		DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 	}
-	DMA.CH3.CTRLB = 0x00; //No interrupt for DacBuf!!
-	DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-	DMA.CH3.TRFCNT = auxDacBufLen;
+	DMA.CH1.CTRLB = 0x00; //No interrupt for DacBuf!!
+	DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+	DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+	DMA.CH1.TRFCNT = auxDacBufLen;
 
-	DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-	DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-	DMA.CH3.SRCADDR2 = 0x00;
+	DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+	DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
+	DMA.CH1.SRCADDR2 = 0x00;
 	
-	DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-	DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-	DMA.CH3.DESTADDR2 = 0x00;
+	DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+	DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
+	DMA.CH1.DESTADDR2 = 0x00;
 	
 	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 	
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
+	DMA.CH2.CTRLA = 0x00;
+	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
 		
-	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-	DMA.CH0.CTRLB = 0x00; //No interrupt!
-	DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-	DMA.CH0.TRFCNT = BUFFER_SIZE;
+	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+	DMA.CH2.CTRLB = 0x00; //No interrupt!
+	DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+	DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+	DMA.CH2.TRFCNT = BUFFER_SIZE;
 		
-	DMA.CH0.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
-	DMA.CH0.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
-	DMA.CH0.SRCADDR2 = 0x00;
+	DMA.CH2.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
+	DMA.CH2.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+	DMA.CH2.SRCADDR2 = 0x00;
 		
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
-	DMA.CH0.DESTADDR2 = 0x00;
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR2 = 0x00;
 		
 	tiny_calibration_synchronise_phase(500, 200);
 	median_TRFCNT = 400;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
 	
 	
 }
@@ -691,81 +699,81 @@ void tiny_dma_set_mode_7(void){
 		
 		tiny_dma_flush();
 		
-		DMA.CH2.REPCNT = 0; //Repeat forever!
-		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
-		DMA.CH2.CTRLB = 0x00; //Hi interrupt on block complete
-		DMA.CH2.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-		DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
-		DMA.CH2.TRFCNT = dacBuf_len;
+		DMA.CH0.REPCNT = 0; //Repeat forever!
+		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+		DMA.CH0.CTRLB = 0x00; //Hi interrupt on block complete
+		DMA.CH0.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+		DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH2_gc;	//Triggered from TCC0 when it hits PER
+		DMA.CH0.TRFCNT = dacBuf_len;
 
-		DMA.CH2.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
-		DMA.CH2.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
-		DMA.CH2.SRCADDR2 = 0x00;
+		DMA.CH0.SRCADDR0 = (( (uint16_t) &dacBuf_CH1[0]) >> 0) & 0xFF; //Source address is dacbuf
+		DMA.CH0.SRCADDR1 = (( (uint16_t) &dacBuf_CH1[0]) >> 8) & 0xFF;
+		DMA.CH0.SRCADDR2 = 0x00;
 			
-		DMA.CH2.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-		DMA.CH2.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
-		DMA.CH2.DESTADDR2 = 0x00;
+		DMA.CH0.DESTADDR0 = (( (uint16_t) &DACB.CH0DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+		DMA.CH0.DESTADDR1 = (( (uint16_t) &DACB.CH0DATAH) >> 8) & 0xFF;
+		DMA.CH0.DESTADDR2 = 0x00;
 			
 		//Must enable last for REPCNT won't work!
-		DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+		DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 		
 		// TX UART waveform
 		if(!repeat_forever)
 		{
-			DMA.CH3.REPCNT = 1; //Do not repeat
-			DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+			DMA.CH1.REPCNT = 1; //Do not repeat
+			DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
 		}
 		// Remaining waveforms
 		else
 		{
-			DMA.CH3.REPCNT = 0; //Repeat forever!
-			DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
+			DMA.CH1.REPCNT = 0; //Repeat forever!
+			DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
 		}
-		DMA.CH3.CTRLB = 0x00; //No interrupt for DacBuf!!
-		DMA.CH3.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
-		DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
-		DMA.CH3.TRFCNT = auxDacBufLen;
+		DMA.CH1.CTRLB = 0x00; //No interrupt for DacBuf!!
+		DMA.CH1.ADDRCTRL = DMA_CH_DESTRELOAD_BURST_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_SRCRELOAD_BLOCK_gc | DMA_CH_SRCDIR_INC_gc;   //Dest reloads after each burst, with byte incrementing.  Src reloads at end of block, also incrementing address.
+		DMA.CH1.TRIGSRC = DMA_CH_TRIGSRC_EVSYS_CH1_gc;	//Triggered from TCC0 when it hits PER
+		DMA.CH1.TRFCNT = auxDacBufLen;
 
-		DMA.CH3.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
-		DMA.CH3.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
-		DMA.CH3.SRCADDR2 = 0x00;
+		DMA.CH1.SRCADDR0 = (( (uint16_t) &dacBuf_CH2[0]) >> 0) & 0xFF; //Source address is dacbuf
+		DMA.CH1.SRCADDR1 = (( (uint16_t) &dacBuf_CH2[0]) >> 8) & 0xFF;
+		DMA.CH1.SRCADDR2 = 0x00;
 		
-		DMA.CH3.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
-		DMA.CH3.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
-		DMA.CH3.DESTADDR2 = 0x00;
+		DMA.CH1.DESTADDR0 = (( (uint16_t) &DACB.CH1DATAH) >> 0) & 0xFF;  //Dest address is high byte of DAC register
+		DMA.CH1.DESTADDR1 = (( (uint16_t) &DACB.CH1DATAH) >> 8) & 0xFF;
+		DMA.CH1.DESTADDR2 = 0x00;
 		
 		//Must enable last for REPCNT won't work!
-		DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+		DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
 		
-		DMA.CH0.CTRLA = 0x00;
-		DMA.CH0.CTRLA = DMA_CH_RESET_bm;
+		DMA.CH2.CTRLA = 0x00;
+		DMA.CH2.CTRLA = DMA_CH_RESET_bm;
 				
-		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_2BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm; //Do not repeat!
-		DMA.CH0.CTRLB = 0x00; //No interrupt!
-		DMA.CH0.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
-		DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
-		DMA.CH0.TRFCNT = BUFFER_SIZE;
+		DMA.CH2.CTRLA = DMA_CH_BURSTLEN_2BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm; //Do not repeat!
+		DMA.CH2.CTRLB = 0x00; //No interrupt!
+		DMA.CH2.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
+		DMA.CH2.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
+		DMA.CH2.TRFCNT = BUFFER_SIZE;
 				
-		DMA.CH0.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
-		DMA.CH0.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
-		DMA.CH0.SRCADDR2 = 0x00;
+		DMA.CH2.SRCADDR0 = (( (uint16_t) &ADCA.CH0.RESL) >> 0) & 0xFF; //Source address is ADC
+		DMA.CH2.SRCADDR1 = (( (uint16_t) &ADCA.CH0.RESL) >> 8) & 0xFF;
+		DMA.CH2.SRCADDR2 = 0x00;
 				
-		DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
-		DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
-		DMA.CH0.DESTADDR2 = 0x00;
+		DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[0]) >> 0) & 0xFF;  //Dest address is isoBuf
+		DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
+		DMA.CH2.DESTADDR2 = 0x00;
 				
 		tiny_calibration_synchronise_phase(500, 200);
 		median_TRFCNT = 400;
 		median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-		DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+		DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
 		
 }
 
 void tiny_dma_loop_mode_7(void){
 }
 
-ISR(DMA_CH0_vect){
-	DMA.INTFLAGS = 0x01;
+ISR(DMA_CH2_vect){
+	DMA.INTFLAGS = 0x04;
 	//dma_ch0_ran++;
 	//uds.dma_ch0_cntL = dma_ch0_ran & 0xff;
 	//uds.dma_ch0_cntH = (dma_ch0_ran >> 8) & 0xff;
@@ -776,21 +784,21 @@ ISR(DMA_CH0_vect){
 	//iso6 runs the channel in repeat mode with the interrupt disabled.
 	if(active_transport == TRANSPORT_ISO6) return;
 	#endif
-	DMA.CH0.CTRLA = 0x00;
-	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH0.TRFCNT = HALFPACKET_SIZE;
+	DMA.CH2.CTRLA = 0x00;
+	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
+	DMA.CH2.TRFCNT = HALFPACKET_SIZE;
 
 	short ptr = usb_state ? 0 : PACKET_SIZE;
 
-	DMA.CH0.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH0.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
+	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
-	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;
+	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
 	#endif
 }
 
-ISR(DMA_CH1_vect){
-	DMA.INTFLAGS = 0x02;
+ISR(DMA_CH3_vect){
+	DMA.INTFLAGS = 0x08;
 	//dma_ch1_ran++;
 	//uds.dma_ch1_cntL = dma_ch1_ran & 0xff;
 	//uds.dma_ch1_cntH = (dma_ch1_ran >> 8) & 0xff;
@@ -799,15 +807,15 @@ ISR(DMA_CH1_vect){
 	#ifdef AIO_INTERFACE
 	if(active_transport == TRANSPORT_ISO6) return;
 	#endif
-	DMA.CH1.CTRLA = 0x00;
-	DMA.CH1.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH1.TRFCNT = HALFPACKET_SIZE;
+	DMA.CH3.CTRLA = 0x00;
+	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
+	DMA.CH3.TRFCNT = HALFPACKET_SIZE;
 
 	short ptr = usb_state ? HALFPACKET_SIZE : PACKET_SIZE + HALFPACKET_SIZE;
 
-	DMA.CH1.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH1.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
+	DMA.CH3.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
+	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
-	DMA.CH1.CTRLA |= DMA_CH_ENABLE_bm;
+	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
 	#endif
 }

@@ -331,7 +331,7 @@ static void main_aio_bulk_send(void)
 		//SOF (median TRFCNT 400 => ~1100 bytes written), so the half the
 		//writer is NOT currently in is safe: the transmitter, starting
 		//now, stays ahead of the writer re-entering that half.
-		unsigned short written = BUFFER_SIZE - DMA.CH0.TRFCNT;
+		unsigned short written = BUFFER_SIZE - DMA.CH2.TRFCNT;
 		unsigned char safe_half;
 		if (written > BUFFER_SIZE) written = 0; //TRFCNT mid-reload
 		safe_half = (written < PACKET_SIZE) ? 1 : 0;
@@ -390,17 +390,17 @@ static void main_aio_bulk_send(void)
 	//with where the ADC write pointer actually was relative to the half
 	//being transmitted.
 	bulk_hdr[8] = usb_state;
-	bulk_hdr[9] = DMA.CH0.DESTADDR0;
+	bulk_hdr[9] = DMA.CH2.DESTADDR0;
 	BUS_GAP();
-	bulk_hdr[10] = DMA.CH0.DESTADDR1;
-	bulk_hdr[11] = DMA.CH0.TRFCNTL;
-	bulk_hdr[12] = DMA.CH0.TRFCNTH;
+	bulk_hdr[10] = DMA.CH2.DESTADDR1;
+	bulk_hdr[11] = DMA.CH2.TRFCNTL;
+	bulk_hdr[12] = DMA.CH2.TRFCNTH;
 	BUS_GAP();
-	bulk_hdr[13] = DMA.CH1.DESTADDR0;
-	bulk_hdr[14] = DMA.CH1.DESTADDR1;
+	bulk_hdr[13] = DMA.CH3.DESTADDR0;
+	bulk_hdr[14] = DMA.CH3.DESTADDR1;
 	BUS_GAP();
-	bulk_hdr[15] = DMA.CH1.TRFCNTL;
-	bulk_hdr[16] = DMA.CH1.TRFCNTH;
+	bulk_hdr[15] = DMA.CH3.TRFCNTL;
+	bulk_hdr[16] = DMA.CH3.TRFCNTH;
 	BUS_GAP();
 }
 
@@ -525,17 +525,17 @@ void main_sof_action(void)
 	}
 	#endif
 
-	uds.trfcntL0 = DMA.CH0.TRFCNTL;
-	uds.trfcntH0 = DMA.CH0.TRFCNTH;	
+	uds.trfcntL0 = DMA.CH2.TRFCNTL;
+	uds.trfcntH0 = DMA.CH2.TRFCNTH;	
 	BUS_GAP();
-	uds.trfcntL1 = DMA.CH1.TRFCNTL;
-	uds.trfcntH1 = DMA.CH1.TRFCNTH;
+	uds.trfcntL1 = DMA.CH3.TRFCNTL;
+	uds.trfcntH1 = DMA.CH3.TRFCNTH;
 	BUS_GAP();
 	uds.counterL = TC_CALI.CNTL;
 	uds.counterH = TC_CALI.CNTH;
 	BUS_GAP();
-	if((DMA.CH0.TRFCNT > 325) && (DMA.CH0.TRFCNT < 425)){
-		currentTrfcnt = DMA.CH0.TRFCNT;
+	if((DMA.CH2.TRFCNT > 325) && (DMA.CH2.TRFCNT < 425)){
+		currentTrfcnt = DMA.CH2.TRFCNT;
 		asm("nop");
 	}
 	if(firstFrame){
@@ -552,7 +552,7 @@ void main_sof_action(void)
 			} else tiny_calibration_find_values();
 			/*if(debug_divider == DEBUG_DIVISION){
 				debug_divider = 0;
-				cntCnt[cntCntCnt] = DMA.CH0.TRFCNT;
+				cntCnt[cntCntCnt] = DMA.CH2.TRFCNT;
 				if(cntCntCnt == (CNT_CNT_MAX - 1)){
 					cntCntCnt = 0;
 				}
@@ -563,16 +563,16 @@ void main_sof_action(void)
 	}
 	
 	if(debugOnNextEnd){
-		currentTrfcnt = DMA.CH0.TRFCNT;
+		currentTrfcnt = DMA.CH2.TRFCNT;
 		debugOnNextEnd = 0;
 	}
 	#if defined(AIO_INTERFACE)
 		if(active_transport == TRANSPORT_ISO6){
 			if(global_mode < 5){
-				usb_state = (DMA.CH0.TRFCNT < 375) ? 1 : 0;
+				usb_state = (DMA.CH2.TRFCNT < 375) ? 1 : 0;
 			}
 			else{
-				usb_state = (DMA.CH0.TRFCNT < 750) ? 1 : 0;
+				usb_state = (DMA.CH2.TRFCNT < 750) ? 1 : 0;
 			}
 		}
 		else{
@@ -593,10 +593,10 @@ void main_sof_action(void)
 		}
 	#elif !defined(SINGLE_ENDPOINT_INTERFACE)
 		if(global_mode < 5){
-			usb_state = (DMA.CH0.TRFCNT < 375) ? 1 : 0;
+			usb_state = (DMA.CH2.TRFCNT < 375) ? 1 : 0;
 		}
 		else{
-			usb_state = (DMA.CH0.TRFCNT < 750) ? 1 : 0;
+			usb_state = (DMA.CH2.TRFCNT < 750) ? 1 : 0;
 		}
 	#else
 		usb_state = !usb_state;
