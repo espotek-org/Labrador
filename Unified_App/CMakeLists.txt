@@ -102,9 +102,9 @@ if(LABRADOR_QA)
 endif()
 
 # --- librador (canonical merged copy) + libdfuprog (firmware flashing) ---
-# Windows: libusb is built from the in-tree copy, which carries a fix for the
-# libusb-win32 bootloader driver (cmake/BundledLibusb.cmake).  Must come
-# before libdfuprog, which links the same target when it exists.
+# Windows: librador's libusb is built from the in-tree copy
+# (cmake/BundledLibusb.cmake).  libdfuprog doesn't use it there: it flashes
+# through libusb0.dll (libdfuprog/win32).
 if(WIN32 AND NOT ANDROID)
     option(LABRADOR_BUNDLED_LIBUSB "Build the in-tree patched libusb (Windows)" ON)
 endif()

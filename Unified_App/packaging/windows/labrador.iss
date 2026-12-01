@@ -76,6 +76,16 @@ Source: "{#StagingDir}\labrador32.exe"; DestDir: "{app}"; DestName: "labrador.ex
 Source: "{#StagingDir}\labrador-cli32.exe"; DestDir: "{app}"; DestName: "labrador-cli.exe"; Flags: ignoreversion; Check: not Is64BitInstallMode
 Source: "{#StagingDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StagingDir}\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The firmware flasher reaches the bootloader through libusb0.dll
+; (libdfuprog/win32), loaded by full path from System32, where
+; dfu-programmer.exe has always found it.  When Windows sets the bootloader up
+; with its driver package it copies libusb0.sys into System32\drivers, but in
+; the QA tester's Windows 11 VM it did not copy libusb0.dll, so Setup puts it
+; there.  Setup keeps a newer copy, replaces an older one that is in use at
+; the next restart, and the uninstaller leaves it, since other libusb-win32
+; devices may be using it.
+Source: "{#StagingDir}\driver\Bootloader_Install\amd64\libusb0.dll"; DestDir: "{sys}"; Flags: uninsneveruninstall restartreplace; Check: IsX64OS
+Source: "{#StagingDir}\driver\Bootloader_Install\x86\libusb0_x86.dll"; DestDir: "{sys}"; DestName: "libusb0.dll"; Flags: uninsneveruninstall restartreplace; Check: not Is64BitInstallMode
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
