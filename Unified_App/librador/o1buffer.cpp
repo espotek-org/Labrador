@@ -204,11 +204,12 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
 
     for(int i=0;i<numToGet;i++){
         subsample_current_delay = delay_subsamples + round(interval_subsamples * i);
-        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_subsamples)  : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
+        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_subsamples / 8)  : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
         mask = 0x01 << (subsample_current_delay % 8);
-        if(tempAddress < 0){
+        if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        }
+        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
+            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         tempInt = get(tempAddress, daq);
         data[i] = (((uint8_t)tempInt) & mask) ? 1. : 0.;
         data[i] = data[i] * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset;
