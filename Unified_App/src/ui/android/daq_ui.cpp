@@ -196,8 +196,8 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         timer_on = false;
         timer = -1.f;
     }
+    ImGui::BeginDisabled((status == usbCallHandler::daqStatus::On) || !(settings.doA || settings.doB) || settings.duration == 0.f);
     if(settings.control_sel == usbCallHandler::daqControlOptions::Manual){
-        ImGui::BeginDisabled((status == usbCallHandler::daqStatus::On) || !(settings.doA || settings.doB) || settings.duration == 0.f);
         bool begin_daq = false;
         if(ImGui::Button("Begin")) {
             timer = 0.f;
@@ -224,6 +224,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
                 librador_arm_daq();
             }
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::PushItemWidth(ImGui::CalcTextSize("-0.000 s").x + 2 * style.FramePadding.x);
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("-0.000 st0:").x - style.CellPadding.x - style.ItemInnerSpacing.x,ImGui::GetCursorScreenPos().y));
