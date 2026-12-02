@@ -421,10 +421,10 @@ private:
     // adds it; prev_code is the gain of the samples before a switch.
     void add_frame(const unsigned char *frame750, const FrameGain &gain, uint8_t prev_code);
 
-    // iso frames wait here until the meta that validates them gives their
-    // gain (one to three frames, usually), so that they are dispatched
-    // with it; one no meta tagged goes once no meta can (its slot has left
-    // the checksum ring's reach), with the gain untagged_frame_gain() finds.
+    // iso frames wait here until their gain is final (frame_gain_final; up
+    // to a meta transfer's 33 frames, usually), so that they are dispatched
+    // with it; one no meta tagged goes with the gain untagged_frame_gain()
+    // finds.
     struct PendingFrame { uint64_t index; bool lost; std::array<unsigned char, ISO_PACKET_SIZE> data; };
     std::deque<PendingFrame> pending_frames;
     // counts: the meta's byte 7, kept so that a frame before this one can be
@@ -438,6 +438,10 @@ private:
     int off_lag_run = 0;
     int off_lag_last = 0;
     FrameGain untagged_frame_gain(uint64_t index);
+    bool frame_gain_final(uint64_t index);
+    // Frames a final, untagged frame waits for a tagged one after it before
+    // it goes anyway (frame_gain_final): four meta transfers.
+    static const int UNTAGGED_RELEASE_FRAMES = 4 * ISO_PACKETS_PER_CTX;
     int last_matched_half = -1;             // the buffer half the last validated frame came from
     uint64_t last_matched_index = 0;
     void queue_iso_frame(const unsigned char *frame750);  // nullptr: a lost frame
@@ -487,7 +491,10 @@ private:
     // Transport plumbing (all called on the event-loop thread unless noted)
     int resolve_transport();                     // AUTO -> platform default, macOS iso lockout
     int configure_transport_endpoints();         // fill pipeID/meta/packet sizes
-    int start_streaming();                       // claim iface, alt 1, submit transfers
+    int start_streaming();                       // claim iface, alt 1, mode and gain, submit transfers
+    void stop_streaming();
+    int send_mode_and_gain();
+    void reset_scope_buffers();
     void dispatch_frame(const unsigned char *frame750, const FrameGain &gain);// deviceMode switch into o1buffers
     void note_frame_csum(unsigned char csum, bool valid);
     void handle_data_iso_packet(unsigned char *data, int length);

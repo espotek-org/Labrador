@@ -155,26 +155,54 @@ void usbCallHandler::flush_iso_frames(bool all){
             pending_frames.pop_front();
             continue;
         }
-        const FrameGainSlot &slot = frame_gain_ring[f.index % CSUM_RING_SIZE];
-        const bool known = slot.known && slot.index == f.index;
         // score_pending_meta() scores a meta once its candidate frames are in,
         // or as its queue nears the ring's length, so a frame this far back
         // has had every chance of a meta.
         const bool out_of_reach = data_frame_counter - f.index > (uint64_t)(CSUM_RING_SIZE / 2);
-        if(!known && !out_of_reach && !all) return;
+        if(!all && !out_of_reach && !frame_gain_final(f.index)) return;
+        const FrameGainSlot &slot = frame_gain_ring[f.index % CSUM_RING_SIZE];
+        const bool known = slot.known && slot.index == f.index;
         dispatch_frame(f.data.data(), known ? slot.gain : untagged_frame_gain(f.index));
         pending_frames.pop_front();
     }
+}
+
+// Whether frame `index`'s gain is final, so that it can go to the buffers.
+// No meta still to be scored may be able to tag it: metas are scored in
+// order, a meta matches frames from its own slot + meta_lag - 2 on, and lag
+// adoption (score_pending_meta) can lower meta_lag by 2 before the next one
+// is scored, so frames below next meta + meta_lag - 4 are out of every
+// pending meta's reach.  A frame no meta tagged also needs the first tagged
+// frame after it to be final, since untagged_frame_gain() infers its gain
+// from that one.  When the scored metas tagged no frame for
+// UNTAGGED_RELEASE_FRAMES, there is none to wait for (each meta that matched
+// nothing was counted as a bad frame): the frame goes with the gain before.
+// Waiting instead for a frame to leave the checksum ring's reach held it,
+// and every frame queued behind it, for about a second: in a VM, where a
+// meta now and then matches nothing, the samples reached the buffers in
+// one-second bursts, a second late.
+bool usbCallHandler::frame_gain_final(uint64_t index){
+    const long next_meta = pending_meta.empty() ? (long)meta_frame_counter : (long)pending_meta.front().index;
+    const long final_below = next_meta + meta_lag - 4;
+    if((long)index >= final_below) return false;
+    for(uint64_t i = index; (long)i < final_below && i < data_frame_counter; i++){
+        const FrameGainSlot &s = frame_gain_ring[i % CSUM_RING_SIZE];
+        if(s.known && s.index == i) return true;
+    }
+    return data_frame_counter - index > (uint64_t)UNTAGGED_RELEASE_FRAMES;
 }
 
 // The gain of iso frame `index`, which no meta tagged (its meta was lost, or
 // the alignment with the metas was in doubt), from the first tagged frame
 // after it.  The gain only changes in a switched frame, and the buffer after
 // a switched one carries the new gain unswitched: so when that frame is the
-// next one, this one was the switched frame, with the counts its successor's
-// meta still carries (the firmware keeps them until the next switch).  When
-// untagged frames before it are two or more, the switch was in one of them
-// and which is unknown: each counts as a bad frame and keeps the gain before.
+// next one and the one before was tagged, this one was the switched frame,
+// with the counts its successor's meta still carries (the firmware keeps
+// them until the next switch).  When the untagged run it belongs to is two
+// frames or more, the switch was in one of them and which is unknown: each
+// counts as a bad frame and keeps the gain before.  (Judging each frame of
+// a run by its own distance from the tag rebuilt the switch in the run's
+// last frame, a frame late, whenever it was in an earlier one.)
 // Counts of 0xFF say the gain was last set by a full mode set, which
 // restarts the buffers (and set_device_mode() discards what came before).
 usbCallHandler::FrameGain usbCallHandler::untagged_frame_gain(uint64_t index){
@@ -183,7 +211,9 @@ usbCallHandler::FrameGain usbCallHandler::untagged_frame_gain(uint64_t index){
         const FrameGainSlot &s = frame_gain_ring[i % CSUM_RING_SIZE];
         if(!(s.known && s.index == i)) continue;
         if(s.gain.switched || s.gain.code == stream_gain_code || s.counts == 0xFF) return before;
-        if(i == index + 1) return frame_gain_from_tag(s.gain.code | 0x08, s.counts);
+        const FrameGainSlot &p = frame_gain_ring[(index - 1) % CSUM_RING_SIZE];
+        const bool previous_tagged = index > 0 && p.known && p.index == index - 1;
+        if(i == index + 1 && previous_tagged) return frame_gain_from_tag(s.gain.code | 0x08, s.counts);
         frames_bad_checksum++;
         return before;
     }
@@ -1409,6 +1439,19 @@ int usbCallHandler::start_streaming(){
     }
 #endif
 
+    // The mode and gain, once the transport is selected and before any
+    // transfer runs.  For a mode the board is not in (the first request after
+    // power-up, or a new mode, see set_device_mode) the board sets up its ADC
+    // and DMA again; with transfers running that cost VMware guests tens of
+    // frames and a restart of the iso6 transfers.  (Before the alt setting it
+    // could wait on the calibration timer, which the first SOF of the
+    // selected transport starts.)
+    error = send_mode_and_gain();
+    if(error){
+        LIBRADOR_LOG(LOG_WARNING, "the mode request at the stream's start FAILED (%d)\n", error);
+        return error;
+    }
+
     alloc_iso_transfers();
     iso6_resync_wanted = false;
     iso6_resync_held = 0;
@@ -1795,34 +1838,70 @@ int usbCallHandler::send_device_reset(){
 }
 
 
+// librador's mode as the board knows it: mode 5 runs the board in mode 0.
+static int board_mode(int mode){
+    return mode == 5 ? 0 : mode;
+}
+
+// The 0xa5 request, the mode and the gain.  For the mode the board is in it
+// only queues the gain, which the board changes within the running stream
+// (firmware 0x0010); for another mode, or the first request since power-up,
+// the board sets up its ADC and DMA again, which start_streaming() and
+// set_device_mode() keep to moments with no transfer running.
+int usbCallHandler::send_mode_and_gain(){
+    send_control_transfer_with_error_checks(0x40, 0xa5, board_mode(deviceMode), gainMask, 0, nullptr);
+    return 0;
+}
+
 int usbCallHandler::set_device_mode(int mode){
     if((mode < 0) || (mode > MAX_SUPPORTED_DEVICE_MODE)){
         return -1;
     }
+    if(!iso_polling_thread){
+        // Not streaming: start_streaming() sends it.
+        deviceMode = mode;
+        return 0;
+    }
+    if(board_mode(mode) != board_mode(deviceMode)){
+        // A new mode: the stream stops and starts again in it, as at a
+        // connect, so the board sets it up with no transfer running (about
+        // half a second on the iso transports, while their queued transfers
+        // run out).  The generators' settings go first: a new waveform
+        // length makes the board rebuild the mode it is in, and after the
+        // mode request that could replace the new mode with the old.
+        std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+        stop_streaming();
+        deviceMode = mode;
+        send_function_gen_settings(1);
+        send_function_gen_settings(2);
+        reset_scope_buffers();
+        return setup_usb_iso();
+    }
+    // The mode the board is in: only the gain, within the running stream.
     deviceMode = mode;
-    send_control_transfer_with_error_checks(0x40, 0xa5, (mode == 5 ? 0 : mode), gainMask, 0, nullptr);
-
+    const int error = send_mode_and_gain();
+    if(error) return error;
     send_function_gen_settings(1);
     send_function_gen_settings(2);
-
-    // Under the same lock as dispatch_frame(), so no frame lands between two
-    // of the resets.  One that did (a frame added to CH1's buffer just after
-    // its reset and to CH2's just before) left CH2's sample count a frame or
-    // more behind CH1's until the next mode change: a window copied from both
-    // at the same start index was then out of step by that much, or, when it
-    // reached past CH2's newest sample, failed ("copying CH2's samples failed
-    // (code -2)" in the QA).
-    {
-        std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
-        internal_o1_buffer_375_CHA->reset(false);
-        internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        internal_o1_buffer_375_CHB->reset(false);
-        internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        internal_o1_buffer_750->reset(false);
-        internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    }
-
+    reset_scope_buffers();
     return 0;
+}
+
+// Under the same lock as dispatch_frame(), so no frame lands between two of
+// the resets.  One that did (a frame added to CH1's buffer just after its
+// reset and to CH2's just before) left CH2's sample count a frame or more
+// behind CH1's until the next mode change: a window copied from both at the
+// same start index was then out of step by that much, or, when it reached
+// past CH2's newest sample, failed ("copying CH2's samples failed (code -2)"
+// in the QA).
+void usbCallHandler::reset_scope_buffers(){
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    internal_o1_buffer_375_CHA->reset(false);
+    internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    internal_o1_buffer_375_CHB->reset(false);
+    internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    internal_o1_buffer_750->reset(false);
+    internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
 }
 
 // Oscilloscope calibration, ported from the Qt app's 3-stage wizard
@@ -1974,7 +2053,8 @@ int usbCallHandler::set_gain(double newGain){
 
     gainMask = gainMask << 2;
     gainMask |= (gainMask << 8);
-    send_control_transfer_with_error_checks(0x40, 0xa5, deviceMode, gainMask, 0, nullptr);
+    const int error = send_mode_and_gain();
+    if(error) return error;
     current_scope_gain = newGain;
     return 0;
 }
@@ -2367,6 +2447,25 @@ void usbCallHandler::teardown_connection(){
             (unsigned long long)frames_dropped.load(), (unsigned long long)frames_unvalidated.load(),
             active_transport);
     }
+    stop_streaming();
+    if(handle){
+        if(iface0_claimed){
+            libusb_release_interface(handle, 0);
+            iface0_claimed = false;
+        }
+        LIBRADOR_LOG(LOG_DEBUG, "Interface released\n");
+        libusb_close(handle);
+        handle = nullptr;
+        LIBRADOR_LOG(LOG_DEBUG, "Device Closed\n");
+    }
+}
+
+// Stops the stream: the polling thread once every transfer has retired, the
+// ingest thread, then the streaming alt setting.  The caller holds
+// teardown_mutex.  Frames still waiting for their gain are dropped with the
+// stream they came from: after a mode change they would be decoded as the
+// new mode, into buffers that have been reset for it.
+void usbCallHandler::stop_streaming(){
     if(iso_polling_thread) {
         iso_thread_shutdown_requested = true;
         if(iso_polling_thread->joinable())
@@ -2390,6 +2489,7 @@ void usbCallHandler::teardown_connection(){
         ingest_thread = nullptr;
         ingest_queue.clear();
     }
+    pending_frames.clear();
     if(handle){
         if(claimed_iface >= 0){
             // Deselect the streaming alt setting so the device stops
@@ -2410,14 +2510,6 @@ void usbCallHandler::teardown_connection(){
             }
             claimed_iface = -1;
         }
-        if(iface0_claimed){
-            libusb_release_interface(handle, 0);
-            iface0_claimed = false;
-        }
-        LIBRADOR_LOG(LOG_DEBUG, "Interface released\n");
-        libusb_close(handle);
-        handle = nullptr;
-        LIBRADOR_LOG(LOG_DEBUG, "Device Closed\n");
     }
 }
 
