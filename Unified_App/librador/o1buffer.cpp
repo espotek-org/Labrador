@@ -195,6 +195,7 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
         outvec = &convertedStream_double_daq;
     } else {
         outvec = &convertedStream_double; } //Resize the vector outvec->resize(numToGet); Copy raw samples out.
+    outvec->resize(numToGet); // without this, the app can seg fault
     int tempAddress;
     int subsample_current_delay;
     uint8_t mask;
