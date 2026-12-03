@@ -832,6 +832,7 @@ int usbCallHandler::avrDebug(void){
 bool usbCallHandler::spawn_daq_thread(bool dont_wait, bool fromTrigger) {
     bool success;
     float wait_time;
+    daq_settings_mutex.lock();
     if(dont_wait) {
         wait_time = 0.f;
     } else if(fromTrigger) {
@@ -839,6 +840,7 @@ bool usbCallHandler::spawn_daq_thread(bool dont_wait, bool fromTrigger) {
     } else {
         wait_time = m_daq_settings.duration;
     }
+    daq_settings_mutex.unlock();
     daq_status_mutex.lock();
     if(daq_status == daqStatus::On) {
         success = false;
@@ -942,8 +944,11 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
 
 void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
     std::this_thread::sleep_for(std::chrono::milliseconds(int((wait_time + 0.1) * 1000))); // 0.1 is an arbitrary cushion to ensure the samples are here when they're needed
-    LIBRADOR_LOG(LOG_DEBUG, "filepath: %s", m_daq_settings.full_path);
-    SDL_IOStream* iostream = open_file(m_daq_settings.full_path);
+    daq_settings daq_settings_copy;
+    daq_settings_mutex.lock();
+    daq_settings_copy = m_daq_settings;
+    daq_settings_mutex.unlock();
+    SDL_IOStream* iostream = open_file(daq_settings_copy.full_path);
     buffer_read_write_mutex.lock();
     int samples_since_trigger = 0;
     if(from_trigger) {
@@ -955,35 +960,35 @@ void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
             samples_since_trigger = internal_o1_buffer_750->getSamplesSinceDaqTrigger();
         }
     }
-    int total_samples_delta = abs(m_daq_settings.pre_trigger_time) * get_samples_per_second();
+    int total_samples_delta = abs(daq_settings_copy.pre_trigger_time) * get_samples_per_second();
 
-    if(m_daq_settings.doA) {
+    if(daq_settings_copy.doA) {
         if(deviceMode==6) {
             internal_o1_buffer_750->copy_to_daq(total_samples_delta + samples_since_trigger);
         } else {
             internal_o1_buffer_375_CHA->copy_to_daq(total_samples_delta + samples_since_trigger);
         }
     }
-    if(m_daq_settings.doB) {
+    if(daq_settings_copy.doB) {
         internal_o1_buffer_375_CHB->copy_to_daq(total_samples_delta + samples_since_trigger);
     }
     buffer_read_write_mutex.unlock();
 
-    int numToGet = (m_daq_settings.duration * get_samples_per_second()) / m_daq_settings.downsample_factor;
-    if(m_daq_settings.doA) {
-        daq_for_channel(1, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[0], iostream);
+    int numToGet = (daq_settings_copy.duration * get_samples_per_second()) / daq_settings_copy.downsample_factor;
+    if(daq_settings_copy.doA) {
+        daq_for_channel(1, numToGet, daq_settings_copy.downsample_factor, daq_settings_copy.units_sel[0], iostream);
     }
-    if(m_daq_settings.doA && m_daq_settings.doB) {
+    if(daq_settings_copy.doA && daq_settings_copy.doB) {
         SDL_IOprintf(iostream, "\n");
     }
-    if(m_daq_settings.doB) {
-        daq_for_channel(2, numToGet, m_daq_settings.downsample_factor, m_daq_settings.units_sel[1], iostream);
+    if(daq_settings_copy.doB) {
+        daq_for_channel(2, numToGet, daq_settings_copy.downsample_factor, daq_settings_copy.units_sel[1], iostream);
     }
 
     SDL_CloseIO(iostream);
 
     if(librador_get_host_hooks().daq_file_written)
-        librador_get_host_hooks().daq_file_written(m_daq_settings.full_path);
+        librador_get_host_hooks().daq_file_written(daq_settings_copy.full_path);
     daq_status_mutex.lock();
     daq_status = daqStatus::Off;
     daq_status_mutex.unlock();
@@ -993,7 +998,9 @@ bool usbCallHandler::isDaqArmed()
 {
     bool to_return;
     daq_status_mutex.lock();
+    daq_settings_mutex.lock();
     to_return = (daq_status == daqStatus::Armed) && (m_daq_settings.control_sel == daqControlOptions::Triggered);
+    daq_settings_mutex.unlock();
     daq_status_mutex.unlock();
     return to_return;
 }
@@ -1513,7 +1520,9 @@ void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_
 
 void usbCallHandler::setDaqSettings(usbCallHandler::daq_settings new_daq_settings)
 {
+    daq_settings_mutex.lock();
     m_daq_settings = new_daq_settings;
+    daq_settings_mutex.unlock();
 }
 
 void usbCallHandler::setUartDecodeSettings(int channel, UartSettings new_settings)
