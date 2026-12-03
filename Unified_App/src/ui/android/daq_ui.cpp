@@ -230,6 +230,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("-0.000 st0:").x - style.CellPadding.x - style.ItemInnerSpacing.x,ImGui::GetCursorScreenPos().y));
         ImGui::InputFloat("t0", &settings.pre_trigger_time, 0.f, 0.f, "%.3f s");
         settings.pre_trigger_time = ImMin(0.f, settings.pre_trigger_time);
+        settings.pre_trigger_time = ImMax(-settings.duration, settings.pre_trigger_time);
         SKOIA;
     }
     ImGui::EndDisabled(); // !dir_initiated
