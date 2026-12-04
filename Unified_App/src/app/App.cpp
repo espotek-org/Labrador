@@ -586,13 +586,13 @@ void App::Update()
     const bool inspecting_paused
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
-    // The calibration wizard asks for both inputs unplugged and then grounded:
-    // a quiet input reads one ADC code (both channels flat at gain 1, 16 and
-    // 64 on a grounded pair, measured 2026-12-04), which is what the flat
-    // check takes for a wedge. A stalled stream is still a wedge then.
-    const bool inputs_held_steady = m_active_frontend->scopeInputsHeldSteady();
-    bool uninit_now = uninit_check_armed && !inspecting_paused
-        && (stream_stalled || (!inputs_held_steady && CheckIfInUninitialisedMode()));
+    // Only a stalled stream counts. The flat-capture trigger (every sample on
+    // both channels equal) was removed on 2026-12-05: a grounded or quiet pair
+    // of inputs reads one ADC code at 1x, 16x and 64x, which tripped it into
+    // USB resets and the popup. It was added (Monash, 2025) for a board
+    // powered up before the host's USB that then streams constant data; that
+    // case, if current firmware still has it, is no longer detected.
+    bool uninit_now = uninit_check_armed && !inspecting_paused && stream_stalled;
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
@@ -619,8 +619,7 @@ void App::Update()
             // fixed in 6478c9e; esc_spam now proves mid-stream resets safe.)
             m_uninit_auto_resets++;
             fprintf(stderr,
-                "uninitialised-state suspicion (%s): automatic USB reset %d/2\n",
-                stream_stalled ? "stream stalled" : "flat capture",
+                "uninitialised-state suspicion (stream stalled): automatic USB reset %d/2\n",
                 m_uninit_auto_resets);
             librador_reset_usb();
             uninit_enter_s = 0.0; // re-judge after the reconnect settles

@@ -11,7 +11,7 @@
 #include "imgui_te_engine.h"
 #include "imgui_te_ui.h"
 #include "librador.h"
-#include "instruments/util.h" // CheckIfInUninitialisedMode (hw wedge-detector test)
+#include "instruments/util.h"
 
 #include <chrono>
 #include <cmath>
@@ -1378,7 +1378,6 @@ static void HwMaxGainNoWedgePopup(ImGuiTestContext* ctx)
         ch1_flat = ch1_flat && (v == (*d1)[0]);
     ctx->LogInfo("CH1 at 64x: %s (%.3f V)", ch1_flat ? "railed flat" : "clipped, flickering",
         (*d1)[0]);
-    IM_CHECK(!CheckIfInUninitialisedMode());
 
     // And the app must not have reacted: no wedge popup, no auto-reset (the
     // connection never dropped).

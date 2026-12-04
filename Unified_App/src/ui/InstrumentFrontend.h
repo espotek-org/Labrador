@@ -46,7 +46,6 @@ class InstrumentFrontend : public Frontend
     void onDeviceConnected(App& app) override;
     void loadSettings(Settings& s) override;
     void saveSettings(Settings& s) override;
-    bool scopeInputsHeldSteady() const override { return CalibrationWidget.wizardActive(); }
 
   protected:
     // The concrete widget arrangement for this form factor. Called inside an
