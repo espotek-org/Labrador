@@ -36,8 +36,8 @@ std::string version(unsigned version, unsigned variant)
 // What a board in its application firmware reports.
 struct AppReport
 {
-    unsigned version = 0;
-    unsigned variant = 0;
+    uint16_t version = 0;
+    uint8_t variant = 0;
     bool current = false;
     int transport = 0;
     BoardCalibration calibration; // read only when the firmware is current
@@ -90,8 +90,10 @@ int InfoCommand::run(const std::vector<std::string>& args)
         if (rc < 0)
             throw CommandError("could not open the board (code " + std::to_string(rc) +
                                "); is it open in another program?");
-        app.version = librador_get_device_firmware_version();
-        app.variant = librador_get_device_firmware_variant();
+        const int error = librador_get_device_firmware(&app.version, &app.variant);
+        if (error)
+            throw CommandError("could not read the board's firmware version (code " +
+                               std::to_string(error) + ")");
         app.current = rc == 0;
         app.transport = librador_get_active_transport();
         // Calibration storage needs firmware 0x000A or newer; only the current

@@ -412,16 +412,10 @@ int librador_jump_to_bootloader(){
     return internal_librador_object->usb_driver->reset_device(true);
 }
 
-uint16_t librador_get_device_firmware_version(){
+int librador_get_device_firmware(uint16_t *version, uint8_t *variant){
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
-    return internal_librador_object->usb_driver->get_firmware_version();
-}
-
-uint8_t librador_get_device_firmware_variant(){
-    CHECK_API_INITIALISED
-    CHECK_USB_INITIALISED
-    return internal_librador_object->usb_driver->get_firmware_variant();
+    return internal_librador_object->usb_driver->get_firmware(version, variant);
 }
 
 int round_to_log2(double in){

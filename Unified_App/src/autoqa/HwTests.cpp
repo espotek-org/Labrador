@@ -267,6 +267,18 @@ std::string version(unsigned v, unsigned variant)
     return text;
 }
 
+// The connected board's firmware as version() writes it, or the librador
+// error that kept it unread (which then fails any comparison with a version).
+std::string boardFirmware()
+{
+    uint16_t v = 0;
+    uint8_t variant = 0;
+    const int error = librador_get_device_firmware(&v, &variant);
+    if (error)
+        return "unreadable (librador error " + std::to_string(error) + ")";
+    return version(v, variant);
+}
+
 struct Capture
 {
     SignalSpec spec[2];
@@ -640,8 +652,7 @@ void Suite::boardPresent(TestContext& ctx)
                  " (the hardware tests need a board with SG1 wired to CH1 and SG2 to CH2)");
     }
     const DeviceSession& s = *m_session;
-    ctx.measureText("firmware", version(librador_get_device_firmware_version(),
-                                        librador_get_device_firmware_variant()),
+    ctx.measureText("firmware", boardFirmware(),
                     version(EXPECTED_FIRMWARE_VERSION, DEFINED_EXPECTED_VARIANT));
     ctx.measureText("default USB transport", transportName(s.activeTransport()));
     m_calibration_stored = s.calibration().stored;
@@ -1378,7 +1389,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
             ctx.measure("downgrade: flash time", "s", nowSeconds() - t0, std::nullopt, std::nullopt, 120);
             ctx.measure("downgrade: librador_flash_firmware result (1: runs other firmware)", "", rc, 1, 1, 1);
             ctx.measureText("downgrade: firmware after flashing",
-                            version(librador_get_device_firmware_version(), librador_get_device_firmware_variant()),
+                            boardFirmware(),
                             version(0x0007, 2));
         }
         // 2. Back to the bundled image, the way the app's flash dialog does it.
@@ -1392,7 +1403,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
             ctx.measure("update: flash time", "s", nowSeconds() - t0, std::nullopt, std::nullopt, 120);
             ctx.measure("update: librador_flash_firmware result (0: current firmware)", "", rc, 0, 0, 0);
             ctx.measureText("update: firmware after flashing",
-                            version(librador_get_device_firmware_version(), librador_get_device_firmware_variant()),
+                            boardFirmware(),
                             version(EXPECTED_FIRMWARE_VERSION, DEFINED_EXPECTED_VARIANT));
         }
         // 3. The re-flashed board streams.

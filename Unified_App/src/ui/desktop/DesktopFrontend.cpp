@@ -390,9 +390,8 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         if (app.isFlashing())
             ImGui::TextColored(constants::GRAY_TEXT, "Firmware update in progress");
         else if (app.isConnected())
-            ImGui::TextColored(constants::GRAY_TEXT, "Firmware %hu.%hhu — connected",
-                librador_get_device_firmware_version(),
-                librador_get_device_firmware_variant());
+            ImGui::TextColored(constants::GRAY_TEXT, "Firmware %s — connected",
+                DeviceFirmwareText().c_str());
         else
             ImGui::TextColored(constants::GRAY_TEXT, "No Labrador board detected");
         ImGui::Separator();
@@ -1047,9 +1046,8 @@ void DesktopFrontend::renderStatusBar(App& app)
     else if (app.isConnected())
     {
         dot = green;
-        snprintf(left_buf, sizeof left_buf, "Connected — firmware %hu.%hhu",
-            librador_get_device_firmware_version(),
-            librador_get_device_firmware_variant());
+        snprintf(left_buf, sizeof left_buf, "Connected — firmware %s",
+            DeviceFirmwareText().c_str());
     }
     else if (app.bootloaderSeen())
     {

@@ -258,9 +258,13 @@ static const char* archName()
 }
 
 // --- AutoQa --------------------------------------------------------------------
+static const char* const WINDOW_TEST_ID = "gui.window.on_screen";
+
 std::vector<TestSpec> screenshotTestSpecs()
 {
     std::vector<TestSpec> specs;
+    specs.push_back(TestSpec{WINDOW_TEST_ID, "gui",
+                             "The window opens inside the screen's usable area, title bar included", {}, {}});
     for (const Shot& shot : shotMatrix())
         specs.push_back(TestSpec{shot.id(), "gui", "Screenshot: " + shot.caption(),
                                  shot.board ? std::vector<std::string>{"board"} : std::vector<std::string>{}, {}});
@@ -361,6 +365,8 @@ std::string AutoQa::statusText() const
 
 void AutoQa::frame(App& app)
 {
+    if (!m_opened_window)
+        m_opened_window = app.windowPlacement();
     switch (m_phase)
     {
     case Phase::Start: startIteration(app); break;
@@ -530,6 +536,12 @@ void AutoQa::shotFrame(App& app)
         return;
     }
     const PlannedTest& planned = m_iter_shots[m_shot];
+    if (planned.test.id == WINDOW_TEST_ID)
+    {
+        m_runner.run(planned.test, [this](TestContext& ctx) { evaluateWindowPlacement(ctx); });
+        m_shot++;
+        return;
+    }
     const Shot& shot = shotFor(planned.test.id);
     switch (m_step)
     {
@@ -608,6 +620,27 @@ void AutoQa::shotFrame(App& app)
         return;
     }
     }
+}
+
+// mi-hol (discussion #471): on Windows 11 at 125% the window opened taller than
+// the screen, its title bar above the top edge, out of reach. Screenshots are
+// the app's own frames and cannot show that; this checks the window system's
+// placement of the window as it opened (the tour resizes it afterwards).
+void AutoQa::evaluateWindowPlacement(TestContext& ctx) const
+{
+    const AppBase::WindowPlacement& p = *m_opened_window;
+    ctx.note("usable area x " + std::to_string(p.usable.x) + " to " + std::to_string(p.usable.x + p.usable.w) +
+             ", y " + std::to_string(p.usable.y) + " to " + std::to_string(p.usable.y + p.usable.h) +
+             "; client area " + std::to_string(p.client.w) + "x" + std::to_string(p.client.h) + " at (" +
+             std::to_string(p.client.x) + ", " + std::to_string(p.client.y) + ")");
+    ctx.measureText("window frame reported by the window system",
+                    p.frame_known ? "yes" : "no (it draws the frame itself; only the client area is checked)");
+    ctx.measure("frame top edge, title bar included", "", p.client.y - p.top, std::nullopt, p.usable.y);
+    ctx.measure("frame left edge", "", p.client.x - p.left, std::nullopt, p.usable.x);
+    ctx.measure("frame right edge", "", p.client.x + p.client.w + p.right, std::nullopt, std::nullopt,
+                p.usable.x + p.usable.w);
+    ctx.measure("frame bottom edge", "", p.client.y + p.client.h + p.bottom, std::nullopt, std::nullopt,
+                p.usable.y + p.usable.h);
 }
 
 void AutoQa::evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, int h,

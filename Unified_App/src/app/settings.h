@@ -41,6 +41,8 @@ class Settings
     void set(const std::string& key, const char* value) { set(key, std::string(value)); }
     void set(const std::string& key, bool value);
     void set(const std::string& key, double value);
+    // Drops a key (a retired setting); marks the store dirty if it was there.
+    void remove(const std::string& key);
 
     // Keep the store in `path` instead of the per-user settings.ini (--auto-qa's
     // isolated run). Call before load(); the directory must exist.

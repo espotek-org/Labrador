@@ -46,6 +46,7 @@ class InstrumentFrontend : public Frontend
     void onDeviceConnected(App& app) override;
     void loadSettings(Settings& s) override;
     void saveSettings(Settings& s) override;
+    bool scopeInputsHeldSteady() const override { return CalibrationWidget.wizardActive(); }
 
   protected:
     // The concrete widget arrangement for this form factor. Called inside an
@@ -61,6 +62,10 @@ class InstrumentFrontend : public Frontend
     void renderHelpWindow(bool* p_open);
 
     bool showHelpWindow = false;
+    // The user's gain setting while the calibration wizard owns the gain.
+    bool m_cal_gain_saved = false;
+    bool m_cal_saved_auto_gain = false;
+    double m_cal_saved_gain = 0.0;
     const float min_widget_width = 420.0f;
 
     // Widget set — identical construction to the Monash app

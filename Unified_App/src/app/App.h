@@ -60,7 +60,6 @@ class App : public AppBase
     // ---- Interface used by the Frontends -----------------------------------
     // Connection / hardware status.
     bool isConnected() const { return connected; }
-    void setConnected(bool c) { connected = c; }
     bool isFlashing() const { return m_flashing; }
     bool isRecovering() const { return m_recovering; }
     bool safetyMode() const { return safety_mode; }

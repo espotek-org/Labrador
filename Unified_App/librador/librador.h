@@ -110,10 +110,11 @@ LIBRADORSHARED_EXPORT int librador_set_digital_out(int channel, bool state_on);
 //a7
 LIBRADORSHARED_EXPORT int librador_reset_device();
 LIBRADORSHARED_EXPORT int librador_jump_to_bootloader();
-//a8
-LIBRADORSHARED_EXPORT uint16_t librador_get_device_firmware_version();
-//a9
-LIBRADORSHARED_EXPORT uint8_t librador_get_device_firmware_variant();
+//a8, a9
+// The firmware version and variant the board reported when the current
+// connection was made (read once, at connect).  Returns 0, or a negative
+// error: -421 when no board is connected or its firmware has not been read.
+LIBRADORSHARED_EXPORT int librador_get_device_firmware(uint16_t *version, uint8_t *variant);
 //aa
 //LIBRADORSHARED_EXPORT int librador_kickstart_isochronous_loop();
 
