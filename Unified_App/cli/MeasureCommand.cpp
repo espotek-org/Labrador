@@ -29,7 +29,7 @@ OptionParser makeParser(Options& options)
     const Options defaults;
     OptionParser parser;
     parser.addOption("--seconds", "S",
-                     "length of the window to measure, up to 9.5 (4.5 in scope1-750k); "
+                     "length of the window to measure, up to 9.5 (4.5 in scope1-fast); "
                      "default " + OptionParser::formatNumber(defaults.seconds),
                      [&](const std::string& v)
                      { options.seconds = OptionParser::toNonNegative("--seconds", v); });
@@ -121,7 +121,7 @@ int MeasureCommand::run(const std::vector<std::string>& args)
             throw CommandError("cannot open '" + options.csv + "' for writing");
     }
 
-    DeviceSession session(options.scope.verbose, options.scope.transport);
+    DeviceSession session(options.scope.verbose, options.scope.transport, options.scope.tier);
     SignalOutput out1, out2;
     options.stimulus.apply(out1, out2);
     session.configureScope(options.scope.mode, options.scope.gain, options.scope.settle_s);

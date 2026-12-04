@@ -11,7 +11,8 @@ class JsonWriter;
 
 // A period counts as an anomaly when it differs from the median period by more
 // than this fraction. One lost or repeated 1 ms USB frame shifts the waveform by
-// 375 samples, which exceeds this for any period under 7500 samples (above 50 Hz).
+// 500 samples (1000 in scope1-fast), which exceeds this for any period under 10000
+// samples (20000 in scope1-fast): above 50 Hz.
 constexpr double STREAM_ANOMALY_FRACTION = 0.05;
 
 // Continuity of one input's periodic signal over a stream.

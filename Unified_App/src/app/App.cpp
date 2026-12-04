@@ -3,9 +3,11 @@
 #include "implot.h"
 #include "librador.h"
 #include "instruments/util.h"
+#include "app/RateBetaPopup.h"
 #include "app/StartupSignal.h"
 #include "app/textures.h"
 #include "platform/paths.h"
+#include "ui/ReportProblemDialog.h"
 #include "ui/desktop/DesktopFrontend.h"
 #include "ui/lowres/LowResFrontend.h"
 #include "ui/android/AndroidFrontend.h"
@@ -37,6 +39,7 @@ void App::StartUp()
 
     // Console must be installed before librador starts logging from threads
     m_debug_console.install();
+    m_issue_reporter.setLogSource([this] { return m_debug_console.tailText(64 * 1024); });
 
     // LABRADOR_NO_USB=1 skips all USB init so headless runs (screenshot
     // sweeps, docs captures) can run on a machine with a board attached
@@ -128,8 +131,11 @@ void App::loadSettings()
     double font_scale = m_settings.getDouble("font_scale", 1.0);
     setFontScale((float)std::clamp(font_scale, 0.7, 2.0));
 
-    // The instruments' keys (hw_gain, hw_auto_gain, cal_*) are loaded with the
-    // first layout (startInstruments), a layout's own keys when it is created.
+    m_rate_beta_popup_shown = m_settings.getBool("rate_beta_popup_shown", false);
+
+    // The instruments' keys (rate_tier, hw_gain, hw_auto_gain, cal_*) are
+    // loaded with the first layout (startInstruments), a layout's own keys
+    // when it is created.
 }
 
 // Copy the live shared UI state into the settings store. Setters only mark the
@@ -153,8 +159,19 @@ void App::pushSettings()
     }
     m_settings.set("theme", m_theme);
     m_settings.set("font_scale", (double)fontScale());
+    m_settings.set("rate_beta_popup_shown", m_rate_beta_popup_shown);
     if (m_state)
         m_state->save(m_settings);
+}
+
+bool App::rateBetaPopupPending() const
+{
+    return !m_rate_beta_popup_shown && !qaRun() && m_auto_qa == nullptr;
+}
+
+void App::markRateBetaPopupShown()
+{
+    m_rate_beta_popup_shown = true;
 }
 
 App::LayoutMode App::resolvedLayout() const
@@ -599,6 +616,14 @@ void App::Update()
     // pollDevice finds the instruments' state (onBoardConnected).
     ensureFrontend();
 
+    // The rate tier goes to librador before a board is looked for, so that the
+    // stream of one that connects now starts on it (librador selects the tier
+    // when a stream starts, and restarts a running stream for a new one). Not
+    // in LABRADOR_NO_USB runs, which have no librador, nor while a flash or
+    // recovery worker owns USB.
+    if (!m_no_usb && !m_flashing && !m_recovering)
+        m_board.applyRateTier(m_state->rate_tier);
+
     pollDevice();
 
     // Check safety mode
@@ -788,6 +813,8 @@ void App::Update()
 
     drawFirmwarePopup();
     drawGobindarPopup();
+    drawReportProblemDialog(*this);
+    drawRateBetaPopup(*this);
 
     // Persist changed settings promptly (throttled) rather than waiting for
     // ShutDown — Android may kill the process without a clean shutdown.

@@ -59,10 +59,10 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
 
         bool scope_checkbox_enable[2] = {
             !logic_enable[1] && !mm,
-            scope_enable[0] && !(logic_enable[0]) && !scope750
+            scope_enable[0] && !(logic_enable[0]) && !scope_fast
         };
         bool logic_checkbox_enable[2] = {
-            !scope_enable[1] && !scope750 && !mm,
+            !scope_enable[1] && !scope_fast && !mm,
             logic_enable[0] && !scope_enable[0]
         };
 
@@ -113,14 +113,14 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImVec2 row3_pos = p0 + ImVec2(style.CellPadding.x,header_row_height + 2*row_height + style.CellPadding.y);;
     ImVec2 row4_pos = row3_pos + ImVec2(0.f,row_height);
 
-    bool* checkbox_bool[2] = {&scope750, &mm};
+    bool* checkbox_bool[2] = {&scope_fast, &mm};
     bool checkbox_enable[2] = {scope_enable[0] && !(scope_enable[1] || logic_enable[0]), (!scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !logic_enable[1])};
     ImVec2 positions[2] = 
     {
         row3_pos + center_checkbox_delta(col_width, style),
         row4_pos + ImVec2(2 * col_width  ,0.f) + center_checkbox_delta(col_width, style)
     };
-    const char* internal_labels[2] = {"##750 kHz","##multimeter Mode"};
+    const char* internal_labels[2] = {"##1 MHz","##multimeter Mode"};
 
     for(int i = 0; i < 2; i++)
     {
@@ -132,8 +132,8 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         *checkbox_bool[i] &= checkbox_enable[i];
         ImGui::EndDisabled();
     }
-    ImGui::SetCursorScreenPos(row3_pos + ImVec2(col_width - style.CellPadding.x + (2*col_width - ImGui::CalcTextSize("750 kHz").x)/2.,2 * style.FramePadding.y - style.ItemSpacing.y));
-    ImGui::Text("750 kHz");
+    ImGui::SetCursorScreenPos(row3_pos + ImVec2(col_width - style.CellPadding.x + (2*col_width - ImGui::CalcTextSize("1 MHz").x)/2.,2 * style.FramePadding.y - style.ItemSpacing.y));
+    ImGui::Text("1 MHz");
     ImGui::PushFont(NULL, style.FontSizeBase * 1.3);
     ImGui::SetCursorScreenPos(row4_pos + ImVec2(col_width - style.CellPadding.x - ImGui::CalcTextSize("\xee\xa4\x82").x/2.,0.f));
     ImGui::Text("\xee\xa4\x82");
@@ -196,7 +196,7 @@ int inputsUI::get_height()
 
 void inputsUI::send_mode()
 {
-    if(scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !scope750)
+    if(scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !scope_fast)
         state->input = Mode::Ch1Scope;
     else if (scope_enable[0] && logic_enable[0])
         state->input = Mode::ScopeLogic;
@@ -208,8 +208,8 @@ void inputsUI::send_mode()
         state->input = Mode::LogicLogic;
     else if (!(scope_enable[0] || scope_enable[1] || logic_enable[0] || logic_enable[1] || mm))
         state->input = Mode::None;
-    else if (scope750)
-        state->input = Mode::Scope750;
+    else if (scope_fast)
+        state->input = Mode::ScopeFast;
     else if (mm)
         state->input = Mode::Multimeter;
 }
@@ -217,10 +217,10 @@ void inputsUI::send_mode()
 void inputsUI::read_mode()
 {
     const Mode m = mode();
-    scope_enable[0] = m == Mode::Ch1Scope || m == Mode::ScopeLogic || m == Mode::ScopeScope || m == Mode::Scope750;
+    scope_enable[0] = m == Mode::Ch1Scope || m == Mode::ScopeLogic || m == Mode::ScopeScope || m == Mode::ScopeFast;
     scope_enable[1] = m == Mode::ScopeScope;
     logic_enable[0] = m == Mode::ScopeLogic || m == Mode::Ch1Logic || m == Mode::LogicLogic; // CH2's input, beside the scope
     logic_enable[1] = m == Mode::LogicLogic;
-    scope750 = m == Mode::Scope750;
+    scope_fast = m == Mode::ScopeFast;
     mm = m == Mode::Multimeter;
 }

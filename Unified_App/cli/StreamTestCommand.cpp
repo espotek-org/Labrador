@@ -97,7 +97,7 @@ int StreamTestCommand::run(const std::vector<std::string>& args)
     if (options.check[1] && options.scope.mode != ScopeMode::Ch1Ch2)
         throw UsageError("checking ch2 needs '--mode scope2'");
 
-    DeviceSession session(options.scope.verbose, options.scope.transport);
+    DeviceSession session(options.scope.verbose, options.scope.transport, options.scope.tier);
     SignalOutput out1, out2;
     options.stimulus.apply(out1, out2);
     session.configureScope(options.scope.mode, options.scope.gain, options.scope.settle_s);

@@ -5,7 +5,7 @@
 #include "state/InstrumentState.h"
 class inputsUI : public UI_tile
 {
-    bool scope750 = false;
+    bool scope_fast = false;
     void send_mode(); // the checkboxes' mode, to the shared state
 public:
     using Mode = InputMode;

@@ -18,7 +18,7 @@ JNIEXPORT void JNICALL Java_com_EspoTek_Labrador_MainActivity_nativeExternalStor
 #endif // PLATFORM_ANDROID
 class daqUI : public UI_tile
 {
-    bool scope750 = false;
+    bool scope_fast = false;
     bool changed = false;
     usbCallHandler::daqUnitOptions units_sel[2] = {usbCallHandler::daqUnitOptions::None, usbCallHandler::daqUnitOptions::None};
 

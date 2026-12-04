@@ -4,7 +4,7 @@
 #include "util.h"
 
 /// <summary>Inputs widget — owns the Labrador device mode (which channel is
-/// an oscilloscope or a logic-analyzer input, the 750 kSps single-channel
+/// an oscilloscope or a logic-analyzer input, the 1 MSps single-channel
 /// mode, and the multimeter mode). Design base: Brent's inputs_ui. Other
 /// widgets (multimeter, logic decode, plot) read the active mode from here,
 /// and it lives in the shared state.
@@ -67,12 +67,12 @@ public:
 
 private:
 	static constexpr Mode mode_values[7] = { Mode::ScopeScope, Mode::Ch1Scope,
-		Mode::Scope750, Mode::ScopeLogic, Mode::Ch1Logic, Mode::LogicLogic,
+		Mode::ScopeFast, Mode::ScopeLogic, Mode::Ch1Logic, Mode::LogicLogic,
 		Mode::Multimeter };
 	static constexpr const char* mode_labels[7] = {
 		"CH1 + CH2 oscilloscope",
 		"CH1 oscilloscope",
-		"CH1 oscilloscope, 750 kSps",
+		"CH1 oscilloscope, 1 MSps",
 		"CH1 oscilloscope + CH2 logic",
 		"CH1 logic",
 		"CH1 + CH2 logic",

@@ -3,6 +3,7 @@
 #include "AppBase.h"
 #include "app/settings.h"
 #include "app/DebugConsole.h"
+#include "app/IssueReport.h"
 #include "state/Board.h"
 #include "state/InstrumentState.h"
 #include "ui/Frontend.h"
@@ -99,6 +100,14 @@ class App : public AppBase
     bool& showDebugConsole() { return m_show_debug_console; }
     bool& showShortcuts() { return m_show_shortcuts; }
 
+    // The once-only launch popup about the 1 MSa/s beta: true until it has
+    // been shown (persisted as "rate_beta_popup_shown"), never in QA runs.
+    bool rateBetaPopupPending() const;
+    void markRateBetaPopupShown();
+
+    // Help > Report a problem (and the beta popup's link to it).
+    IssueReporter& issueReporter() { return m_issue_reporter; }
+
     // Device > Reflash firmware — reuses the firmware-mismatch modal flow.
     void requestFirmwareReflash() { m_firmware_mismatch = true; }
 
@@ -146,6 +155,8 @@ class App : public AppBase
     // because Android may never call ShutDown cleanly.
     Settings m_settings;
     std::string m_theme = "phosphor";
+    bool m_rate_beta_popup_shown = false;
+    IssueReporter m_issue_reporter;
     bool m_layout_env_override = false; // LABRADOR_LAYOUT wins but is not saved
 
     int m_frames = 0;

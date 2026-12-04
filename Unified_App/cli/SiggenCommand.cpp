@@ -81,7 +81,7 @@ int SiggenCommand::run(const std::vector<std::string>& args)
     makeParser(options).parse(args);
     options.stimulus.validate();
 
-    DeviceSession session(options.verbose, UsbTransport::Auto);
+    DeviceSession session(options.verbose, UsbTransport::Auto, ScopeRateTier::T750);
     SignalOutput out1, out2;
     options.stimulus.apply(out1, out2);
 

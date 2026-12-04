@@ -2,13 +2,16 @@
 
 #include "app/settings.h"
 
+#include <cstdio>
+#include <stdexcept>
+
 bool inputIsScope(InputMode mode, int ch)
 {
     switch (mode)
     {
     case InputMode::Ch1Scope:
     case InputMode::ScopeLogic:
-    case InputMode::Scope750: return ch == 1;
+    case InputMode::ScopeFast: return ch == 1;
     case InputMode::ScopeScope: return true;
     default: return false;
     }
@@ -49,6 +52,18 @@ void InstrumentState::startInMobile()
 
 void InstrumentState::load(const Settings& s)
 {
+    // A hand-edited value that names no tier is reported and the default
+    // used, as for every other unparsable setting (settings.h).
+    const std::string tier = s.getString("rate_tier", rateTierSettingValue(kDefaultRateTier));
+    try
+    {
+        rate_tier = rateTierFromSetting(tier);
+    }
+    catch (const std::invalid_argument& e)
+    {
+        fprintf(stderr, "settings: %s; using %s\n", e.what(), rateTierLabel(kDefaultRateTier));
+        rate_tier = kDefaultRateTier;
+    }
     // A hand-edited value that is no gain of the board's is ignored.
     const double saved = s.getDouble("hw_gain", gain);
     for (const double g : kGains)
@@ -74,6 +89,7 @@ void InstrumentState::load(const Settings& s)
 
 void InstrumentState::save(Settings& s)
 {
+    s.set("rate_tier", rateTierSettingValue(rate_tier));
     if (gain != m_gain_kept || auto_gain != m_auto_gain_kept)
     {
         m_gain_kept = gain;
