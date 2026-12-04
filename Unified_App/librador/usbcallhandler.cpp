@@ -2208,29 +2208,35 @@ int usbCallHandler::reset_device(bool goToBootloader){
     return 0;
 }
 
-// Version and variant are immutable for the lifetime of a connection (and
-// the wedge state their 179/176 sentinels probe for is a connect-time
-// condition), so they are fetched over USB once and cached until teardown.
-// Callers poll these every UI frame; without the cache that was 60-120
-// control transfers per second racing the streaming event thread.
-uint16_t usbCallHandler::get_firmware_version(){
-    if(fw_version_cached){
-        return cached_firmver;
-    }
-    send_control_transfer_with_error_checks(0xc0, 0xa8, 0, 0, 2, nullptr);
-    cached_firmver = *((uint16_t *) inBuffer);
-    fw_version_cached = true;
-    return cached_firmver;
+// Version and variant are immutable for the lifetime of a connection, so
+// they are read over USB once, at connect, and kept until teardown.  Callers
+// poll them every UI frame; reading them each time was 60-120 control
+// transfers per second racing the streaming event thread.  (The two getters
+// this replaces returned a failed read's error code cast to uint16_t/uint8_t:
+// "firmware 0xfe5b variant 91" is -421, and the "sentinel variants" 179/176
+// were LIBUSB_ERROR_IO/NO_DEVICE.  A failed read then looked like other
+// firmware and raised the flash prompt.)
+int usbCallHandler::read_firmware(){
+    int error = send_control_transfer(0xc0, 0xa8, 0, 0, 2, nullptr);
+    if(error)
+        return error;
+    uint16_t version;
+    memcpy(&version, inBuffer, sizeof version);
+    error = send_control_transfer(0xc0, 0xa9, 0, 0, 1, nullptr);
+    if(error)
+        return error;
+    board_firmver = version;
+    board_variant = inBuffer[0];
+    board_firmware_known = true;
+    return 0;
 }
 
-uint8_t usbCallHandler::get_firmware_variant(){
-    if(fw_variant_cached){
-        return cached_variant;
-    }
-    send_control_transfer_with_error_checks(0xc0, 0xa9, 0, 0, 1, nullptr);
-    cached_variant = *((uint8_t *) inBuffer);
-    fw_variant_cached = true;
-    return cached_variant;
+int usbCallHandler::get_firmware(uint16_t *version, uint8_t *variant){
+    if(!board_firmware_known)
+        return -421;
+    *version = board_firmver;
+    *variant = board_variant;
+    return 0;
 }
 
 double usbCallHandler::get_samples_per_second(){
@@ -2416,11 +2422,18 @@ void usbCallHandler::dfu_launch() {
 }
 
 int usbCallHandler::check_firmware_and_start_iso(){
-    uint16_t firmver = get_firmware_version();
+    // A board that does not answer is not one on other firmware: fail the
+    // connect instead of offering a flash it could not take either.
+    const int error = read_firmware();
+    if(error){
+        LIBRADOR_LOG(LOG_WARNING, "could not read the board's firmware version (error %d)\n", error);
+        teardown_connection();
+        return error;
+    }
+    const uint16_t firmver = board_firmver;
+    const uint8_t variant = board_variant;
     LIBRADOR_LOG(LOG_DEBUG, "BOARD IS RUNNING FIRMWARE VERSION 0x%04hx", firmver);
     LIBRADOR_LOG(LOG_DEBUG, "EXPECTING FIRMWARE VERSION 0x%04hx", EXPECTED_FIRMWARE_VERSION);
-
-    uint8_t variant = get_firmware_variant();
     LIBRADOR_LOG(LOG_DEBUG, "FIRMWARE VARIANT = 0x%02hx", variant);
     LIBRADOR_LOG(LOG_DEBUG, "EXPECTED VARIANT = 0x%02hx", DEFINED_EXPECTED_VARIANT);
 
@@ -2439,8 +2452,7 @@ void usbCallHandler::teardown_connection(){
     // double std::thread::join otherwise).
     std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
     connected = false;
-    fw_version_cached = false;
-    fw_variant_cached = false;
+    board_firmware_known = false;
     if(data_frame_counter || frames_ok || frames_dropped){
         LIBRADOR_LOG(LOG_DEBUG, "frame stats at teardown: ok=%llu bad_csum=%llu dropped=%llu unvalidated=%llu (transport %d)\n",
             (unsigned long long)frames_ok.load(), (unsigned long long)frames_bad_checksum.load(),

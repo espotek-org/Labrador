@@ -53,6 +53,19 @@ class AppBase
     void windowSize(int* width, int* height) const;
     void windowPixelSize(int* width, int* height) const;
 
+    // Where the window system put the window (--auto-qa's gui.window.on_screen),
+    // in screen coordinates: the client area, the frame around it (top includes
+    // the title bar; frame_known false and all zero where SDL can't tell, as on
+    // macOS and Wayland), and the usable area of the window's display.
+    struct WindowPlacement
+    {
+        SDL_Rect client;
+        int top, left, bottom, right;
+        bool frame_known;
+        SDL_Rect usable;
+    };
+    WindowPlacement windowPlacement() const;
+
   protected:
     virtual void StartUp() = 0;
     virtual void Update() = 0;  // one ImGui frame

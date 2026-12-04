@@ -52,7 +52,7 @@ public:
     static constexpr int GainValueCount = 8;
     static constexpr double GainValues[GainValueCount] = { 0.5, 1, 2, 4, 8, 16, 32, 64 };
     int  GainComboCurrentItem = 5; // 16x — the historical connect-time default
-    bool AutoGain = false;         // default OFF (auto-gain steps the combo when on)
+    bool AutoGain = true;          // view-driven auto-gain (InstrumentFrontend updateAutoGain), on by default as in Qt
 
     double getSelectedGain() const { return GainValues[GainComboCurrentItem]; }
     /// Index of a hardware gain in GainValues, or -1 if it isn't a valid step.

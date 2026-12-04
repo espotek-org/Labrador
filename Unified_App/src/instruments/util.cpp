@@ -683,6 +683,19 @@ static bool ChannelPerfectlyFlat(int channel, bool* known)
 	return true;
 }
 
+std::string DeviceFirmwareText()
+{
+	uint16_t version = 0;
+	uint8_t variant = 0;
+	char text[48];
+	const int error = librador_get_device_firmware(&version, &variant);
+	if (error)
+		snprintf(text, sizeof text, "unknown (error %d)", error);
+	else
+		snprintf(text, sizeof text, "%hu.%hhu", version, variant);
+	return text;
+}
+
 bool CheckIfInUninitialisedMode()
 {
 	// A device wedged in an incomplete startup state flattens EVERYTHING it

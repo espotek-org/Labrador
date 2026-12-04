@@ -203,8 +203,8 @@ public:
     int get_analog_window(int channel, uint64_t start, int num, double *volts_out);
     int set_digital_state(uint8_t digState);
     int reset_device(bool goToBootloader);
-    uint16_t get_firmware_version();
-    uint8_t get_firmware_variant();
+    // What the board reported at connect: 0, or -421 before it has been read.
+    int get_firmware(uint16_t *version, uint8_t *variant);
     int set_synchronous_pause_state(bool newState);
     int setPaused(int channel, bool is_paused);
     bool getPaused(int channel);
@@ -465,12 +465,12 @@ private:
 
     bool starting_after_flash = false;
 
-    // Firmware identity cache: valid from the first successful reads after
-    // connect until teardown_connection.
-    uint16_t cached_firmver = 0;
-    uint8_t cached_variant = 0;
-    bool fw_version_cached = false;
-    bool fw_variant_cached = false;
+    // The board's firmware identity, read once by check_firmware_and_start_iso
+    // and valid until teardown_connection.
+    uint16_t board_firmver = 0;
+    uint8_t board_variant = 0;
+    bool board_firmware_known = false;
+    int read_firmware();
 
     int flashFirmware(int file_descriptor);
     void closeDevice_cpp();

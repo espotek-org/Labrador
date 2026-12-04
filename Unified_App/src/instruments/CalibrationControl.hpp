@@ -27,8 +27,10 @@
 /// App integration requirements while wizardActive():
 ///   - do NOT run PSUControl::controlLab (it would overwrite the 5 V / 10 V
 ///     calibration setpoints, Qt equivalent: psuSlider forced to 0), and do
-///     NOT run auto-gain or re-apply the OSC gain selection (the PSU stages
-///     own the hardware gain, Qt equivalent: setAutoGain(false)).
+///     NOT run auto-gain or re-apply the OSC gain selection (every stage owns
+///     the hardware gain, Qt equivalent: setAutoGain(false)).
+///   - do NOT run the flat-capture wedge check: the wizard holds the inputs
+///     steady on purpose (Frontend::scopeInputsHeldSteady).
 ///   - the wizard switches the device mode itself (dual scope for the scope
 ///     stages, CH1-only for the PSU stages, mirroring Qt's workspace change);
 ///     after the wizard the App should re-assert InputsControl's mode (e.g.
@@ -342,6 +344,14 @@ private:
 	static constexpr double kPsuSettleSeconds = 1.8;
 	static constexpr double kNeutralVref = 1.65;
 	static constexpr double kNeutralGainScale = 1.0;
+	// Hardware gain for the scope stages. 8x covers 1.65 V +/- 2.96 V (about
+	// -1.3 to 4.6 V), so both readings stay on scale: the floating bias (~1.6 V,
+	// accepted 1.1 to 2.1 V) and grounded inputs (~0 V, accepted +/-0.3 V).
+	// From 16x up a grounded input clips at the bottom of the range (0.17 V at
+	// 16x, 1.28 V at 64x, measured 2026-12-04): 64x fails the range check, and
+	// 16x passes it with the clipped reading and stores a wrong gain correction.
+	// 8x is the highest gain that covers both, so it has the finest steps.
+	static constexpr double kScopeCalGain = 8.0;
 	// Hardware device modes (see usbcallhandler.cpp isoCallback):
 	static constexpr int kModeDualScope = 2; // scope cal: CH1 + CH2 analog
 	static constexpr int kModeCh1Scope = 0;  // PSU cal: CH1 analog only
@@ -381,7 +391,7 @@ private:
 	bool prev_scope_valid = false;
 	double prev_psu_offset = 0.0;
 	bool prev_psu_valid = false;
-	double prev_scope_gain = 1.0; // hardware gain before the PSU stages
+	double prev_scope_gain = 1.0; // hardware gain before the running wizard
 
 	// UI -> controlLab requests (all librador traffic happens in controlLab)
 	bool advance_requested = false;
@@ -431,6 +441,7 @@ private:
 
 	void snapshotScope()
 	{
+		prev_scope_gain = librador_get_oscilloscope_gain();
 		prev_vref_ch[0] = vref_ch[0];
 		prev_vref_ch[1] = vref_ch[1];
 		prev_gain_scale_ch[0] = gain_scale_ch[0];
@@ -438,7 +449,10 @@ private:
 		prev_scope_valid = scope_valid;
 	}
 
-	void restoreScopeSnapshot()
+	/// <summary>restore_gain: put the hardware gain back as well (false
+	/// before the wizard has changed it, and after a disconnect, when the
+	/// board has rebooted to its power-on gain).</summary>
+	void restoreScopeSnapshot(bool restore_gain)
 	{
 		vref_ch[0] = prev_vref_ch[0];
 		vref_ch[1] = prev_vref_ch[1];
@@ -446,6 +460,8 @@ private:
 		gain_scale_ch[1] = prev_gain_scale_ch[1];
 		scope_valid = prev_scope_valid;
 		needs_apply = !applyScopeCalToLibrador();
+		if (restore_gain)
+			librador_set_oscilloscope_gain(prev_scope_gain);
 	}
 
 	/// <summary>Qt on_actionCalibrate_triggered: change workspace to dual
@@ -464,19 +480,21 @@ private:
 		scope_valid = false;
 		if (!applyScopeCalToLibrador())
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(false);
 			fail("Calibration could not start (librador rejected the neutral "
 			     "calibration).  Please try again.");
 			return;
 		}
 
 		// Qt's workspace change: everything off except scope CH1 + CH2, DC
-		// coupled, no pause, no trigger.
-		if (librador_set_device_mode(kModeDualScope) != 0)
+		// coupled, no pause, no trigger. Then a gain that keeps both the
+		// floating and the grounded inputs on scale (kScopeCalGain).
+		if (librador_set_device_mode(kModeDualScope) != 0
+		    || librador_set_oscilloscope_gain(kScopeCalGain) != 0)
 		{
-			restoreScopeSnapshot();
-			fail("Calibration could not start (failed to switch the board to "
-			     "dual-oscilloscope mode).  Please try again.");
+			restoreScopeSnapshot(true);
+			fail("Calibration could not start (failed to configure the "
+			     "board).  Please try again.");
 			return;
 		}
 		neutraliseChannelView(1);
@@ -493,7 +511,7 @@ private:
 		double v1, v2;
 		if (!meanVoltageLastSecond(1, &v1) || !meanVoltageLastSecond(2, &v2))
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned: no oscilloscope data was "
 			     "available.  Please check the connection and try again.");
 			return;
@@ -502,7 +520,7 @@ private:
 		// Qt: if((vref > 2.1) | (vref < 1.1)) abandon
 		if (v1 > 2.1 || v1 < 1.1 || v2 > 2.1 || v2 < 1.1)
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned due to out-of-range values.  "
 			     "Both channels should show approximately 1.6 V.  Please "
 			     "disconnect all wires from your Labrador board and try again.");
@@ -515,7 +533,7 @@ private:
 		// the stage-3 measurement below is taken with the corrected bias.
 		if (!applyScopeCalToLibrador())
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned: librador rejected the "
 			     "measured reference values.  Please try again.");
 			return;
@@ -536,7 +554,7 @@ private:
 		double vm1, vm2;
 		if (!meanVoltageLastSecond(1, &vm1) || !meanVoltageLastSecond(2, &vm2))
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned: no oscilloscope data was "
 			     "available.  Please check the connection and try again.");
 			return;
@@ -545,7 +563,7 @@ private:
 		// Qt: if((vM > 0.3) | (vM < -0.3)) abandon
 		if (vm1 > 0.3 || vm1 < -0.3 || vm2 > 0.3 || vm2 < -0.3)
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned due to out-of-range values.  "
 			     "Both channels should show approximately 0 V.  Please try "
 			     "again.");
@@ -558,12 +576,13 @@ private:
 		gain_scale_ch[1] = (ref2 - vm2) / ref2;
 		if (!applyScopeCalToLibrador())
 		{
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			fail("Calibration has been abandoned: librador rejected the "
 			     "measured gain values.  Please try again.");
 			return;
 		}
 
+		librador_set_oscilloscope_gain(prev_scope_gain);
 		scope_valid = true;
 		stage = Stage::ScopeDone;
 		saveToDevice();
@@ -698,7 +717,7 @@ private:
 		case Stage::ScopeVrefSettle:
 		case Stage::ScopeGroundPrompt:
 		case Stage::ScopeGainSettle:
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(true);
 			break;
 		case Stage::PsuConnectPrompt:
 			restorePsuSnapshot(false); // PSU voltage not touched yet
@@ -725,7 +744,7 @@ private:
 		case Stage::ScopeVrefSettle:
 		case Stage::ScopeGroundPrompt:
 		case Stage::ScopeGainSettle:
-			restoreScopeSnapshot();
+			restoreScopeSnapshot(false);
 			break;
 		case Stage::PsuConnectPrompt:
 		case Stage::Psu5Settle:

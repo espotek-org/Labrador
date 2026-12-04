@@ -16,6 +16,23 @@
 
 namespace
 {
+struct Firmware
+{
+    uint16_t version;
+    uint8_t variant;
+};
+
+// What the connected board reported at connect.
+Firmware boardFirmware()
+{
+    Firmware f{};
+    const int error = librador_get_device_firmware(&f.version, &f.variant);
+    if (error)
+        throw std::runtime_error("could not read the board's firmware version (code " +
+                                 std::to_string(error) + ")");
+    return f;
+}
+
 constexpr std::array<double, 8> SCOPE_GAINS = {0.5, 1, 2, 4, 8, 16, 32, 64};
 
 // librador device modes: 0 = CH1 scope, 2 = CH1 + CH2 scope, 6 = CH1 scope at 750 kS/s.
@@ -109,12 +126,12 @@ DeviceSession::DeviceSession(bool verbose, UsbTransport transport)
         // The board is open but on a firmware librador will not stream from. The
         // GUI handles this through its flash hook; the CLI has none, so it must stop
         // here or wait forever on an empty sample buffer.
+        const Firmware board = boardFirmware();
         char message[160];
         std::snprintf(message, sizeof message,
                       "the board is running firmware 0x%04x variant %u but this build "
                       "needs 0x%04x variant %u; run 'labrador-cli update-firmware' first",
-                      librador_get_device_firmware_version(),
-                      librador_get_device_firmware_variant(), EXPECTED_FIRMWARE_VERSION,
+                      board.version, board.variant, EXPECTED_FIRMWARE_VERSION,
                       DEFINED_EXPECTED_VARIANT);
         throw std::runtime_error(message);
     }
@@ -262,8 +279,9 @@ void DeviceSession::writeJson(JsonWriter& json) const
 {
     json.field("transport", transportName(activeTransport()));
     json.key("firmware").beginObject();
-    json.field("version", static_cast<int>(librador_get_device_firmware_version()));
-    json.field("variant", static_cast<int>(librador_get_device_firmware_variant()));
+    const Firmware board = boardFirmware();
+    json.field("version", static_cast<int>(board.version));
+    json.field("variant", static_cast<int>(board.variant));
     json.endObject();
     json.key("calibration");
     m_calibration.writeJson(json);

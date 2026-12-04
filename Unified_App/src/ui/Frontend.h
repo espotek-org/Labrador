@@ -43,4 +43,10 @@ class Frontend
     // Show side-panel page `page` (0 Scope ... 6 Analysis), for layouts that have
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
+
+    // True while this frontend is running a flow that holds the scope inputs
+    // at a steady level on purpose (the calibration wizard: inputs unplugged,
+    // then grounded, then on the PSU). A quiet input reads a single ADC code,
+    // so the App's flat-capture wedge check must not judge those captures.
+    virtual bool scopeInputsHeldSteady() const { return false; }
 };
