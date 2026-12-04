@@ -29,8 +29,6 @@
 ///     calibration setpoints, Qt equivalent: psuSlider forced to 0), and do
 ///     NOT run auto-gain or re-apply the OSC gain selection (every stage owns
 ///     the hardware gain, Qt equivalent: setAutoGain(false)).
-///   - do NOT run the flat-capture wedge check: the wizard holds the inputs
-///     steady on purpose (Frontend::scopeInputsHeldSteady).
 ///   - the wizard switches the device mode itself (dual scope for the scope
 ///     stages, CH1-only for the PSU stages, mirroring Qt's workspace change);
 ///     after the wizard the App should re-assert InputsControl's mode (e.g.

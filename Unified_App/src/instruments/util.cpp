@@ -657,32 +657,6 @@ bool CheckIfInSafetyMode()
 	}
 	return true;
 }
-// One channel's capture is perfectly constant (every sample bit-identical).
-// *known is false when the channel has no data to judge (e.g. CH2 in a
-// single-channel mode).
-static bool ChannelPerfectlyFlat(int channel, bool* known)
-{
-	const double time_window = 0.5;
-	const double sample_rate_hz = 30;
-
-	std::vector<double>* data = librador_get_analog_data_by_rate(
-		channel, time_window, sample_rate_hz, 0, 0);
-	if (data == nullptr || data->empty())
-	{
-		*known = false;
-		return false;
-	}
-	*known = true;
-
-	double first = (*data)[0];
-	for (double v : *data)
-	{
-		if (v != first)
-			return false; // not constant
-	}
-	return true;
-}
-
 std::string DeviceFirmwareText()
 {
 	uint16_t version = 0;
@@ -696,22 +670,6 @@ std::string DeviceFirmwareText()
 	return text;
 }
 
-bool CheckIfInUninitialisedMode()
-{
-	// A device wedged in an incomplete startup state flattens EVERYTHING it
-	// captures, so require BOTH scope channels to be perfectly constant. A
-	// single flat channel is an input condition, not a wedge — a quiet DC
-	// source, or the hardware gain set high enough to rail that channel's
-	// ADC (both false-triggered this warning when only CH1 was checked).
-	bool ch1_known = false;
-	if (!ChannelPerfectlyFlat(1, &ch1_known) || !ch1_known)
-		return false;
-
-	bool ch2_known = false;
-	const bool ch2_flat = ChannelPerfectlyFlat(2, &ch2_known);
-	// In single-channel modes CH2 can't vote; CH1 alone decides, as before.
-	return ch2_known ? ch2_flat : true;
-}
 // Export Stuff
 std::string BuildDelimited2Col(const std::vector<double>& x,
 	const std::vector<double>& y,
