@@ -46,8 +46,13 @@ std::string describeVersion(unsigned version, unsigned variant)
 
 std::string boardVersion()
 {
-    return describeVersion(librador_get_device_firmware_version(),
-                           librador_get_device_firmware_variant());
+    uint16_t version = 0;
+    uint8_t variant = 0;
+    const int error = librador_get_device_firmware(&version, &variant);
+    if (error)
+        throw CommandError("could not read the board's firmware version (code " +
+                           std::to_string(error) + ")");
+    return describeVersion(version, variant);
 }
 
 std::string expectedVersion()

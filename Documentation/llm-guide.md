@@ -67,7 +67,7 @@ multimeter (differential, CH1 minus CH2).
     fail next to webcams/audio devices on the same controller/hub.
     Raspberry Pi 4 USB-A ports need VL805 firmware `0138a1`+.
 12. **The app auto-flashes firmware.** On version mismatch it asks
-    ("Device detected with invalid firmware!"); a board stuck in bootloader
+    ("Install Firmware"); a board stuck in bootloader
     mode is recovered/reflashed automatically after ~3 detection polls. A
     plugged-in dev board with custom firmware can be silently overwritten if
     it sits in bootloader mode — agents: see the safety section.
@@ -223,7 +223,7 @@ setpoints. Results persist on the board/EEPROM and in settings.
   (macOS `~/Library/Application Support/EspoTek/Labrador/`, Windows
   `%APPDATA%\EspoTek\Labrador\`, Linux `~/.local/share/EspoTek/Labrador/`).
   Keys include `theme`, `layout`, `font_scale`, `desk_panel_page` (0–6),
-  `desk_panel_visible`, `hw_gain`, `hw_gain_auto`, `cal_*`. PSU voltage is
+  `desk_panel_visible`, `hw_gain`, `hw_auto_gain`, `cal_*`. PSU voltage is
   deliberately NOT persisted. The app rewrites this file on exit.
 - **CSV exports**: 2-column (`Time,Voltage` / `Frequency (Hz),Magnitude`);
   clipboard export is tab-separated.

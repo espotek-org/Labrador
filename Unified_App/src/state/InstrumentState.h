@@ -172,7 +172,7 @@ struct InstrumentState
     float supply_v = static_cast<float>(LIBRADOR_PSU_MIN_V);
     InputMode input = InputMode::ScopeScope;
     double gain = 16; // of the scope inputs: one of kGains
-    bool auto_gain = false;
+    bool auto_gain = true;
     ChannelState ch[2];
     TriggerState trigger;
     GeneratorState gen[2];
@@ -206,5 +206,5 @@ struct InstrumentState
 
   private:
     double m_gain_kept = 16;
-    bool m_auto_gain_kept = false;
+    bool m_auto_gain_kept = true;
 };

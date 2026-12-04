@@ -11,6 +11,7 @@
 #include "qa/QaSuite.h"
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -22,6 +23,45 @@
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#endif
+
+#ifndef __ANDROID__
+// Shrink the window to fit the primary display's usable area (the screen less
+// the taskbar or dock), title bar and frame included, and centre the framed
+// window there. SDL sizes and centres only the client area, and when that is
+// larger than the usable area it centres on the whole display: on Windows,
+// where sizes are pixels, 1200x800 scaled by 125% or more is taller than a
+// 1080p laptop's screen, so the title bar landed above the top edge with no
+// way to grab or close the window (mi-hol, discussion #471, Windows 11).
+// Windows reports the frame before the window is shown; where the frame isn't
+// known yet SDL reports a borderless one (macOS, Wayland and undecorated X11,
+// whose window systems place the title bar themselves).
+static void placeWindowOnScreen(SDL_Window* window, int w, int h)
+{
+    SDL_Rect usable;
+    if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
+        throw std::runtime_error(std::string("SDL_GetDisplayUsableBounds: ") + SDL_GetError());
+    int top = 0, left = 0, bottom = 0, right = 0;
+    SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
+
+    const int max_w = usable.w - left - right;
+    const int max_h = usable.h - top - bottom;
+    // Cocoa can report an empty usable area while the display sleeps.
+    // Leave the initial size alone until there is a screen to fit.
+    if (max_w <= 0 || max_h <= 0)
+        return;
+    if (w > max_w || h > max_h)
+    {
+        w = std::min(w, max_w);
+        h = std::min(h, max_h);
+        if (!SDL_SetWindowSize(window, w, h))
+            throw std::runtime_error(std::string("SDL_SetWindowSize: ") + SDL_GetError());
+    }
+    // A request: SDL reports Unsupported where the window system places
+    // windows itself, which is as good an outcome here.
+    SDL_SetWindowPosition(window, usable.x + left + (max_w - w) / 2,
+        usable.y + top + (max_h - h) / 2);
+}
 #endif
 
 AppBase::AppBase(const char* title)
@@ -94,6 +134,7 @@ AppBase::AppBase(const char* title)
     // they are designed for instead of the desktop default.
     int win_w = (int)(1200 * m_main_scale);
     int win_h = (int)(800 * m_main_scale);
+    bool size_pinned = false;
     if (const char* size_env = SDL_getenv("LABRADOR_WINDOW_SIZE"))
     {
         int w = 0, h = 0;
@@ -101,6 +142,7 @@ AppBase::AppBase(const char* title)
         {
             win_w = w;
             win_h = h;
+            size_pinned = true;
         }
         else
         {
@@ -119,8 +161,24 @@ AppBase::AppBase(const char* title)
 
     SDL_GL_MakeCurrent(m_window, m_gl_context);
     SDL_GL_SetSwapInterval(1);
+#ifdef __ANDROID__
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#else
+    if (size_pinned)
+        // The QA screenshot matrix needs these exact sizes, even where they
+        // are larger than the screen (the QA VMs run at 1024x768).
+        SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#endif
     SDL_ShowWindow(m_window);
+#ifndef __ANDROID__
+    if (!size_pinned)
+    {
+        // X11 cannot reliably position a hidden window with decorations.
+        SDL_SyncWindow(m_window);
+        placeWindowOnScreen(m_window, win_w, win_h);
+        SDL_SyncWindow(m_window);
+    }
+#endif
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -402,6 +460,20 @@ void AppBase::setWindowSize(int width, int height)
 void AppBase::windowSize(int* width, int* height) const
 {
     SDL_GetWindowSize(m_window, width, height);
+}
+
+AppBase::WindowPlacement AppBase::windowPlacement() const
+{
+    WindowPlacement p{};
+    if (!SDL_GetWindowPosition(m_window, &p.client.x, &p.client.y)
+        || !SDL_GetWindowSize(m_window, &p.client.w, &p.client.h))
+        throw std::runtime_error(std::string("SDL window geometry: ") + SDL_GetError());
+    // false (and zeros) where the window system keeps the frame to itself.
+    p.frame_known = SDL_GetWindowBordersSize(m_window, &p.top, &p.left, &p.bottom, &p.right);
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(m_window);
+    if (display == 0 || !SDL_GetDisplayUsableBounds(display, &p.usable))
+        throw std::runtime_error(std::string("SDL display bounds: ") + SDL_GetError());
+    return p;
 }
 
 void AppBase::windowPixelSize(int* width, int* height) const
