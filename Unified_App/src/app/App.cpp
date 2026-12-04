@@ -618,19 +618,11 @@ void App::Update()
         ImGui::EndPopup();
     }
 
-    // ALL uninitialised-wedge timing below runs on the wall clock, NOT
-    // ImGui::GetTime()/DeltaTime: the wedge check judges REAL hardware
-    // behavior (buffer fill, frame arrival), and the QA runner accelerates
-    // simulated time ~16x — sim-timed arming fired on the pre-fill right
-    // after reconnects and burned the auto-heal budget on false positives.
+    // Use real elapsed time even when the test engine accelerates ImGui.
     const double now_s = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch())
                              .count();
 
-    // The flat-capture check looks for a perfectly constant window, but for
-    // the first moments after connecting the sample buffer legitimately
-    // holds its uniform pre-fill — don't arm until the stream has had time
-    // to fill with real samples.
     if (connected && m_connected_since < 0.0)
         m_connected_since = now_s;
     else if (!connected)
@@ -638,11 +630,7 @@ void App::Update()
     const bool uninit_check_armed
         = connected && (now_s - m_connected_since) > 2.0;
 
-    // Stream-property wedge check: a device wedged in incomplete startup
-    // stops (or never starts) delivering frames — something the flat-capture
-    // scan cannot see, because an idle buffer replays its stale contents
-    // forever. Any frame counter advancing counts as alive (not every
-    // transport validates checksums, so frames_ok alone would false-stall).
+    // Count every kind of arrival here, including frames without validation.
     if (!connected)
     {
         m_stream_check_t = -1.0;
@@ -667,13 +655,8 @@ void App::Update()
     const bool inspecting_paused
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
-    // The calibration wizard asks for both inputs unplugged and then grounded:
-    // a quiet input reads one ADC code (both channels flat at gain 1, 16 and
-    // 64 on a grounded pair, measured 2026-12-04), which is what the flat
-    // check takes for a wedge. A stalled stream is still a wedge then.
-    const bool inputs_held_steady = m_active_frontend->scopeInputsHeldSteady();
-    bool uninit_now = uninit_check_armed && !inspecting_paused
-        && (stream_stalled || (!inputs_held_steady && CheckIfInUninitialisedMode()));
+    // Grounded or clipped inputs can legitimately read a single ADC code.
+    bool uninit_now = uninit_check_armed && !inspecting_paused && stream_stalled;
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
@@ -700,8 +683,7 @@ void App::Update()
             // fixed in 6478c9e; esc_spam now proves mid-stream resets safe.)
             m_uninit_auto_resets++;
             fprintf(stderr,
-                "uninitialised-state suspicion (%s): automatic USB reset %d/2\n",
-                stream_stalled ? "stream stalled" : "flat capture",
+                "uninitialised-state suspicion (stream stalled): automatic USB reset %d/2\n",
                 m_uninit_auto_resets);
             librador_reset_usb();
             uninit_enter_s = 0.0; // re-judge after the reconnect settles
