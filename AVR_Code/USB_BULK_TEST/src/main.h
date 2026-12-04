@@ -92,7 +92,7 @@ void iso_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_ep_id_t
 /*! \brief Called by the AIO UDIs when the host selects alternate setting 1
  * on one of the three transport interfaces (0=iso6, 1=iso1, 2=bulk).
  */
-bool main_aio_iface_enable(uint8_t iface);
+bool main_aio_iface_enable(uint8_t iface, uint8_t alt);
 
 /*! \brief Called by the AIO UDIs when the host leaves alternate setting 1. */
 void main_aio_iface_disable(uint8_t iface);

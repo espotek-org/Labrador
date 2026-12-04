@@ -39,14 +39,14 @@ public:
         // Sampling policy
         bool   auto_sample_rate = true;
         double fs_min = 5e3;
-        double fs_max = 375e3;
+        double fs_max = MAX_SCOPE_SAMPLE_RATE;
         size_t max_samples_per_record = 10000;
         int    min_samples_per_cycle = 12;
 
         // I/O
         int    ch_input = 1;
         int    ch_output = 2;
-        double fs_adc_hint = 375000.0;
+        double fs_adc_hint = MAX_SCOPE_SAMPLE_RATE;
 
         // Generator
         int    gen_channel = 1;
@@ -362,7 +362,7 @@ private:
         std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     }
     double get_device_fs_adc_() {
-        return cfg_.fs_adc_hint;
+        return librador_get_scope_sample_rate(); // the rate tier's
     }
     void make_sweep_(double f0, double f1, int n, bool logsp) {
         freqs_.resize(n);

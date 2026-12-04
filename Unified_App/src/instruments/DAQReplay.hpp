@@ -108,7 +108,7 @@ public:
 			ImGui::InputFloat("kSa/s##daqreplay_rate", &sample_rate_kSa, 0.0f, 0.0f,
 			    "%.4g");
 			if (sample_rate_kSa <= 0.0f)
-				sample_rate_kSa = 375.0f; // avoid divide-by-zero / meaningless axis
+				sample_rate_kSa = (float)(librador_get_scope_sample_rate() / 1e3); // the current tier's rate
 		}
 		const double x_scale = xScale();
 
@@ -425,7 +425,7 @@ private:
 	int trim_end = 0;
 
 	bool use_time_axis = false;
-	float sample_rate_kSa = 375.0f; // recorder's base ADC rate; user-adjustable
+	float sample_rate_kSa = 0.0f; // recorder's base ADC rate; user-adjustable (0: the current tier's)
 	bool fit_requested = false;
 	bool dialog_open = false;
 	float saved_flash = 0.0f;

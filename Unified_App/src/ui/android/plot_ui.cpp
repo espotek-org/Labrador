@@ -9,7 +9,7 @@ void plotUI::recompute_x_bounds(bool mode_changed, inputsUI::Mode mode)
 {
     if(mode_changed)
     {
-        if(mode==inputsUI::Mode::Scope750) {
+        if(mode==inputsUI::Mode::ScopeFast) {
             time_window = std::min(5., time_window);
             delay = std::min(5. - time_window, delay);
             ImPlot::SetNextAxisLimits(ImAxis_X1, -(delay+time_window), -delay, ImPlotCond_Always);
@@ -22,10 +22,10 @@ void plotUI::recompute_x_bounds(bool mode_changed, inputsUI::Mode mode)
 //             x_constraint_min = -20.;
 //             x_constraint_max = 20.;
         } else {
-            time_window = std::min(max_time_window_375khz, time_window);
-            delay = std::min(max_time_window_375khz - time_window, delay);
+            time_window = std::min(max_time_window_scope, time_window);
+            delay = std::min(max_time_window_scope - time_window, delay);
             ImPlot::SetNextAxisLimits(ImAxis_X1, -(delay+time_window), -delay, ImPlotCond_Always);
-            x_constraint_min = -max_time_window_375khz;
+            x_constraint_min = -max_time_window_scope;
             x_constraint_max = 0.;
         }
     } else {
@@ -88,7 +88,7 @@ void plotUI::draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled,
             break;
         case inputsUI::Mode::None:
             break;
-        case inputsUI::Mode::Scope750:
+        case inputsUI::Mode::ScopeFast:
             from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
             break;
         case inputsUI::Mode::Multimeter:

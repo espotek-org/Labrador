@@ -3,8 +3,10 @@
 #include "implot.h"
 #include "librador.h"
 #include "instruments/util.h"
+#include "app/RateBetaPopup.h"
 #include "app/textures.h"
 #include "platform/paths.h"
+#include "ui/ReportProblemDialog.h"
 #include "ui/desktop/DesktopFrontend.h"
 #include "ui/lowres/LowResFrontend.h"
 #include "ui/android/AndroidFrontend.h"
@@ -35,6 +37,7 @@ void App::StartUp()
 
     // Console must be installed before librador starts logging from threads
     m_debug_console.install();
+    m_issue_reporter.setLogSource([this] { return m_debug_console.tailText(64 * 1024); });
 
     // LABRADOR_NO_USB=1 skips all USB init so headless runs (screenshot
     // sweeps, docs captures) can run on a machine with a board attached
@@ -73,6 +76,10 @@ void App::StartUp()
     }
 #endif
     loadSettings();
+    // The saved rate tier, before any board connects (librador selects it
+    // when the stream starts).  Not in LABRADOR_NO_USB runs: no librador.
+    if (!m_no_usb)
+        applyRateTier();
     const ThemeSpec* theme = FindTheme(m_theme);
     SetGlobalStyle(theme ? *theme : ThemeAt(0));
 
@@ -126,6 +133,20 @@ void App::loadSettings()
     double font_scale = m_settings.getDouble("font_scale", 1.0);
     setFontScale((float)std::clamp(font_scale, 0.7, 2.0));
 
+    // Rate tier: a hand-edited value that names no tier is reported and the
+    // default used, as for every other unparsable setting (settings.h).
+    const std::string tier = m_settings.getString("rate_tier", rateTierSettingValue(kDefaultRateTier));
+    try
+    {
+        m_rate_tier = rateTierFromSetting(tier);
+    }
+    catch (const std::invalid_argument& e)
+    {
+        fprintf(stderr, "settings: %s; using %s\n", e.what(), rateTierLabel(kDefaultRateTier));
+        m_rate_tier = kDefaultRateTier;
+    }
+    m_rate_beta_popup_shown = m_settings.getBool("rate_beta_popup_shown", false);
+
     // Widget-specific keys (hw_gain, hw_gain_auto, cal_*) are loaded by the
     // frontend once it is created (InstrumentFrontend::loadSettings), since the
     // widgets live there. PSU voltage is deliberately NOT persisted:
@@ -155,6 +176,36 @@ void App::pushSettings()
     }
     m_settings.set("theme", m_theme);
     m_settings.set("font_scale", (double)fontScale());
+    m_settings.set("rate_tier", rateTierSettingValue(m_rate_tier));
+    m_settings.set("rate_beta_popup_shown", m_rate_beta_popup_shown);
+}
+
+void App::setRateTier(RateTier tier)
+{
+    m_rate_tier = tier;
+    if (!m_no_usb)
+        applyRateTier();
+}
+
+// librador's tiers are numbered as RateTier is (LABRADOR_RATE_TIER_500 = 0).
+// While streaming, librador restarts the stream on the new tier's alternate
+// setting; a failure there is reported, and the wedge check deals with a
+// stream that does not come back.
+void App::applyRateTier()
+{
+    const int error = librador_set_rate_tier((int)m_rate_tier);
+    if (error)
+        fprintf(stderr, "librador_set_rate_tier(%s) failed: %d\n", rateTierLabel(m_rate_tier), error);
+}
+
+bool App::rateBetaPopupPending() const
+{
+    return !m_rate_beta_popup_shown && !qaRun() && m_auto_qa == nullptr;
+}
+
+void App::markRateBetaPopupShown()
+{
+    m_rate_beta_popup_shown = true;
 }
 
 App::LayoutMode App::resolvedLayout() const
@@ -672,6 +723,8 @@ void App::Update()
 
     drawFirmwarePopup();
     drawGobindarPopup();
+    drawReportProblemDialog(*this);
+    drawRateBetaPopup(*this);
 
     // Persist changed settings promptly (throttled) rather than waiting for
     // ShutDown — Android may kill the process without a clean shutdown.

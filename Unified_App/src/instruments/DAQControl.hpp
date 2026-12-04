@@ -96,13 +96,13 @@ public:
 		downsample_factor = ImMax(downsample_factor, u8_one);
 
 		// numToGet / interval_samples, computed exactly as daq_ui does:
-		// base ADC rate is 375 kSa/s (750 in the double-rate mode 6), so
+		// base ADC rate is librador_get_scope_sample_rate() (librador_get_fast_sample_rate() in mode 6), so
 		// samples = 1e3 * duration_s * rate_kSa / downsample. Logic channels
 		// unpack to 8 bits per ADC sample, but librador applies that x8
 		// internally (daq_for_channel passes numToGet * 8 to
 		// getMany_singleBit) — numToGet stays in base-rate samples here.
 		double base_rate_kSa
-		    = (inputs->mode() == InputsControl::Mode::Scope750) ? 750.0 : 375.0;
+		    = ((inputs->mode() == InputsControl::Mode::ScopeFast) ? librador_get_fast_sample_rate() : librador_get_scope_sample_rate()) / 1e3;
 		int numToGet = (int)(1e3 * (duration * base_rate_kSa) / downsample_factor);
 		int interval_samples = downsample_factor;
 		ImGui::TextColored(
@@ -224,13 +224,13 @@ private:
 
 	/// <summary>
 	/// Post-downsampling rate written to file, mirrors daq_ui's readout:
-	/// base 375 kSa/s (750 in mode 6), x8 for logic channels
+	/// base librador_get_scope_sample_rate() (librador_get_fast_sample_rate() in mode 6), x8 for logic channels
 	/// </summary>
 	float effectiveRate_kSa(int ch) const
 	{
 		float base = !chActive(ch)
 		    ? 0.0f
-		    : (inputs->mode() == InputsControl::Mode::Scope750 ? 750.0f : 375.0f);
+		    : (float)((inputs->mode() == InputsControl::Mode::ScopeFast ? librador_get_fast_sample_rate() : librador_get_scope_sample_rate()) / 1e3);
 		float rate = base * (chIsLogic(ch) ? 8.0f : 1.0f);
 		return rate / (float)downsample_factor;
 	}

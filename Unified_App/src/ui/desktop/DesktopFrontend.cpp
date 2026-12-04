@@ -5,8 +5,10 @@
 // for the ASCII sketch.
 #include "ui/desktop/DesktopFrontend.h"
 #include "app/App.h"
+#include "app/RateTier.h"
 #include "app/settings.h"
 #include "platform/file_dialog.h"
+#include "ui/ReportProblemDialog.h"
 #include "librador.h"
 
 #include <SDL3/SDL.h>
@@ -407,6 +409,17 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
             }
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Sample rate"))
+        {
+            static constexpr RateTier tiers[kRateTierCount]
+                = { RateTier::Tier500, RateTier::Tier750, RateTier::Tier1000 };
+            for (RateTier tier : tiers)
+            {
+                if (ImGui::MenuItem(rateTierLabel(tier), NULL, app.rateTier() == tier))
+                    app.setRateTier(tier);
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
 
         if (ImGui::MenuItem("Calibration..."))
@@ -631,6 +644,8 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         if (ImGui::MenuItem("Troubleshooting"))
             TroubleShoot.show_help = true;
         ImGui::Separator();
+        if (ImGui::MenuItem("Report a problem"))
+            openReportProblemDialog();
         if (ImGui::MenuItem("About EspoTek Labrador"))
             m_show_about = true;
         ImGui::EndMenu();
@@ -1076,14 +1091,28 @@ void DesktopFrontend::renderStatusBar(App& app)
     else
         ImGui::TextUnformatted(left);
 
-    // Right cluster: input mode | sample rate | gain (+ REC while recording)
+    // Right cluster: input mode | sample rate (when connected) | gain (+ REC while recording)
     char right[192];
-    const char* rate = (InputsWidget.mode() == InputsControl::Mode::Scope750)
-        ? "750 kSa/s"
-        : "375 kSa/s";
-    snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
-        InputsControl::modeLabel(InputsWidget.selectedIndex()), rate,
-        OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    const double sps = app.isConnected() ? librador_get_samples_per_second() : 0.0;
+    if (sps > 0.0)
+    {
+        char rate[32];
+        if (sps >= 1e6)
+            snprintf(rate, sizeof rate, "%.3g MSa/s", sps / 1e6);
+        else if (sps >= 1e3)
+            snprintf(rate, sizeof rate, "%.3g kSa/s", sps / 1e3);
+        else
+            snprintf(rate, sizeof rate, "%.3g Sa/s", sps);
+        snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
+            InputsControl::modeLabel(InputsWidget.selectedIndex()), rate,
+            OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    }
+    else
+    {
+        snprintf(right, sizeof right, "%s   |   Gain %gx%s",
+            InputsControl::modeLabel(InputsWidget.selectedIndex()),
+            OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    }
     const float rw = ImGui::CalcTextSize(right).x;
     const bool rec = DAQWidget.isRecording();
     const float rec_w = rec ? ImGui::CalcTextSize("REC").x + 18.0f : 0.0f;

@@ -146,7 +146,7 @@ int UpdateFirmwareCommand::run(const std::vector<std::string>& args)
     if (!std::ifstream(hex, std::ios::binary))
         throw CommandError("cannot read firmware image '" + hex + "'");
 
-    LibradorScope librador(&options.verbose, UsbTransport::Auto);
+    LibradorScope librador(&options.verbose, UsbTransport::Auto, ScopeRateTier::T750);
 
     bool bootloader = false;
     bool gobindar = false;

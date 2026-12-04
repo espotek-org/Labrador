@@ -17,7 +17,7 @@
 #include "librador_platform.h"
 
 // ---------------------------------------------------------------------------
-// Frame ingestion.  All transports normalise to 750-byte frames dispatched
+// Frame ingestion.  All transports normalise to frames of the rate tier's size (frame_bytes()) dispatched
 // into the o1buffers by device mode, with validity accounting fed by the
 // per-frame headers (see the AIO_* notes in usbcallhandler.h).
 // ---------------------------------------------------------------------------
@@ -26,16 +26,26 @@
 // 32, 64 and 0.5.
 static const int kStepsPerAdcStep[8] = {64, 32, 16, 8, 4, 2, 1, 128};
 
-// How many conversions were already under way in the ADC when firmware
-// 0x0010 set a new gain, by device mode and channel: a switched frame's first
-// n + this samples are at the previous gain, n being the count the firmware
-// sends.  The firmware takes the count as of a conversion of ADC channel 0
-// and writes the gain a fixed time after it (AVR_Code tiny_adc.c), so these
-// are constants of that timing and of each mode's ADC set-up; measured on the
-// board with DC levels on both inputs and gain switches over bulk and iso6.
-// Modes 3 and 4 have no analog input.
-static const uint8_t kSwitchPipeline[8][2] = {
-    {3, 0}, {3, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {4, 0}, {4, 0},
+// How many conversions were already under way in the ADC when the firmware
+// set a new gain, by rate tier, device mode and channel: a switched frame's
+// first n + this samples are at the previous gain, n being the count the
+// firmware sends.  The firmware takes the count as of a conversion of ADC
+// channel 0 and writes the gain a fixed time after it (AVR_Code tiny_adc.c),
+// so these are constants of that timing and of each mode's ADC set-up in each
+// tier; measured on the board with DC levels on both inputs and gain switches
+// over bulk and iso6.  Modes 3 and 4 have no analog input.
+static const uint8_t kSwitchPipeline[3][8][2] = {
+    // tier 500: measured on air 2026-12-04 with firmware 0x0011 (write delay
+    // 8), 150 switches each over bulk (modes 0, 2, 6, 7) and iso6 (0, 2, 6),
+    // zero overlap; mode 1 is CH1 alone, as mode 0.
+    {{2, 0}, {2, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {2, 0}, {3, 0}},
+    // tier 750 (firmware 0x0010's set-up)
+    {{3, 0}, {3, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {4, 0}, {4, 0}},
+    // tier 1000 (write delay 8): modes 0, 2 and 6 measured over bulk with an
+    // early 1000-byte build (300 switches each) and again over iso6 with
+    // firmware 0x0011 on air, 2026-12-04 (150 each, same values); mode 7 is
+    // from the early build only.
+    {{2, 0}, {2, 0}, {2, 3}, {0, 0}, {0, 0}, {0, 0}, {3, 0}, {3, 0}},
 };
 
 usbCallHandler::FrameGain usbCallHandler::frame_gain_from_tag(unsigned char tag, unsigned char counts) const {
@@ -43,8 +53,8 @@ usbCallHandler::FrameGain usbCallHandler::frame_gain_from_tag(unsigned char tag,
     g.code = tag & 0x07;
     g.switched = (tag & 0x08) != 0;
     const int mode = deviceMode & 7;
-    g.old_samples[0] = g.switched ? (counts & 0x0f) + kSwitchPipeline[mode][0] : 0;
-    g.old_samples[1] = g.switched ? (counts >> 4) + kSwitchPipeline[mode][1] : 0;
+    g.old_samples[0] = g.switched ? (counts & 0x0f) + kSwitchPipeline[rate_tier][mode][0] : 0;
+    g.old_samples[1] = g.switched ? (counts >> 4) + kSwitchPipeline[rate_tier][mode][1] : 0;
     return g;
 }
 
@@ -57,74 +67,85 @@ static void scale_samples(const Raw *raw, int n, int old, uint8_t prev_code, uin
     }
 }
 
-void usbCallHandler::add_frame(const unsigned char *frame750, const FrameGain &gain, uint8_t prev_code){
-    int a[ISO_PACKET_SIZE], b[ISO_PACKET_SIZE / 2];
-    const signed char *s8 = (const signed char *)frame750;
+void usbCallHandler::add_frame(const unsigned char *frame, const FrameGain &gain, uint8_t prev_code){
+    const int n = half_bytes();
+    int a[MAX_FRAME_BYTES], b[MAX_FRAME_BYTES / 2];
+    const signed char *s8 = (const signed char *)frame;
     switch(deviceMode){
     case 0:
-        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
-        internal_o1_buffer_375_CHA->addVector(a, 375);
+        scale_samples(s8, n, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_CHA->addVector(a, n);
         break;
     case 1:
-        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
-        internal_o1_buffer_375_CHA->addVector(a, 375);
-        internal_o1_buffer_375_CHB->addVector((unsigned char*) &frame750[375], 375);
+        scale_samples(s8, n, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_CHA->addVector(a, n);
+        internal_o1_buffer_CHB->addVector((unsigned char*) &frame[n], n);
         break;
     case 2:
-        scale_samples(s8, 375, gain.old_samples[0], prev_code, gain.code, a);
-        scale_samples(s8 + 375, 375, gain.old_samples[1], prev_code, gain.code, b);
-        internal_o1_buffer_375_CHA->addVector(a, 375);
-        internal_o1_buffer_375_CHB->addVector(b, 375);
+        scale_samples(s8, n, gain.old_samples[0], prev_code, gain.code, a);
+        scale_samples(s8 + n, n, gain.old_samples[1], prev_code, gain.code, b);
+        internal_o1_buffer_CHA->addVector(a, n);
+        internal_o1_buffer_CHB->addVector(b, n);
         break;
     case 3:
-        internal_o1_buffer_375_CHA->addVector((unsigned char*) frame750, 375);
+        internal_o1_buffer_CHA->addVector((unsigned char*) frame, n);
         break;
     case 4:
-        internal_o1_buffer_375_CHA->addVector((unsigned char*) frame750, 375);
-        internal_o1_buffer_375_CHB->addVector((unsigned char*) &frame750[375], 375);
+        internal_o1_buffer_CHA->addVector((unsigned char*) frame, n);
+        internal_o1_buffer_CHB->addVector((unsigned char*) &frame[n], n);
         break;
     case 6:
-        scale_samples(s8, 750, gain.old_samples[0], prev_code, gain.code, a);
-        internal_o1_buffer_750->addVector(a, 750);
+        scale_samples(s8, frame_bytes(), gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_fast->addVector(a, frame_bytes());
         break;
     case 7: {
         // 12-bit left-adjusted results, inverted (the multimeter's input).
-        int raw12[375];
-        for(int i = 0; i < 375; i++){
-            const short v = (short)(frame750[2 * i] | (frame750[2 * i + 1] << 8));
+        int raw12[MAX_FRAME_BYTES / 2];
+        for(int i = 0; i < n; i++){
+            const short v = (short)(frame[2 * i] | (frame[2 * i + 1] << 8));
 #ifdef MULTIMETER_INVERT
             raw12[i] = -v >> 4;
 #else
             raw12[i] = v >> 4;
 #endif
         }
-        scale_samples(raw12, 375, gain.old_samples[0], prev_code, gain.code, a);
-        internal_o1_buffer_375_CHA->addVector(a, 375);
+        scale_samples(raw12, n, gain.old_samples[0], prev_code, gain.code, a);
+        internal_o1_buffer_CHA->addVector(a, n);
         break;
     }
     }
 }
 
-void usbCallHandler::dispatch_frame(const unsigned char *frame750, const FrameGain &gain){
+void usbCallHandler::dispatch_frame(const unsigned char *frame, const FrameGain &gain){
+    if(stream_start_frames_to_drop > 0){
+        stream_start_frames_to_drop--;
+        stream_gain_code = gain.code;
+        return;
+    }
     const uint8_t prev_code = stream_gain_code;
     buffer_read_write_mutex.lock();
-    add_frame(frame750, gain, prev_code);
+    add_frame(frame, gain, prev_code);
     buffer_read_write_mutex.unlock();
     stream_gain_code = gain.code;
-    memcpy(last_good_frame, frame750, ISO_PACKET_SIZE);
+    memcpy(last_good_frame, frame, frame_bytes());
     last_good_gain = gain;
     last_good_prev_code = prev_code;
 }
 
-static unsigned char xor_csum_750(const unsigned char *p){
+static unsigned char xor_csum_frame(const unsigned char *p, int n){
     unsigned char c = 0;
-    for(int i = 0; i < ISO_PACKET_SIZE; i++) c ^= p[i];
+    for(int i = 0; i < n; i++) c ^= p[i];
     return c;
 }
 
 void usbCallHandler::dispatch_lost_frames(uint64_t count){
     // Sample-and-hold filler for frames that never arrived intact.  Bounded
     // so a long stall (unplug, debugger pause) cannot flood the buffers.
+    if(stream_start_frames_to_drop > 0){
+        const uint64_t dropped = std::min<uint64_t>(count, (uint64_t)stream_start_frames_to_drop);
+        stream_start_frames_to_drop -= (int)dropped;
+        count -= dropped;
+    }
     if(count > 250){
         count = 250;
     }
@@ -136,11 +157,11 @@ void usbCallHandler::dispatch_lost_frames(uint64_t count){
 }
 
 // iso frames, in order, until their gain is known (see pending_frames).
-void usbCallHandler::queue_iso_frame(const unsigned char *frame750){
+void usbCallHandler::queue_iso_frame(const unsigned char *frame){
     PendingFrame f;
     f.index = data_frame_counter;
-    f.lost = frame750 == nullptr;
-    if(frame750) memcpy(f.data.data(), frame750, ISO_PACKET_SIZE);
+    f.lost = frame == nullptr;
+    if(frame) memcpy(f.data.data(), frame, frame_bytes());
     pending_frames.push_back(f);
 }
 
@@ -297,11 +318,11 @@ void usbCallHandler::get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint6
     if(unvalidated) *unvalidated = frames_unvalidated.load();
 }
 
-// iso1 data packet: one packet per frame, 750 bytes when healthy.
+// iso1 data packet: one packet per frame, frame_bytes() when healthy.
 void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
-    if(length == ISO_PACKET_SIZE){
+    if(length == frame_bytes()){
         queue_iso_frame(data);
-        note_frame_csum(xor_csum_750(data), true);
+        note_frame_csum(xor_csum_frame(data, frame_bytes()), true);
     } else {
         // Device skipped this frame (or partial) - hole in the stream.
         queue_iso_frame(nullptr);
@@ -325,13 +346,15 @@ void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
 // counts from its first meta in the same way.
 void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int length){
     if(!iso6_begun[ep_index]){
-        if(length != ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT) return;
+        if(length != iso6_slice_bytes()) return;
         iso6_begun[ep_index] = true;
     }
     const uint64_t n = iso6_received[ep_index]++;
-    if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
+    if(length == iso6_slice_bytes()){
+        // The slice's payload only: the frame checksum the metas carry is
+        // the XOR of the six.
         unsigned char c = 0;
-        for(int i = 0; i < length; i++) c ^= data[i];
+        for(int i = 0; i < iso6_slice_used(ep_index); i++) c ^= data[i];
         iso6_hist[ep_index][n % ISO6_HIST] = c;
     } else {
         iso6_hist[ep_index][n % ISO6_HIST] = -1;
@@ -376,22 +399,22 @@ void usbCallHandler::drain_iso6_queues(){
         for(int k = 0; k < AIO_EP_ISO6_COUNT; k++){
             if(iso6_queues[k].empty()) return;
         }
-        unsigned char frame[ISO_PACKET_SIZE];
+        unsigned char frame[MAX_FRAME_BYTES];
         bool complete = true;
         int off = 0;
         for(int k = 0; k < AIO_EP_ISO6_COUNT; k++){
             std::vector<unsigned char> &pkt = iso6_queues[k].front();
-            if(pkt.size() != ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
+            if(pkt.size() != iso6_slice_bytes()){
                 complete = false;
             } else if(complete){
-                memcpy(&frame[off], pkt.data(), pkt.size());
-                off += (int)pkt.size();
+                memcpy(&frame[off], pkt.data(), iso6_slice_used(k));
+                off += iso6_slice_used(k);
             }
             iso6_queues[k].pop_front();
         }
         if(complete){
             queue_iso_frame(frame);
-            note_frame_csum(xor_csum_750(frame), true);
+            note_frame_csum(xor_csum_frame(frame, frame_bytes()), true);
         } else {
             queue_iso_frame(nullptr);
             note_frame_csum(0, false);
@@ -813,10 +836,10 @@ void usbCallHandler::realign_iso1(){
     aligned_from_frame = data_frame_counter;
 }
 
-// Bulk stream parser: the 750-byte payload, then the header [EB 57 seqL
-// seqH lenL lenH csum counts tag], 8 diagnostic bytes and 1 pad byte; fixed
-// 768-byte stride (firmware 0x000D and later; counts and tag, the frame's
-// gain, from 0x0010: see FrameGain).
+// Bulk stream parser: the payload (frame_bytes()), then the header [EB 57
+// seqL seqH lenL lenH csum counts tag], 8 diagnostic bytes and padding to
+// the tier's fixed stride (bulk_stride_bytes(); firmware 0x0011 and later;
+// counts and tag, the frame's gain: see FrameGain).
 void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
     // Diagnostic: raw stream capture (LABRADOR_DUMP_BULK=<path>, first 1 MB)
     static FILE *dump_fp = nullptr;
@@ -833,18 +856,19 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
         if(dump_left <= 0){ fclose(dump_fp); dump_fp = nullptr; }
     }
     bulk_stream.insert(bulk_stream.end(), data, data + length);
-    // pos is a frame start: the payload, then its header at offset 750.
+    const size_t frame = (size_t)frame_bytes(), stride = (size_t)bulk_stride_bytes();
+    // pos is a frame start: the payload, then its header at offset frame_bytes().
     size_t pos = 0;
     while(true){
-        while(bulk_stream.size() - pos >= AIO_BULK_FRAME_XFER &&
-              !(bulk_stream[pos+ISO_PACKET_SIZE] == AIO_HDR_MAGIC0 &&
-                bulk_stream[pos+ISO_PACKET_SIZE+1] == AIO_HDR_MAGIC1_BULK)){
+        while(bulk_stream.size() - pos >= stride &&
+              !(bulk_stream[pos+frame] == AIO_HDR_MAGIC0 &&
+                bulk_stream[pos+frame+1] == AIO_HDR_MAGIC1_BULK)){
             pos++;
         }
-        if(bulk_stream.size() - pos < AIO_BULK_FRAME_XFER) break;
-        const unsigned char *hdr = bulk_stream.data() + pos + ISO_PACKET_SIZE;
+        if(bulk_stream.size() - pos < stride) break;
+        const unsigned char *hdr = bulk_stream.data() + pos + frame;
         uint16_t len = hdr[4] | (hdr[5] << 8);
-        if(len != ISO_PACKET_SIZE){ pos++; continue; }
+        if(len != frame){ pos++; continue; }
         uint16_t seq = hdr[2] | (hdr[3] << 8);
         unsigned char csum = hdr[6];
         unsigned char *payload = bulk_stream.data() + pos;
@@ -856,7 +880,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
             }
         }
         note_seq(seq);
-        if(xor_csum_750(payload) == csum){
+        if(xor_csum_frame(payload, frame) == csum){
             frames_ok++;
             dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
         } else {
@@ -866,7 +890,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
             frames_bad_checksum++;
             dispatch_lost_frames(1);
         }
-        pos += AIO_BULK_FRAME_XFER;
+        pos += stride;
     }
     bulk_stream.erase(bulk_stream.begin(), bulk_stream.begin() + pos);
 }
@@ -1148,10 +1172,10 @@ usbCallHandler::usbCallHandler(unsigned short VID_in, unsigned short PID_in)
     VID = VID_in;
     PID = PID_in;
 
-    internal_o1_buffer_375_CHA = new o1buffer(375e3);
-    internal_o1_buffer_375_CHB = new o1buffer(375e3);
-    internal_o1_buffer_750 = new o1buffer(750e3);
-    m_i2c_decoder = new i2c::i2cDecoder(internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB);
+    internal_o1_buffer_CHA = new o1buffer(scope_sample_rate());
+    internal_o1_buffer_CHB = new o1buffer(scope_sample_rate());
+    internal_o1_buffer_fast = new o1buffer(fast_sample_rate());
+    m_i2c_decoder = new i2c::i2cDecoder(internal_o1_buffer_CHA, internal_o1_buffer_CHB);
 
     //In case it was deleted before; reset the shared variables.
     iso_thread_shutdown_requested = false;
@@ -1176,13 +1200,13 @@ usbCallHandler::~usbCallHandler(){
         LIBRADOR_LOG(LOG_DEBUG, "Libusb exited\n");
     }
 
-    // The decoder reads the two 375 kS/s buffers, so it goes first. Nothing writes the
+    // The decoder reads the CHA and CHB buffers, so it goes first. Nothing writes the
     // buffers any more: teardown_connection() joined the USB and ingest threads, and the
     // DAQ thread was joined above.
     delete m_i2c_decoder;
-    delete internal_o1_buffer_375_CHA;
-    delete internal_o1_buffer_375_CHB;
-    delete internal_o1_buffer_750;
+    delete internal_o1_buffer_CHA;
+    delete internal_o1_buffer_CHB;
+    delete internal_o1_buffer_fast;
     LIBRADOR_LOG(LOG_DEBUG, "librador USB call handler deleted\n");
 }
 
@@ -1341,14 +1365,14 @@ int usbCallHandler::configure_transport_endpoints(){
     switch(active_transport){
     case LABRADOR_TRANSPORT_ISO6:
         num_data_endpoints = AIO_EP_ISO6_COUNT;
-        data_packet_size = AIO_ISO6_PACKET_SIZE;
+        data_packet_size = iso6_slice_bytes();
         for(int k = 0; k < AIO_EP_ISO6_COUNT; k++) pipeID[k] = AIO_EP_ISO6_FIRST + k;
         meta_pipeID = AIO_EP_ISO6_META;
         claimed_iface = AIO_IFACE_ISO6;
         break;
     case LABRADOR_TRANSPORT_ISO1:
         num_data_endpoints = 1;
-        data_packet_size = ISO_PACKET_SIZE;
+        data_packet_size = frame_bytes();
         pipeID[0] = AIO_EP_ISO1;
         meta_pipeID = AIO_EP_ISO1_META;
         claimed_iface = AIO_IFACE_ISO1;
@@ -1412,9 +1436,11 @@ int usbCallHandler::start_streaming(){
             iface0_claimed = true;
         }
     }
-    int error = libusb_set_interface_alt_setting(handle, claimed_iface, 1);
+    // Alternate settings 1, 2 and 3 stream at rate tiers 500, 750 and 1000.
+    const int alt = rate_tier + 1;
+    int error = libusb_set_interface_alt_setting(handle, claimed_iface, alt);
     if(error){
-        LIBRADOR_LOG(LOG_WARNING, "set_interface_alt_setting(%d,1) FAILED: %s\n", claimed_iface, libusb_error_name(error));
+        LIBRADOR_LOG(LOG_WARNING, "set_interface_alt_setting(%d,%d) FAILED: %s\n", claimed_iface, alt, libusb_error_name(error));
         return -4;
     }
 #ifdef _WIN32
@@ -1452,6 +1478,16 @@ int usbCallHandler::start_streaming(){
         return error;
     }
 
+    // The board's first frames can still be its previous set-up: selecting
+    // the alt setting rebuilds the acquisition in the mode the board was in,
+    // and the mode request just sent is only built after that, in its main
+    // loop.  Each rebuild can wait up to 1 ms to lock its phase, and the new
+    // acquisition then needs a frame to fill its first buffer, so frames from
+    // the first 5 ms or so can carry the old mode's samples: after mode 7
+    // (12-bit, two bytes a sample) the first 4 ms of a mode-0 stream at tier
+    // 1000 were rail-to-rail garbage (measured on air, 2026-12-05).  They are
+    // dropped, with a margin.
+    stream_start_frames_to_drop = STREAM_START_DROP_FRAMES;
     alloc_iso_transfers();
     iso6_resync_wanted = false;
     iso6_resync_held = 0;
@@ -1618,12 +1654,12 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
     if(channel==1) {
         // TODO: mutex needed for deviceMode
         if(deviceMode==6) {
-            buffer_for_daq = internal_o1_buffer_750;
+            buffer_for_daq = internal_o1_buffer_fast;
         } else {
-            buffer_for_daq = internal_o1_buffer_375_CHA;
+            buffer_for_daq = internal_o1_buffer_CHA;
         }
     } else {
-        buffer_for_daq = internal_o1_buffer_375_CHB;
+        buffer_for_daq = internal_o1_buffer_CHB;
     }
     const char* volts_fmt_template = "%%.%dg ";
     char volts_fmt[8];
@@ -1664,13 +1700,13 @@ void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, 
     buffer_read_write_mutex.lock(); 
     if((channel == 1) || (channel == 3)) {
         if(deviceMode==6) {
-            internal_o1_buffer_750->copy_to_daq();
+            internal_o1_buffer_fast->copy_to_daq();
         } else {
-            internal_o1_buffer_375_CHA->copy_to_daq();
+            internal_o1_buffer_CHA->copy_to_daq();
         }
     }
     if((channel == 2) || (channel == 3)) {
-        internal_o1_buffer_375_CHB->copy_to_daq();
+        internal_o1_buffer_CHB->copy_to_daq();
     }
     buffer_read_write_mutex.unlock(); 
 
@@ -1700,40 +1736,40 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     switch(deviceMode){
     case 0:
         if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+            delay_including_trigger = internal_o1_buffer_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
+            temp_to_return = internal_o1_buffer_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 1:
         if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+            delay_including_trigger = internal_o1_buffer_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
+            internal_o1_buffer_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+            temp_to_return = internal_o1_buffer_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 2:
-        if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && ((channel==1) || ((channel == 2) && !internal_o1_buffer_375_CHB->getPaused()))) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay,true); // only relevant when single-shot triggering
-        } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled() && ((channel==2) || ((channel == 1) && !internal_o1_buffer_375_CHA->getPaused()))) {
-            delay_including_trigger = internal_o1_buffer_375_CHB->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHA->setPaused(single_shot_reached,-trigger_delay,true);// only relevant when single-shot triggering
+        if(internal_o1_buffer_CHA->isTriggeringEnabled() && ((channel==1) || ((channel == 2) && !internal_o1_buffer_CHB->getPaused()))) {
+            delay_including_trigger = internal_o1_buffer_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
+            internal_o1_buffer_CHB->setPaused(single_shot_reached,-trigger_delay,true); // only relevant when single-shot triggering
+        } else if (internal_o1_buffer_CHB->isTriggeringEnabled() && ((channel==2) || ((channel == 1) && !internal_o1_buffer_CHA->getPaused()))) {
+            delay_including_trigger = internal_o1_buffer_CHB->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
+            internal_o1_buffer_CHA->setPaused(single_shot_reached,-trigger_delay,true);// only relevant when single-shot triggering
         } else {
             delay_including_trigger = delay_sample;
         }
-        if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+        if(channel == 1) temp_to_return = internal_o1_buffer_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+        else if (channel == 2) temp_to_return = internal_o1_buffer_CHB->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         break;
     case 6:
         if(channel == 1){
-            delay_including_trigger = internal_o1_buffer_750->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_750->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
+            delay_including_trigger = internal_o1_buffer_fast->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
+            temp_to_return = internal_o1_buffer_fast->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 7:
         if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, true, daq);
+            delay_including_trigger = internal_o1_buffer_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
+            temp_to_return = internal_o1_buffer_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, true, daq);
         }
         break;
     }
@@ -1751,34 +1787,34 @@ std::vector<double> * usbCallHandler::getMany_singleBit(int channel, int numToGe
         if(channel == 2) 
         {
             int delay_including_trigger;
-            if(internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
+            if(internal_o1_buffer_CHA->isTriggeringEnabled()) {
                 bool single_shot_reached = false;
                 int trigger_delay = 0;
-                delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
-                internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+                delay_including_trigger = internal_o1_buffer_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
+                internal_o1_buffer_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
             } else {
                 delay_including_trigger = delay_subsamples;
             }
 
-            temp_to_return = internal_o1_buffer_375_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_including_trigger, daq);
-            internal_o1_buffer_375_CHB->UartDecode();
+            temp_to_return = internal_o1_buffer_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_including_trigger, daq);
+            internal_o1_buffer_CHB->UartDecode();
         }
         break;
     case 3:
         if(channel == 1)
         {
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHA->UartDecode();
+            temp_to_return = internal_o1_buffer_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
+            internal_o1_buffer_CHA->UartDecode();
         }
         break;
     case 4:
         if(channel == 1){
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHA->UartDecode();
+            temp_to_return = internal_o1_buffer_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
+            internal_o1_buffer_CHA->UartDecode();
         }
         else if (channel == 2){
-            temp_to_return = internal_o1_buffer_375_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHB->UartDecode();
+            temp_to_return = internal_o1_buffer_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
+            internal_o1_buffer_CHB->UartDecode();
         }
         try
         {
@@ -1800,9 +1836,9 @@ char * usbCallHandler::getUart_String(int channel, bool* parity_check)
 {
     char * temp_to_return = nullptr;
     if(channel == 1)
-        temp_to_return = internal_o1_buffer_375_CHA->getUart_String(parity_check);
+        temp_to_return = internal_o1_buffer_CHA->getUart_String(parity_check);
     else if (channel == 2)
-        temp_to_return = internal_o1_buffer_375_CHB->getUart_String(parity_check);
+        temp_to_return = internal_o1_buffer_CHB->getUart_String(parity_check);
     return temp_to_return;
 }
 
@@ -1811,20 +1847,20 @@ std::vector<double> *usbCallHandler::getMany_sincelast(int channel, int feasible
     buffer_read_write_mutex.lock();
         switch(deviceMode){
         case 0:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 1:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 2:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
-            else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            else if (channel == 2) temp_to_return = internal_o1_buffer_CHB->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 6:
-            if(channel == 1) temp_to_return = internal_o1_buffer_750->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_fast->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         case 7:
-            if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
+            if(channel == 1) temp_to_return = internal_o1_buffer_CHA->getSinceLast(feasible_window_begin, feasible_window_end, interval_samples, filter_mode, false);
             break;
         }
         buffer_read_write_mutex.unlock();
@@ -1851,6 +1887,76 @@ static int board_mode(int mode){
 int usbCallHandler::send_mode_and_gain(){
     send_control_transfer_with_error_checks(0x40, 0xa5, board_mode(deviceMode), gainMask, 0, nullptr);
     return 0;
+}
+
+std::string usbCallHandler::usb_location(){
+    if(!handle){
+        throw std::runtime_error("no board is open");
+    }
+    libusb_device *dev = libusb_get_device(handle);
+    uint8_t ports[8];
+    const int n_ports = libusb_get_port_numbers(dev, ports, sizeof ports);
+    std::string out = "bus " + std::to_string(libusb_get_bus_number(dev)) + ", ports ";
+    for(int i = 0; i < n_ports; i++){
+        out += (i ? "." : "") + std::to_string(ports[i]);
+    }
+    const int speed = libusb_get_device_speed(dev);
+    out += speed == LIBUSB_SPEED_FULL ? ", full speed" : speed == LIBUSB_SPEED_HIGH ? ", high speed" : ", speed " + std::to_string(speed);
+    // libusb_get_parent() is only valid while a device list is held.
+    libusb_device **list = nullptr;
+    const ssize_t n_devices = libusb_get_device_list(ctx, &list);
+    if(n_devices < 0){
+        throw std::runtime_error(std::string("libusb_get_device_list failed: ") + libusb_error_name((int)n_devices));
+    }
+    int hubs = 0;
+    std::string chain;
+    for(libusb_device *p = libusb_get_parent(dev); p; p = libusb_get_parent(p)){
+        libusb_device_descriptor d;
+        if(libusb_get_device_descriptor(p, &d) != 0) continue;
+        // The root hub (no parent of its own) is the host controller's, not a hub in the path.
+        if(!libusb_get_parent(p)) break;
+        char id[16];
+        snprintf(id, sizeof id, "%04x:%04x", d.idVendor, d.idProduct);
+        chain += (hubs ? ", " : "") + std::string(id);
+        hubs++;
+    }
+    libusb_free_device_list(list, 1);
+    out += hubs ? "; behind " + std::to_string(hubs) + " hub" + (hubs > 1 ? "s" : "") + " (" + chain + ")" : "; no hub between it and the computer";
+    return out;
+}
+
+int usbCallHandler::set_rate_tier(int tier){
+    if(tier < LABRADOR_RATE_TIER_500 || tier > LABRADOR_RATE_TIER_1000){
+        return -1;
+    }
+    if(tier == rate_tier){
+        return 0;
+    }
+    if(!iso_polling_thread){
+        // Not streaming: start_streaming() selects it.
+        rate_tier = tier;
+        apply_rate_tier_to_buffers();
+        return 0;
+    }
+    // As for a new mode (set_device_mode): the stream stops and starts again
+    // on the tier's alternate setting, so the board rebuilds its acquisition
+    // with no transfer running.
+    std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+    stop_streaming();
+    rate_tier = tier;
+    apply_rate_tier_to_buffers();
+    send_function_gen_settings(1);
+    send_function_gen_settings(2);
+    return setup_usb_iso();
+}
+
+// The buffers hold samples at the tier's rates; the UART and I2C decoders
+// read them from there.  What they held is from the old tier, so it goes.
+void usbCallHandler::apply_rate_tier_to_buffers(){
+    internal_o1_buffer_CHA->setSamplesPerSecond(scope_sample_rate());
+    internal_o1_buffer_CHB->setSamplesPerSecond(scope_sample_rate());
+    internal_o1_buffer_fast->setSamplesPerSecond(fast_sample_rate());
+    reset_scope_buffers();
 }
 
 int usbCallHandler::set_device_mode(int mode){
@@ -1896,12 +2002,12 @@ int usbCallHandler::set_device_mode(int mode){
 // in the QA).
 void usbCallHandler::reset_scope_buffers(){
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
-    internal_o1_buffer_375_CHA->reset(false);
-    internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    internal_o1_buffer_375_CHB->reset(false);
-    internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    internal_o1_buffer_750->reset(false);
-    internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    internal_o1_buffer_CHA->reset(false);
+    internal_o1_buffer_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    internal_o1_buffer_CHB->reset(false);
+    internal_o1_buffer_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    internal_o1_buffer_fast->reset(false);
+    internal_o1_buffer_fast->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
 }
 
 // Oscilloscope calibration, ported from the Qt app's 3-stage wizard
@@ -1911,7 +2017,7 @@ void usbCallHandler::reset_scope_buffers(){
 // is 3.3 - vref, matching Qt's readSettingsFile (mainwindow.cpp:1510-1516).
 // gain_scale multiplies the nominal R4/(R3+R4) = 75k/1075k frontend divider
 // gain (neutral 1.0); Qt persists the absolute product as CalibrateGainCHx.
-// Channel 1 owns both the 375 kSps CHA buffer and the 750 kSps buffer (Qt
+// Channel 1 owns both the CHA buffer and the mode-6 fast buffer (Qt
 // mirrors the CH1 values onto internalBuffer750); channel 2 owns the CHB
 // buffer.  No USB traffic: safe to call while disconnected (e.g. restoring
 // stored calibration at app startup).
@@ -1922,13 +2028,13 @@ int usbCallHandler::set_channel_calibration(int channel, double vref, double gai
 
     buffer_read_write_mutex.lock();
     if(channel == 1){
-        internal_o1_buffer_375_CHA->voltage_ref = new_voltage_ref;
-        internal_o1_buffer_375_CHA->frontendGain = new_frontend_gain;
-        internal_o1_buffer_750->voltage_ref = new_voltage_ref;
-        internal_o1_buffer_750->frontendGain = new_frontend_gain;
+        internal_o1_buffer_CHA->voltage_ref = new_voltage_ref;
+        internal_o1_buffer_CHA->frontendGain = new_frontend_gain;
+        internal_o1_buffer_fast->voltage_ref = new_voltage_ref;
+        internal_o1_buffer_fast->frontendGain = new_frontend_gain;
     } else if(channel == 2){
-        internal_o1_buffer_375_CHB->voltage_ref = new_voltage_ref;
-        internal_o1_buffer_375_CHB->frontendGain = new_frontend_gain;
+        internal_o1_buffer_CHB->voltage_ref = new_voltage_ref;
+        internal_o1_buffer_CHB->frontendGain = new_frontend_gain;
     } else {
         buffer_read_write_mutex.unlock();
         return -1; //Invalid channel
@@ -1938,10 +2044,10 @@ int usbCallHandler::set_channel_calibration(int channel, double vref, double gai
     // ADC-unit trigger levels are derived from the conversion constants
     // (inverseSampleConvert); recompute them like setSettingsForChannel does.
     if(channel == 1){
-        internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+        internal_o1_buffer_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+        internal_o1_buffer_fast->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     } else {
-        internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+        internal_o1_buffer_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     }
     return 0;
 }
@@ -2017,7 +2123,7 @@ static o1buffer* scope_buffer_for_channel(int channel, int mode, o1buffer* cha, 
 
 int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
-    o1buffer *buf = scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750);
+    o1buffer *buf = scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_CHA, internal_o1_buffer_CHB, internal_o1_buffer_fast);
     if(!buf) return -1;
     *count = buf->total_samples_added;
     return 0;
@@ -2026,7 +2132,7 @@ int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
 int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, double *volts_out){
     std::vector<int> raw(num > 0 ? num : 0);
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
-    o1buffer *buf = scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750);
+    o1buffer *buf = scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_CHA, internal_o1_buffer_CHB, internal_o1_buffer_fast);
     if(!buf) return -1;
     if(!buf->copyWindow(start, num, raw.data())) return -2;
     for(int i = 0; i < num; i++){
@@ -2236,19 +2342,14 @@ uint8_t usbCallHandler::get_firmware_variant(){
 double usbCallHandler::get_samples_per_second(){
     switch(deviceMode){
     case 0:
-        return (double)(375000.0);
     case 1:
-        return (double)(375000.0);
     case 2:
-        return (double)(375000.0);
     case 3:
-        return (double)(375000.0);
     case 4:
-        return (double)(375000.0);
-    case 6:
-        return (double)(750000.0);
     case 7:
-        return (double)(375000.0);
+        return scope_sample_rate();
+    case 6:
+        return fast_sample_rate();
     default:
         return 0;
     }
@@ -2273,15 +2374,15 @@ int usbCallHandler::set_synchronous_pause_state(bool newState){
 int usbCallHandler::setPaused(int channel, bool is_paused)
 {
     if(channel==1){
-        // CH1 owns two capture buffers (375 kSps and the mode-6 750 kSps).
+        // CH1 owns two capture buffers (CHA and the mode-6 fast one).
         // Drive both in lockstep, like setSettingsForChannel, so a pause set
         // in one mode can't leave the other buffer stranded frozen after a
         // device-mode change.
-        int ret_750 = internal_o1_buffer_750->setPaused(is_paused);
-        int ret_375 = internal_o1_buffer_375_CHA->setPaused(is_paused);
+        int ret_750 = internal_o1_buffer_fast->setPaused(is_paused);
+        int ret_375 = internal_o1_buffer_CHA->setPaused(is_paused);
         return ret_750 ? ret_750 : ret_375;
     } else if (channel == 2){
-        return internal_o1_buffer_375_CHB->setPaused(is_paused);
+        return internal_o1_buffer_CHB->setPaused(is_paused);
     }
     return 1;
 }
@@ -2290,31 +2391,31 @@ bool usbCallHandler::getPaused(int channel)
 {
     if(channel==1){
         if(deviceMode==6)
-            return internal_o1_buffer_750->getPaused();
+            return internal_o1_buffer_fast->getPaused();
         else
-            return internal_o1_buffer_375_CHA->getPaused();
+            return internal_o1_buffer_CHA->getPaused();
     } else if (channel == 2){
-        return internal_o1_buffer_375_CHB->getPaused();
+        return internal_o1_buffer_CHB->getPaused();
     }
     return 1;
 }
 
 void usbCallHandler::setTriggerSettings(int channel, o1buffer::trigger_settings new_trigger_settings)
 {
-    setSettingsForChannel(channel, new_trigger_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setTriggerSettings);
+    setSettingsForChannel(channel, new_trigger_settings, internal_o1_buffer_CHA, internal_o1_buffer_CHB, internal_o1_buffer_fast, &o1buffer::setTriggerSettings);
 }
 
 void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings)
 {
-    setSettingsForChannel(channel, new_virtual_transform_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setVirtualTransformSettings);
+    setSettingsForChannel(channel, new_virtual_transform_settings, internal_o1_buffer_CHA, internal_o1_buffer_CHB, internal_o1_buffer_fast, &o1buffer::setVirtualTransformSettings);
 }
 
 void usbCallHandler::setUartDecodeSettings(int channel, UartSettings new_settings)
 {
     if(channel==1)
-        internal_o1_buffer_375_CHA->setUartDecodeSettings(new_settings);
+        internal_o1_buffer_CHA->setUartDecodeSettings(new_settings);
     else if (channel==2)
-        internal_o1_buffer_375_CHB->setUartDecodeSettings(new_settings);
+        internal_o1_buffer_CHB->setUartDecodeSettings(new_settings);
 }
  char *usbCallHandler::getI2c_String()
 {

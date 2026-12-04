@@ -76,7 +76,7 @@ int InfoCommand::run(const std::vector<std::string>& args)
     Options options;
     makeParser(options).parse(args);
 
-    LibradorScope librador(&options.verbose, UsbTransport::Auto);
+    LibradorScope librador(&options.verbose, UsbTransport::Auto, ScopeRateTier::T750);
     bool bootloader = false;
     bool gobindar = false;
     if (!librador_device_present_ex(&bootloader, &gobindar))

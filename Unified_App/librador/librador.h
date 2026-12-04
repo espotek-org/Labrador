@@ -89,8 +89,8 @@ LIBRADORSHARED_EXPORT int librador_set_oscilloscope_gain(double gain);
 LIBRADORSHARED_EXPORT double librador_get_oscilloscope_gain();
 // Oscilloscope calibration (Qt Desktop_Interface parity; see the Qt app's
 // 3-stage calibration wizard in mainwindow.cpp).
-// channel: 1 (applies to both the 375 kSps CHA buffer and the 750 kSps
-//   double-rate buffer, as Qt does) or 2 (375 kSps CHB buffer).
+// channel: 1 (applies to both the 500 kSps CHA buffer and the 1 MSps
+//   double-rate buffer, as Qt does) or 2 (500 kSps CHB buffer).
 // vref: measured channel bias voltage, Qt CalibrateVrefCHx semantics
 //   (neutral 1.65).  The sample->voltage conversion adds (3.3 - vref).
 // gain_scale: multiplier on the nominal R4/(R3+R4) frontend divider gain
@@ -185,6 +185,21 @@ LIBRADORSHARED_EXPORT void librador_set_trigger_settings(int ch, o1buffer::trigg
 LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buffer::virtual_transform_settings new_virtual_transform_settings);
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
+// Rate tier (LABRADOR_RATE_TIER_500, _750 or _1000, usbcallhandler.h): the
+// alternate setting the stream runs on.  Setting it while streaming restarts
+// the stream on the new tier.  Returns 0, or -1 for an unknown tier.
+LIBRADORSHARED_EXPORT int librador_set_rate_tier(int tier);
+LIBRADORSHARED_EXPORT int librador_get_rate_tier();
+// The tier's rates, connected or not: a channel in modes 0-4 and 7, and CH1
+// alone in mode 6 (librador_get_samples_per_second gives the current mode's,
+// and 0 while not streaming).
+LIBRADORSHARED_EXPORT double librador_get_scope_sample_rate();
+LIBRADORSHARED_EXPORT double librador_get_fast_sample_rate();
+// Where the board sits on the USB bus, for problem reports: bus, port path,
+// speed and the hubs between it and the computer (VID:PID), as one line.
+// Copies at most len - 1 bytes and a NUL.  Returns 0, -420 before
+// librador_init, or -1 when no board is open (buf then says why).
+LIBRADORSHARED_EXPORT int librador_get_usb_location(char* buf, int len);
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);
 LIBRADORSHARED_EXPORT void librador_set_i2c_is_decoding(bool new_decode_on);
 LIBRADORSHARED_EXPORT char * librador_get_uart_string(int ch, bool* parity_check);

@@ -13,7 +13,10 @@
 #include <asf.h>
 #include "globals.h"
 
-void tiny_adc_setup(unsigned char ch2_enable, unsigned char seven_fiddy_ksps);
+void tiny_adc_setup(unsigned char mode);
+#ifdef AIO_INTERFACE
+void tiny_adc_tier_changed(void);
+#endif
 void tiny_adc_ch0setup(unsigned char gain_mask);
 void tiny_adc_ch1setup(unsigned char gain_mask);
 uint8_t ReadCalibrationByte(uint8_t index);  //FROM: http://www.avrfreaks.net/forum/xmega-production-signature-row
@@ -68,6 +71,9 @@ extern volatile unsigned char acq_switch_n1;
 extern volatile unsigned char acq_switch_n2;
 //The gain code of the samples the ADC is converting now.
 extern volatile unsigned char adc_gain_code;
+//Gain switches that gave up waiting for a conversion ([0]) or for the
+//acquisition DMA ([1]) and went to the next buffer (tiny_adc_switch_body).
+extern volatile unsigned char acq_switch_waits_timed_out[2];
 
 //The mode the last mode request (0xa5) set the board up for, 255 before the first.
 extern volatile unsigned int adc_scope_mode;

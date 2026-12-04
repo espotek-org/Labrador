@@ -86,8 +86,9 @@ UDC_DESC_STORAGE udi_api_t udi_api_vendor = {
 #ifdef AIO_INTERFACE
 /**
  * AIO: one UDI per transport interface.  Each tracks its own alternate
- * setting; streaming starts when the host selects alternate setting 1 and
- * stops when it returns to 0 (or the interface is disabled by a reset).
+ * setting; streaming starts when the host selects alternate setting 1, 2 or
+ * 3 (rate tiers 500, 750 and 1000 bytes a frame) and stops when it returns
+ * to 0 (or the interface is disabled by a reset).
  * All Labrador control traffic is device-directed vendor requests handled
  * in udc_process_setup()/udc_reqvend(), so the per-interface setup handlers
  * just reuse the classic vendor hooks.
@@ -97,15 +98,16 @@ static uint8_t udi_aio_alt[3] = {0, 0, 0};
 static bool udi_aio_enable_common(uint8_t iface)
 {
 	udi_aio_alt[iface] = udc_get_interface_desc()->bAlternateSetting;
-	if (1 == udi_aio_alt[iface]) {
-		return main_aio_iface_enable(iface);
+	// Alternate settings 1, 2 and 3 stream at rate tiers 500, 750 and 1000.
+	if (0 != udi_aio_alt[iface]) {
+		return main_aio_iface_enable(iface, udi_aio_alt[iface]);
 	}
 	return true;
 }
 
 static void udi_aio_disable_common(uint8_t iface)
 {
-	if (1 == udi_aio_alt[iface]) {
+	if (0 != udi_aio_alt[iface]) {
 		main_aio_iface_disable(iface);
 	}
 }

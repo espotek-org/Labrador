@@ -167,7 +167,7 @@ void CaptureCommand::printHelp(std::ostream& out, const std::string& program) co
     out << program << " capture - " << summary() << "\n\n"
         << "Arms an edge trigger on one scope channel, waits for it to fire, and writes\n"
         << "the samples from --pre seconds before to --post seconds after the trigger at\n"
-        << "the board's full rate (375 kS/s per channel, 750 kS/s in scope1-750k).\n"
+        << "the board's full rate for the --tier (500 kS/s per channel and 1 MS/s in scope1-fast at tier 1000).\n"
         << "\"armed: ...\" appears on stderr once the trigger is waiting; press Ctrl-C to\n"
         << "abort. The signal generators and PSU are left as they are unless --sg1, --sg2\n"
         << "or --psu is given; then all three are set first, in the same session, so a\n"
@@ -204,7 +204,7 @@ int CaptureCommand::run(const std::vector<std::string>& args)
     if (!csv)
         throw CommandError("cannot open '" + options.out + "' for writing");
 
-    DeviceSession session(options.scope.verbose, options.scope.transport);
+    DeviceSession session(options.scope.verbose, options.scope.transport, options.scope.tier);
     SignalOutput out1, out2;
     if (options.stimulus.given)
         options.stimulus.apply(out1, out2);

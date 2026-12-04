@@ -4,6 +4,7 @@
 #include "JsonWriter.h"
 
 #include "librador.h"
+#include "o1buffer.h"
 
 #include <array>
 #include <algorithm>
@@ -18,7 +19,7 @@ namespace
 {
 constexpr std::array<double, 8> SCOPE_GAINS = {0.5, 1, 2, 4, 8, 16, 32, 64};
 
-// librador device modes: 0 = CH1 scope, 2 = CH1 + CH2 scope, 6 = CH1 scope at 750 kS/s.
+// librador device modes: 0 = CH1 scope, 2 = CH1 + CH2 scope, 6 = CH1 scope at 1 MS/s.
 constexpr int DEVICE_MODE_CH1 = 0;
 constexpr int DEVICE_MODE_CH1_CH2 = 2;
 constexpr int DEVICE_MODE_CH1_FAST = 6;
@@ -63,7 +64,7 @@ std::string scopeModeName(ScopeMode mode)
     {
     case ScopeMode::Ch1: return "scope1";
     case ScopeMode::Ch1Ch2: return "scope2";
-    case ScopeMode::Ch1Fast: return "scope1-750k";
+    case ScopeMode::Ch1Fast: return "scope1-fast";
     }
     throw std::logic_error("unknown scope mode");
 }
@@ -80,7 +81,7 @@ void BoardCalibration::writeJson(JsonWriter& json) const
     json.endObject();
 }
 
-LibradorScope::LibradorScope(const bool* verbose, UsbTransport transport)
+LibradorScope::LibradorScope(const bool* verbose, UsbTransport transport, ScopeRateTier tier)
 {
     DeviceSession::routeLogsToStderr(verbose);
     if (librador_init(toLibradorTransport(transport)) < 0)
@@ -88,6 +89,27 @@ LibradorScope::LibradorScope(const bool* verbose, UsbTransport transport)
         DeviceSession::resetLogs();
         throw std::runtime_error("could not initialise librador");
     }
+    // Before the board connects, so the stream starts on this tier.
+    const int librador_tier = tier == ScopeRateTier::T500  ? LABRADOR_RATE_TIER_500
+                              : tier == ScopeRateTier::T750 ? LABRADOR_RATE_TIER_750
+                                                            : LABRADOR_RATE_TIER_1000;
+    if (librador_set_rate_tier(librador_tier) != 0)
+    {
+        librador_exit();
+        DeviceSession::resetLogs();
+        throw std::runtime_error("librador rejected rate tier " + scopeRateTierName(tier));
+    }
+}
+
+std::string scopeRateTierName(ScopeRateTier tier)
+{
+    switch (tier)
+    {
+    case ScopeRateTier::T500: return "500";
+    case ScopeRateTier::T750: return "750";
+    case ScopeRateTier::T1000: return "1000";
+    }
+    throw std::logic_error("unknown rate tier");
 }
 
 LibradorScope::~LibradorScope()
@@ -96,8 +118,8 @@ LibradorScope::~LibradorScope()
     DeviceSession::resetLogs();
 }
 
-DeviceSession::DeviceSession(bool verbose, UsbTransport transport)
-    : m_verbose(verbose), m_librador(&m_verbose, transport)
+DeviceSession::DeviceSession(bool verbose, UsbTransport transport, ScopeRateTier tier)
+    : m_verbose(verbose), m_librador(&m_verbose, transport, tier)
 {
     const int rc = librador_connect();
     if (rc < 0 || !librador_is_connected())
@@ -208,9 +230,9 @@ SampleWindow DeviceSession::acquire(double seconds) const
     if (window.sample_rate_hz <= 0)
         throw std::runtime_error("the board is not streaming");
     const int64_t n = std::llround(seconds * window.sample_rate_hz);
-    // The buffers hold 10 s at 375 kS/s; keep half a second spare so the start of
-    // the window is not overwritten before the copy.
-    const int64_t capacity = 375000LL * 10 - std::llround(window.sample_rate_hz / 2);
+    // librador's buffers hold NUM_SAMPLES_PER_CHANNEL samples; keep half a
+    // second spare so the start of the window is not overwritten before the copy.
+    const int64_t capacity = (int64_t)NUM_SAMPLES_PER_CHANNEL - std::llround(window.sample_rate_hz / 2);
     if (n <= 0 || n > capacity)
         throw std::runtime_error("a window of " + std::to_string(seconds) +
                            " s does not fit in the board's sample buffer");
