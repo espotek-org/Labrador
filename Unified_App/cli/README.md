@@ -397,9 +397,17 @@ document holds `transport`, `samples`, `delivered_sample_rate_hz`,
 `max_stall_s`, `frames` (`ok`, `bad_checksum`, `dropped`, `unvalidated`),
 `anomaly_fraction` and per checked channel `continuity` entries (`channel`,
 `periods`, `median_period_samples`, `frequency_hz`, `max_period_deviation`,
-`anomalies`, and the first 20 `anomaly_times_s`). Exit status is 0 whenever
-the test ran, whatever it found, so scripts must read the counts to judge the
-link.
+`anomalies`, the first 20 `anomaly_times_s`, and `longest_repeat_s`). Exit
+status is 0 whenever the test ran, whatever it found, so scripts must read the
+counts to judge the link.
+
+`longest_repeat_s` is the longest stretch over which every sample equalled the
+one 2 ms (two USB frames) before it. A board whose acquisition has stopped
+keeps sending its two frame buffers: nothing is dropped, every checksum is
+right, and the periods can look regular, because each crossing sits in the
+same place of every second frame. A live signal that is not locked to the 1 ms
+frame gives a few samples at most, so anything from 0.004 s up means the
+stream was not live (the text output says so).
 
 ## `update-firmware`: flash the bundled firmware
 

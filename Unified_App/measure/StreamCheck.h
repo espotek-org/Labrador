@@ -27,6 +27,13 @@ struct StreamContinuity
     double max_period_deviation = 0; // fraction of the median
     uint64_t anomalies = 0;
     std::vector<double> anomaly_times_s; // the first 20, from the start of the stream
+    // The longest stretch over which every sample equalled the sample two USB
+    // frames (2 ms) before it. A board whose acquisition has stopped keeps sending
+    // its two frame buffers, so its stream repeats every 2 ms exactly, with valid
+    // checksums and nothing dropped; the periods above can then look regular (one
+    // crossing in the same place of every second frame). A live signal that is
+    // not locked to the 1 ms frame repeats for a few samples at most.
+    double longest_repeat_s = 0;
 };
 
 struct StreamCheckResult

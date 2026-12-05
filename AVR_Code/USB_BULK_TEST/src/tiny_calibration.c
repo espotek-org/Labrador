@@ -215,10 +215,47 @@ unsigned int magnitude_difference(unsigned int a, unsigned int b){
 	if(b>a)	return b - a;
 }
 
-void tiny_calibration_synchronise_phase(unsigned int phase, unsigned int precision){
-	//Wait for the calibration timer to roughly equal a phase value, then return.
-	unsigned int maxVal = phase + precision;
-	unsigned int minVal = phase - precision;
-	while (!((TC_CALI.CNT < maxVal) && (TC_CALI.CNT > minVal)));
-	return;
+//Starts the acquisition DMA at a phase of the calibration timer (24000
+//counts a frame, SOF at 12000): `channels` says which of its channels to
+//enable there, in which order (ACQ_START_*, tiny_calibration.h).
+//
+//The channels are enabled by the timer's compare interrupt, at the high
+//level, so nothing below that level can delay the start or keep it from
+//happening.  It used to be made from the main loop, which polled the timer
+//until it read a count within 200 of the phase: a window 17 us long, once a
+//frame, 512 us after SOF for the iso transports.  The loop only runs when no
+//interrupt handler does, and handlers could cover that window on every frame.
+//At tier 1000 on iso1 the SOF handler alone runs until about 450 us after SOF
+//(two 1000-byte checksums), and USB transfer handlers queue behind it; on
+//some enumerations the two together reached past the window.  The loop then
+//never left its wait: the acquisition was never started, and the stream
+//carried whatever was left in the buffers, checksums and all, until it was
+//stopped (the same two frames over and over).  Measured on the board with the
+//SOF handler made 140 us longer: a 3 s stream, and the loop waited 3282
+//frames.  With the handler 200 us longer iso6 at tier 1000 did the same, and
+//with 220 us iso1 at tier 750.
+//
+//The timer only runs once a stream has been selected (the first SOF after a
+//SET_INTERFACE starts it), so a mode requested before that is built then.
+volatile unsigned char acq_start_channels = 0;
+
+void tiny_calibration_start_at_phase(unsigned int phase, unsigned char channels){
+	irqflags_t flags = cpu_irq_save();
+	acq_start_channels = channels;
+	TC_CALI.CCA = phase;
+	TC_CALI.INTFLAGS = TC0_CCAIF_bm;
+	TC_CALI.INTCTRLB = TC_CCAINTLVL_HI_gc;
+	cpu_irq_restore(flags);
+	while(acq_start_channels);
+}
+
+ISR(TCE0_CCA_vect){
+	unsigned char channels = acq_start_channels;
+	TC_CALI.INTCTRLB = 0x00;
+	if(channels & ACQ_START_CH3_FIRST) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
+	if(channels & ACQ_START_CH2) DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
+	if(channels & ACQ_START_CH3) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
+	//Mode 4: a transfer requested by hand, so the two channels start level.
+	if(channels & ACQ_START_CH2_REQUEST) DMA.CH2.CTRLA |= DMA_CH_TRFREQ_bm;
+	acq_start_channels = 0;
 }

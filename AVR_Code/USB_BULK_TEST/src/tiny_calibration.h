@@ -20,7 +20,14 @@ int tiny_distance_from_centre(unsigned int point);
 void tiny_calibration_find_values();
 void tiny_calibration_layer2();
 unsigned int magnitude_difference(unsigned int a, unsigned int b);
-void tiny_calibration_synchronise_phase(unsigned int phase, unsigned int precision);
+//The acquisition DMA channels tiny_calibration_start_at_phase enables, in
+//this order: channel 3, channel 2, channel 3, then a transfer request on
+//channel 2.
+#define ACQ_START_CH3_FIRST   0x01
+#define ACQ_START_CH2         0x02
+#define ACQ_START_CH3         0x04
+#define ACQ_START_CH2_REQUEST 0x08
+void tiny_calibration_start_at_phase(unsigned int phase, unsigned char channels);
 
 extern volatile unsigned char calibration_values_found;
 extern volatile unsigned char median_TRFCNT_delay;
