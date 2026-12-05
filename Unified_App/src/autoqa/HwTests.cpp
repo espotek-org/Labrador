@@ -326,16 +326,14 @@ class Suite
 
   private:
     // --- helpers ---------------------------------------------------------
-    // The default rate tier (750); a test on another tier opens its own
-    // session (tierModes), and the next test to ask gets tier 750 back.
+    // The session the test in hand streams on, opened on the default rate tier
+    // (750) when there is none.  A test on another tier opens its own and
+    // closes it when it ends (tierModes), so the next test to ask gets tier
+    // 750 back.
     DeviceSession& session()
     {
-        if (!m_session || m_session_tier != ScopeRateTier::T750)
-        {
-            m_session.reset();
+        if (!m_session)
             m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, ScopeRateTier::T750);
-            m_session_tier = ScopeRateTier::T750;
-        }
         return *m_session;
     }
 
@@ -627,7 +625,6 @@ class Suite
     Machine m_machine;
     std::vector<HwTest> m_tests;
     std::unique_ptr<DeviceSession> m_session;
-    ScopeRateTier m_session_tier = ScopeRateTier::T750;
     bool m_calibration_stored = false;
     // What hw.wiring found wrong with the loopback on a capture it could trust; empty while the
     // loopback is right, or unknown. The hw.transport tests don't wait for hw.wiring's verdict
@@ -951,18 +948,27 @@ void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
 {
     m_session.reset();
     m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, tier);
-    m_session_tier = tier;
+    // Every helper below streams on this session (session()); it goes when
+    // the test ends, passed or failed, so no later test runs on this tier.
+    struct CloseSession
+    {
+        std::unique_ptr<DeviceSession>& session;
+        ~CloseSession() { session.reset(); }
+    } close_session{m_session};
     const std::string t = scopeRateTierName(tier);
+    // What the tier's 1 ms frame holds, said here and not asked of librador,
+    // so a stream on another tier fails the rate checks.
+    const double frame_bytes = tier == ScopeRateTier::T500 ? 500 : tier == ScopeRateTier::T750 ? 750 : 1000;
+    const double scope_rate = frame_bytes * 500;
+    const double fast_rate = frame_bytes * 1000;
     const SignalSpec sine = SignalSpec::periodic(Wave::Sine, ODD_HZ, 2, 0.5);
     const SignalSpec tri = SignalSpec::periodic(Wave::Triangle, ODD_HZ, 2, 0.5);
     const Capture dual = measure(ctx, "tier" + t + "_scope2", sine, tri, 4, ScopeMode::Ch1Ch2);
-    ctx.measure("scope2 sample rate", "S/s", dual.window.sample_rate_hz, librador_get_scope_sample_rate(),
-                librador_get_scope_sample_rate(), librador_get_scope_sample_rate());
+    ctx.measure("scope2 sample rate", "S/s", dual.window.sample_rate_hz, scope_rate, scope_rate, scope_rate);
     checkWave(ctx, "CH1", dual, 1, "tier " + t + " scope2: SG1 " + sine.text() + " -> CH1");
     checkWave(ctx, "CH2", dual, 2, "tier " + t + " scope2: SG2 " + tri.text() + " -> CH2");
     const Capture fast = measure(ctx, "tier" + t + "_scope1_fast", sine, SignalSpec::off(), 4, ScopeMode::Ch1Fast);
-    ctx.measure("scope1-fast sample rate", "S/s", fast.window.sample_rate_hz, librador_get_fast_sample_rate(),
-                librador_get_fast_sample_rate(), librador_get_fast_sample_rate());
+    ctx.measure("scope1-fast sample rate", "S/s", fast.window.sample_rate_hz, fast_rate, fast_rate, fast_rate);
     checkWave(ctx, "CH1", fast, 1, "tier " + t + " scope1-fast: SG1 " + sine.text() + " -> CH1");
 }
 
@@ -1184,7 +1190,6 @@ void Suite::transportMeasure(TestContext& ctx, const std::string& t, double hz, 
     }
     m_session.reset();
     m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
-    m_session_tier = ScopeRateTier::T750;
     const std::string active = transportName(m_session->activeTransport());
     if (active != t)
     {
@@ -1229,7 +1234,6 @@ void Suite::transportRestarts(TestContext& ctx, const std::string& t)
                  std::to_string(TRANSPORT_RESTARTS));
         m_session.reset();
         m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
-        m_session_tier = ScopeRateTier::T750;
         const std::string label = "start " + std::to_string(start);
         ctx.measureText(label + ": transport", transportName(m_session->activeTransport()), t);
         // measure() records the start's lost or corrupt frames, which fail it.
@@ -1264,7 +1268,6 @@ void Suite::transportSoak(TestContext& ctx, const std::string& t)
 {
     m_session.reset();
     m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
-    m_session_tier = ScopeRateTier::T750;
     // 354.1 Hz and 1234.5 Hz have periods that are not a whole fraction of the
     // 375-sample USB frame (default tier), so a lost or repeated frame shifts the waveform and
     // shows up as a period anomaly even when no counter sees it.
