@@ -11,6 +11,7 @@
 #include "logging_internal.h"
 #include "uartstyledecoder.h"
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 #include <SDL3/SDL_iostream.h>
