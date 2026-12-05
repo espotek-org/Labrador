@@ -166,6 +166,10 @@ file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 if(ANDROID)
     # --auto-qa drives the board through desktop-only librador calls.
     list(FILTER APP_SOURCES EXCLUDE REGEX "/src/autoqa/")
+    # ProcessRun runs the system curl for IssueReport, which Android skips
+    # (#ifdef __ANDROID__): there is no curl there, and bionic declares
+    # posix_spawn only from API 28 (minSdk is 25).
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/ProcessRun\\.cpp$")
 endif()
 if(ANDROID)
     add_library(labrador SHARED ${APP_SOURCES})
