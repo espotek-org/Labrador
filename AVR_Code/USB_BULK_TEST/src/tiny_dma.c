@@ -24,17 +24,19 @@
 	#define DMA_STANDARD_TRANSFER_LENGTH ((active_transport == TRANSPORT_ISO6) ? PACKET_SIZE : HALFPACKET_SIZE)
 	//Acquisition block phase (modes 0-4).  TC_CALI counts 24000/frame with
 	//SOF at 12000.  The classic start phase (CNT=500 = SOF+521us) puts each
-	//375-sample block boundary - and the DMA re-arm that begins overwriting
+	//500-sample block boundary - and the DMA re-arm that begins overwriting
 	//the OTHER buffer half - at ~SOF+533us.  An iso transaction has drained
 	//by then, but bulk transactions trickle out across the whole frame, and
-	//the second half-packet region (payload bytes 375..549) is still on the
-	//wire at ~500us: a 29us race, lost on ~20% of frames (measured, mode 2
-	//under signal-gen load).  For bulk, start the DMA at CNT=7200
-	//(=SOF-200us) so the block boundary lands at ~SOF+800us: the writer
-	//enters the transmitted half 130us after its last byte left, and the
-	//re-arm interrupt stays 200us clear of the SOF handler.
+	//the second channel's region (payload bytes 500 and up) can still be on
+	//the wire at ~500us (with 375-sample frames this race was lost on ~20%
+	//of frames, measured in mode 2 under signal-gen load).  For bulk, start
+	//the DMA at CNT=7200 (=SOF-200us) so the block boundary lands at
+	//~SOF+800us, and the re-arm interrupt stays 200us clear of the SOF
+	//handler.  The median TRFCNT is where the block stands at SOF, in bytes of
+	//the tier's half frame: 467us in (200 of 375 at tier 750) and 200us in
+	//(300 of 375).
 	#define AIO_DMA_START_PHASE   ((active_transport == TRANSPORT_BULK) ? 7200 : 500)
-	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_BULK) ? 300 : 200)
+	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_BULK) ? (unsigned short)(HALFPACKET_SIZE * 4UL / 5) : (unsigned short)(HALFPACKET_SIZE * 8UL / 15))
 #elif !defined(SINGLE_ENDPOINT_INTERFACE)
 	#define DMA_STANDARD_INTERRUPT (0x00)
 	#define DMA_STANDARD_CTRLA (DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm)
@@ -80,16 +82,7 @@ void tiny_dma_apply_transport(void){
 	//Match the DMA priority scheme to the transport and rebuild the current
 	//acquisition mode so block lengths and interrupts fit the new regime.
 	DMA.CTRL = DMA_ENABLE_bm | DMA_PRIMODE_CH0123_gc;
-	//A mode request the main loop has not built yet stands: re-posting
-	//global_mode here replaced it with the mode it was replacing (mode 2
-	//requested, then the stream started, left the DMA in mode 0 with the
-	//ADC set up for mode 2, and CH2 streaming zeros).
-	if(modeChanged){
-		return;
-	}
-	if(global_mode < 8){
-		tiny_dma_delayed_set(global_mode);
-	}
+	tiny_dma_delayed_rebuild();
 }
 #endif
 //Stops one DMA channel and puts it back in its reset state.
@@ -134,9 +127,22 @@ void tiny_dma_flush(void){
 	dma_ch0_ran = 0;
 	dma_ch1_ran = 0;
 }
+//A mode request (0xa5): the main loop builds the mode.
 void tiny_dma_delayed_set(unsigned char mode){
 	futureMode = mode;
 	modeChanged = 1;	
+}
+//The mode has to be built again: a new transport or tier, or a generator
+//waveform of another length.  The main loop builds the mode last requested,
+//futureMode, which this does not touch.  It used to post global_mode, the
+//mode last built, and while a mode request was still waiting to be built
+//that replaced the request with the mode it was replacing (mode 2 requested,
+//then the stream started: the DMA stayed in mode 0 with the ADC set up for
+//mode 2, and CH2 streamed zeros).
+void tiny_dma_delayed_rebuild(void){
+	if(futureMode < 8){
+		modeChanged = 1;
+	}
 }
 void tiny_dma_set_mode_0(void){
 	
@@ -207,11 +213,9 @@ void tiny_dma_set_mode_0(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2);
 }
 
 void tiny_dma_loop_mode_0(void){
@@ -304,11 +308,9 @@ void tiny_dma_set_mode_1(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 	
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH3_FIRST | ACQ_START_CH2);
 }
 
 void tiny_dma_loop_mode_1(void){
@@ -401,12 +403,9 @@ void tiny_dma_set_mode_2(void){
 				
 	//Must enable last for REPCNT won't work!
 
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
 }
 
 void tiny_dma_loop_mode_2(void){
@@ -508,12 +507,9 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-
-	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2);
 }
 
 void tiny_dma_loop_mode_3(void){
@@ -608,14 +604,11 @@ void tiny_dma_set_mode_4(void){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
 	DMA.CH3.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-
-	// Hack: manually trigger a transfer to ensure zero phase difference.
-	DMA.CH2.CTRLA |= DMA_CH_TRFREQ_bm;
+	//Channel 2 gets a transfer requested by hand as the two start, so that
+	//they start level.
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3 | ACQ_START_CH2_REQUEST);
 }
 
 void tiny_dma_loop_mode_4(void){
@@ -696,10 +689,9 @@ void tiny_dma_set_mode_6(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(500, 200);
-	median_TRFCNT = 400;
+	median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	tiny_calibration_start_at_phase(500, ACQ_START_CH2);
 	
 	
 }
@@ -777,10 +769,9 @@ void tiny_dma_set_mode_7(void){
 		DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 		DMA.CH2.DESTADDR2 = 0x00;
 				
-		tiny_calibration_synchronise_phase(500, 200);
-		median_TRFCNT = 400;
+		median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 		median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-		DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+		tiny_calibration_start_at_phase(500, ACQ_START_CH2);
 		
 }
 

@@ -4,7 +4,7 @@
 #include "ui_tile.h"
 class inputsUI : public UI_tile
 {
-    bool scope750 = false;
+    bool scope_fast = false;
     bool changed = false;
 public:
     inputsUI() : UI_tile("Inputs","Inputs",UI_tile::Width::singlet, 6) {};
@@ -14,7 +14,7 @@ public:
     void draw(float width, inputsUI* inputs_ui = nullptr) override;
     bool changed_since_last();
     bool ch_enabled(int ch);
-    enum Mode {Ch1Scope,ScopeLogic,ScopeScope,Ch1Logic,LogicLogic,None,Scope750,Multimeter};
+    enum Mode {Ch1Scope,ScopeLogic,ScopeScope,Ch1Logic,LogicLogic,None,ScopeFast,Multimeter};
     Mode mode = Mode::Ch1Scope;
     bool mm = false; //multimeter
     bool logic_on();

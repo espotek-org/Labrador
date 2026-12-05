@@ -168,7 +168,7 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     INDENTRIGHT
 
-    float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
+    float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (float)((inputs_ui->mode == inputsUI::Mode::ScopeFast ? librador_get_fast_sample_rate() : librador_get_scope_sample_rate()) / 1e3);
     float sample_rate = sample_rate_base * (inputs_ui->logic_AB_enabled(ch_sel) ? 8 : 1);
     ImGui::Text("%.4g kSa/s", sample_rate/downsample_factor);
     ImGui::PushItemWidth(width_pixels - ImGui::CalcTextSize("\xee\xa4\x86").x - style.FramePadding.x - style.ItemSpacing.x);

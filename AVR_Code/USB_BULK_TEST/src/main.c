@@ -18,7 +18,14 @@
 volatile bool main_b_vendor_enable = false;
 
 COMPILER_WORD_ALIGNED
-volatile unsigned char isoBuf[BUFFER_SIZE];
+volatile unsigned char isoBuf[ISOBUF_SIZE];
+#ifdef AIO_INTERFACE
+//Tier 750 (the rates of firmware 0x0010) until a stream picks one.
+volatile unsigned char acq_tier = ACQ_TIER_750;
+volatile unsigned short acq_frame_bytes = 750;
+volatile unsigned short acq_half_bytes = 375;
+volatile unsigned char iso6_slice_bytes = 125;
+#endif
 COMPILER_WORD_ALIGNED
 volatile unsigned char dacBuf_CH1[DACBUF_SIZE];
 volatile unsigned char dacBuf_CH2[DACBUF_SIZE];
@@ -61,7 +68,9 @@ volatile char debug_data[8] = "DEBUG123";
 volatile unsigned short dma_ch0_ran;
 volatile unsigned short dma_ch1_ran;
 
-volatile unsigned char futureMode;
+//The mode last requested (0xa5), 255 before the first; modeChanged asks the
+//main loop to build it (tiny_dma_delayed_set, tiny_dma_delayed_rebuild).
+volatile unsigned char futureMode = 255;
 volatile unsigned char modeChanged = 0;
 
 unified_debug uds;
@@ -93,24 +102,29 @@ volatile unsigned char active_transport = TRANSPORT_NONE;
 #define AIO_HDR_MAGIC0       0xEB
 #define AIO_HDR_MAGIC1_BULK  0x57
 #define AIO_HDR_MAGIC1_META  0x58
-//A bulk frame is 12 full 64-byte packets (768 bytes, never a short packet):
-//the first 5 (320 bytes) go straight from the half being sent, and the
-//other 7 from bulk_tail: a copy of the remaining 430 payload bytes, the
-//8-byte header, 9 diagnostic bytes and 1 pad byte.  The header used to have
-//a packet of its own (13 per frame).  Behind a USB 2.0 hub's transaction
-//translator, back-to-back frames move at about 12.5 packets per
-//millisecond, so a late 13-packet frame made every later one later still;
-//with 12, frames sent back to back catch up (see main_aio_bulk_kick).
+//A bulk frame is whole 64-byte packets (never a short packet): its head
+//goes straight from the half being sent, its tail from bulk_tail, a copy of
+//the rest of the payload followed by the 8-byte header, 9 diagnostic bytes
+//and padding.  The tail sits in isoBuf just past the tier's two frames
+//(the frames of tiers 500 and 750 leave room for a long one):
+//  tier   frame  head  tail  stride  packets
+//  500     500   192   384    576      9
+//  750     750   320   448    768     12   (the framing of 0x000D-0x0010)
+//  1000   1000   960    64   1024     16
 //The copy is what lets a frame go out late: at ~SOF+800us the ADC starts
-//rewriting the half from byte 0 (first channel) and byte 375 (second
-//channel) at once.  Bytes 320 and up are copied before that, so only the
-//first channel's writer can meet bytes still on the wire, and it starts
-//behind them.
-#define BULK_HEAD_XFER_LEN 320
-#define BULK_TAIL_XFER_LEN 448
-#define BULK_TAIL_PAYLOAD (PACKET_SIZE - BULK_HEAD_XFER_LEN)   /* 430 */
-COMPILER_WORD_ALIGNED
-static volatile unsigned char bulk_tail[BULK_TAIL_XFER_LEN];
+//rewriting the half from byte 0 (first channel) and the middle (second
+//channel) at once.  The tail is copied before that, and in tiers 500 and
+//750 the head ends before the middle, so only the first channel's writer
+//can meet bytes still on the wire, and it starts behind them.  In tier
+//1000 there is no room for a long copy, so the first half of the frame
+//must be on the wire by then (bulk_late_limit_us), and the USB module,
+//at a packet every ~53us, then stays ahead of both writers.  Behind a USB
+//2.0 hub's transaction translator, full-speed bulk moves about 12.5 packets
+//a millisecond, so tier 1000 needs a direct connection.
+static volatile unsigned short bulk_head_len = 320;
+static volatile unsigned short bulk_tail_len = 448;
+static volatile unsigned short bulk_late_limit_us = 700;
+#define bulk_tail (&isoBuf[2 * PACKET_SIZE])
 COMPILER_WORD_ALIGNED
 static volatile unsigned char iso_meta_buf[8];
 static volatile unsigned char *bulk_payload_ptr;
@@ -130,7 +144,7 @@ static volatile unsigned char meta_prev_csum1;
 static volatile unsigned char meta_prev_counts;
 static volatile unsigned char meta_prev_tags;
 static volatile unsigned char meta_prev_valid = 0;
-volatile unsigned char aio_dbg[8];
+volatile unsigned char aio_dbg[10];
 
 static unsigned char aio_frame_csum(unsigned char state)
 {
@@ -141,28 +155,33 @@ static unsigned char aio_frame_csum(unsigned char state)
 	//The meta packets carry the checksum of BOTH halves; whichever half a
 	//frame was armed from, the host can match it, and a frame overwritten
 	//mid-flight by the ADC/DMA loop matches neither.
-	unsigned short i;
+	//The sizes are read once: they are volatile (set per tier), and reading
+	//them on every pass made these loops, run twice per SOF, about three
+	//times slower than 0x0010's constant-bounded ones.
+	const unsigned short frame = PACKET_SIZE, half = HALFPACKET_SIZE;
+	unsigned short n;
 	unsigned char c = 0;
 	if((active_transport == TRANSPORT_ISO6) && (global_mode < 5)){
-		volatile unsigned char *a = &isoBuf[state * HALFPACKET_SIZE];
-		volatile unsigned char *b = &isoBuf[PACKET_SIZE + state * HALFPACKET_SIZE];
-		for(i = 0; i < HALFPACKET_SIZE; i++){
-			c ^= a[i];
-			c ^= b[i];
+		volatile unsigned char *a = &isoBuf[state * half];
+		volatile unsigned char *b = &isoBuf[frame + state * half];
+		for(n = half; n; n--){
+			c ^= *a++;
+			c ^= *b++;
 		}
 	}
 	else{
-		volatile unsigned char *p = &isoBuf[state * PACKET_SIZE];
-		for(i = 0; i < PACKET_SIZE; i++){
-			c ^= p[i];
+		volatile unsigned char *p = &isoBuf[state * frame];
+		for(n = frame; n; n--){
+			c ^= *p++;
 		}
 	}
 	return c;
 }
 #endif
 
-volatile unsigned char eeprom_buffer_write[EEPROM_PAGE_SIZE];
-volatile unsigned char eeprom_buffer_read[EEPROM_PAGE_SIZE];
+//The EEPROM page that holds the bootloader-request flag (byte 0), read and
+//written in place by eeprom_safe_read() and eeprom_safe_write().
+volatile unsigned char eeprom_flag_page[EEPROM_PAGE_SIZE];
 
 void jump_to_bootloader(){
 	void(* start_bootloader)(void) = (void (*)(void))((BOOT_SECTION_START + ATMEL_DFU_OFFSET)>>1);
@@ -177,18 +196,17 @@ int main(void){
 	//truthiness check treated as "bootloader requested" - that is why every
 	//firmware update used to need two launches (the first boot jumped
 	//straight back into the bootloader while scrubbing the byte).
-	if(1 == eeprom_buffer_read[0]){
+	if(1 == eeprom_flag_page[0]){
 			unsigned char clear_tries;
-			memcpy(eeprom_buffer_write, eeprom_buffer_read, EEPROM_PAGE_SIZE);
-			eeprom_buffer_write[0] = 0;
 			//Verify the flag really cleared before entering the bootloader;
 			//jumping with the write uncommitted leaves the flag set, so the
 			//next app boot bounces straight back into the bootloader (the
 			//old "have to launch twice" bug).
 			for(clear_tries = 0; clear_tries < 3; clear_tries++){
+				eeprom_flag_page[0] = 0;
 				eeprom_safe_write();
 				eeprom_safe_read();
-				if(0 == eeprom_buffer_read[0]){
+				if(0 == eeprom_flag_page[0]){
 					break;
 				}
 			}
@@ -204,7 +222,7 @@ int main(void){
 	udc_start();
 	tiny_dac_setup();
 	tiny_dma_setup();
-	tiny_adc_setup(0, 0);
+	tiny_adc_setup(0);
 	tiny_adc_pid_setup();
 	tiny_adc_ch1setup(12);
 	tiny_timer_setup();
@@ -235,14 +253,19 @@ int main(void){
 			asm("nop");
 			asm("nop");
 			if(modeChanged){
-				//Clear the flag BEFORE applying: tiny_dma_set_mode_X busy-waits
-				//up to 1ms in tiny_calibration_synchronise_phase, and a
-				//SET_INTERFACE arriving during that window re-posts a mode set
-				//(the DMA phase depends on the transport).  Clearing after the
-				//switch would swallow that re-post and leave the acquisition
-				//phase built for the wrong transport.
+				//Clear the flag BEFORE applying: tiny_dma_set_mode_X waits up
+				//to 1ms for its start phase, and a SET_INTERFACE arriving in
+				//that time asks for the mode to be built again (the DMA phase
+				//depends on the transport).  Clearing after the switch would
+				//swallow that and leave the acquisition phase built for the
+				//wrong transport.  The flag and the mode are taken together,
+				//so a request between the two cannot be half seen.
+				unsigned char mode;
+				irqflags_t flags = cpu_irq_save();
 				modeChanged = 0;
-				switch(futureMode){
+				mode = futureMode;
+				cpu_irq_restore(flags);
+				switch(mode){
 					case 0:
 					tiny_dma_set_mode_0();
 					break;
@@ -287,11 +310,11 @@ void main_resume_action(void)
 #ifdef AIO_INTERFACE
 static void main_aio_bulk_send(void);
 
-//A frame that missed its SOF may still be sent this late into the frame:
-//its first 320 bytes must start on the wire before the ADC starts
-//rewriting the half at ~SOF+800us (see bulk_tail), which leaves the host
-//100us to start pulling.
-#define BULK_LATE_SEND_LIMIT_US 700
+//A frame that missed its SOF may still be sent until bulk_late_limit_us
+//into the frame (see bulk_tail): in tiers 500 and 750 its head must start on
+//the wire before the ADC starts rewriting the half at ~SOF+800us, leaving
+//the host 100us to start pulling (700us); in tier 1000 the first 8 packets
+//must be out by then, about 420us at full rate (300us).
 
 //Microseconds since the last SOF: the SOF servo holds TC_CALI (24000
 //counts per frame) at 12000 when each SOF arrives.
@@ -329,18 +352,19 @@ static void main_aio_bulk_send(void)
 		//(measured ~50% checksum failures).  Bulk has no fixed framing:
 		//send a rolling window of the PACKET_SIZE bytes the DMA just
 		//finished writing, which is stable for the next full frame.  The
-		//Modes 6/7 run the DMA as one free-running 1500-byte circular
+		//Modes 6/7 run the DMA as one free-running 2000-byte circular
 		//buffer.  The calibration servo phase-locks the write position at
-		//SOF (median TRFCNT 400 => ~1100 bytes written), so the half the
-		//writer is NOT currently in is safe: the transmitter, starting
-		//now, stays ahead of the writer re-entering that half.
+		//SOF (median TRFCNT 533: 467 bytes into a half), so the half the
+		//writer is NOT currently in is safe for another 533us: the
+		//transmitter, starting by then, stays ahead of the writer
+		//re-entering that half (a byte a microsecond).
 		unsigned short written = BUFFER_SIZE - DMA.CH2.TRFCNT;
 		unsigned char safe_half;
 		if (written > BUFFER_SIZE) written = 0; //TRFCNT mid-reload
 		safe_half = (written < PACKET_SIZE) ? 1 : 0;
 		sent_buffer = safe_half;
 		bulk_payload_ptr = &isoBuf[safe_half * PACKET_SIZE];
-		bulk_seg1_len = BULK_HEAD_XFER_LEN;
+		bulk_seg1_len = bulk_head_len;
 		bulk_seg2_len = 0;
 	} else {
 		//Modes 0-4: the SOF handler toggles usb_state BEFORE this kick
@@ -357,7 +381,7 @@ static void main_aio_bulk_send(void)
 		unsigned char tx_half = usb_state ^ 1;
 		sent_buffer = tx_half;
 		bulk_payload_ptr = &isoBuf[tx_half * PACKET_SIZE];
-		bulk_seg1_len = BULK_HEAD_XFER_LEN;
+		bulk_seg1_len = bulk_head_len;
 		bulk_seg2_len = 0;
 	}
 	//Start the head on the wire first, then build the tail behind it: the
@@ -370,16 +394,25 @@ static void main_aio_bulk_send(void)
 	}
 	//The tail: the rest of the payload, copied before the ADC comes back
 	//to it, then the header.  The checksum covers exactly the bytes sent.
+	//The sizes and pointers are read once (see aio_frame_csum): reloading
+	//the volatile tier sizes on every byte made this copy too slow for the
+	//SOF interrupt at tiers 750 and 1000.
 	csum = 0;
-	for (i = 0; i < BULK_TAIL_PAYLOAD; i++) {
-		unsigned char b = bulk_payload_ptr[BULK_HEAD_XFER_LEN + i];
-		bulk_tail[i] = b;
-		csum ^= b;
+	{
+		const unsigned short frame = PACKET_SIZE, head = bulk_head_len;
+		volatile unsigned char *src = bulk_payload_ptr;
+		volatile unsigned char *dst = bulk_tail;
+		volatile unsigned char *from = src + head;
+		for (i = frame - head; i; i--) {
+			unsigned char b = *from++;
+			*dst++ = b;
+			csum ^= b;
+		}
+		for (i = head; i; i--) {
+			csum ^= *src++;
+		}
 	}
-	for (i = 0; i < BULK_HEAD_XFER_LEN; i++) {
-		csum ^= bulk_payload_ptr[i];
-	}
-	volatile unsigned char *bulk_hdr = &bulk_tail[BULK_TAIL_PAYLOAD];
+	volatile unsigned char *bulk_hdr = &bulk_tail[PACKET_SIZE - bulk_head_len];
 	bulk_hdr[0] = AIO_HDR_MAGIC0;
 	bulk_hdr[1] = AIO_HDR_MAGIC1_BULK;
 	bulk_hdr[2] = aio_seq & 0xff;
@@ -466,7 +499,7 @@ void bulk_tail_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_e
 	aio_dbg[4]++;
 	bulk_busy = 0;
 	if (status == UDD_EP_TRANSFER_OK && bulk_pending) {
-		if (aio_us_since_sof() < BULK_LATE_SEND_LIMIT_US) {
+		if (aio_us_since_sof() < bulk_late_limit_us) {
 			main_aio_bulk_send();
 		} else {
 			//Too late: the ADC would overwrite this frame on the wire.
@@ -491,7 +524,7 @@ void bulk_payload_callback(udd_ep_status_t status, iram_size_t nb_transfered, ud
 		}
 		return;
 	}
-	if (!udd_ep_run(UDI_AIO_EP_BULK_IN, false, (uint8_t *)bulk_tail, BULK_TAIL_XFER_LEN, bulk_tail_callback)) {
+	if (!udd_ep_run(UDI_AIO_EP_BULK_IN, false, (uint8_t *)bulk_tail, bulk_tail_len, bulk_tail_callback)) {
 		bulk_busy = 0;
 	}
 }
@@ -614,10 +647,10 @@ void main_sof_action(void)
 		//half from the DMA in these modes for the same reason).
 		if((active_transport == TRANSPORT_ISO6) || ((active_transport == TRANSPORT_ISO1) && (global_mode >= 5))){
 			if(global_mode < 5){
-				usb_state = (DMA.CH2.TRFCNT < 375) ? 1 : 0;
+				usb_state = (DMA.CH2.TRFCNT < HALFPACKET_SIZE) ? 1 : 0;
 			}
 			else{
-				usb_state = (DMA.CH2.TRFCNT < 750) ? 1 : 0;
+				usb_state = (DMA.CH2.TRFCNT < PACKET_SIZE) ? 1 : 0;
 			}
 		}
 		else{
@@ -639,10 +672,10 @@ void main_sof_action(void)
 		}
 	#elif !defined(SINGLE_ENDPOINT_INTERFACE)
 		if(global_mode < 5){
-			usb_state = (DMA.CH2.TRFCNT < 375) ? 1 : 0;
+			usb_state = (DMA.CH2.TRFCNT < HALFPACKET_SIZE) ? 1 : 0;
 		}
 		else{
-			usb_state = (DMA.CH2.TRFCNT < 750) ? 1 : 0;
+			usb_state = (DMA.CH2.TRFCNT < PACKET_SIZE) ? 1 : 0;
 		}
 	#else
 		usb_state = !usb_state;
@@ -691,9 +724,14 @@ static void main_aio_arm_endpoints(void)
 	aio_dbg[5] = 0;
 	switch(active_transport){
 		case TRANSPORT_ISO6:
+			//Buffer 0's slices; after this the transfer-complete interrupt
+			//re-arms each endpoint itself (udd_interrupt_tc, usb_device.c),
+			//with the same layout.
 			for(i = 0; i < 6; i++){
+				unsigned short start = (i % 3) * iso6_slice_bytes;
+				if(i > 2) start += (global_mode < 5) ? PACKET_SIZE : HALFPACKET_SIZE;
 				udd_ep_abort(0x81 + i); //clear any stale job
-				if(!udd_ep_run(0x81 + i, false, (uint8_t *)&isoBuf[i * 125], 125, iso_callback)){
+				if(!udd_ep_run(0x81 + i, false, (uint8_t *)&isoBuf[start], iso6_slice_bytes, iso_callback)){
 					aio_dbg[1] |= (1 << i);
 				}
 			}
@@ -715,7 +753,44 @@ static void main_aio_arm_endpoints(void)
 	}
 }
 
-bool main_aio_iface_enable(uint8_t iface)
+//Alternate setting 1, 2 or 3 of a transport interface: tier 500, 750 or
+//1000 (see globals.h and bulk_tail).  Runs in the USB interrupt before the
+//stream starts; the acquisition is rebuilt for the new sizes right after
+//(tiny_dma_apply_transport), so the first frames of a stream can be torn.
+static void main_aio_set_tier(uint8_t alt)
+{
+	switch(alt){
+		case 1:
+			acq_tier = ACQ_TIER_500;
+			acq_frame_bytes = 500;
+			iso6_slice_bytes = 84;
+			bulk_head_len = 192;
+			bulk_tail_len = 384;
+			bulk_late_limit_us = 700;
+			break;
+		case 2:
+			acq_tier = ACQ_TIER_750;
+			acq_frame_bytes = 750;
+			iso6_slice_bytes = 125;
+			bulk_head_len = 320;
+			bulk_tail_len = 448;
+			bulk_late_limit_us = 700;
+			break;
+		case 3:
+			acq_tier = ACQ_TIER_1000;
+			acq_frame_bytes = 1000;
+			iso6_slice_bytes = 168;
+			bulk_head_len = 960;
+			bulk_tail_len = 64;
+			bulk_late_limit_us = 300;
+			break;
+	}
+	acq_half_bytes = acq_frame_bytes / 2;
+	tiny_adc_tier_changed();
+	tiny_uart_set_rate();
+}
+
+bool main_aio_iface_enable(uint8_t iface, uint8_t alt)
 {
 	switch(iface){
 		case UDI_AIO_IFACE_ISO6: active_transport = TRANSPORT_ISO6; break;
@@ -723,6 +798,7 @@ bool main_aio_iface_enable(uint8_t iface)
 		case UDI_AIO_IFACE_BULK: active_transport = TRANSPORT_BULK; break;
 		default: return false;
 	}
+	main_aio_set_tier(alt);
 	//The DMA regime (repeat vs. single-shot, block length, priority) depends
 	//on the transport, so rebuild the current acquisition mode under it.
 	tiny_dma_apply_transport();

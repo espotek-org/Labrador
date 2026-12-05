@@ -29,7 +29,7 @@ class OptionParser
     // As toDouble, and also rejects negative numbers.
     static double toNonNegative(const std::string& option, const std::string& text);
 
-    // Shortest natural spelling of a number ("0.5", "375000"), for help text and
+    // Shortest natural spelling of a number ("0.5", "500000"), for help text and
     // messages.
     static std::string formatNumber(double value);
 

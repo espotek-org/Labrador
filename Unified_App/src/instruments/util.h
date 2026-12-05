@@ -1,6 +1,7 @@
 ﻿#ifndef UTIL_H
 #define UTIL_H
 
+#include <array>
 #include <map>
 #include "imgui.h"
 #include <string>
@@ -26,7 +27,7 @@
 namespace constants
 {
 // Desired Firmware Version/Variant
-constexpr uint16_t DESIRED_FW_VERSION = 0x0010;
+constexpr uint16_t DESIRED_FW_VERSION = 0x0011;
 constexpr uint8_t DESIRED_FW_VARIANT = 3;
 
 // Theme Colours
@@ -115,11 +116,33 @@ enum LineType
 };
 
 
-// Sample Rate Divisor List
-const std::vector<int> DIVISORS_375000 = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 24, 25,
-	30, 40, 50, 60, 75, 100, 120, 125, 150, 200, 250, 300, 375, 500, 600, 625, 750, 1000,
-	1250, 1500, 1875, 2500, 3000, 3125, 3750, 5000, 6250, 7500, 9375, 12500, 15000, 15625,
-	18750, 25000, 31250, 37500, 46875, 62500, 75000, 93750, 125000, 187500, 375000 };
+// Every rate that divides the scope's per-channel rate evenly (so a capture at
+// it is a whole-number decimation), lowest first.  The rate follows the rate
+// tier (250, 375 or 500 kS/s); before librador is initialised (a
+// LABRADOR_NO_USB run) the highest tier's.  Cached: the UI asks every frame.
+inline const std::vector<int>& SampleRateDivisors()
+{
+	static int cached_base = -1;
+	static std::vector<int> cached;
+	const double rate = librador_get_scope_sample_rate();
+	const int base = rate > 0 ? (int)rate : (int)MAX_SCOPE_SAMPLE_RATE;
+	if (base != cached_base)
+	{
+		std::vector<int> low, high;
+		for (int d = 1; (long long)d * d <= base; d++)
+		{
+			if (base % d)
+				continue;
+			low.push_back(d);
+			if (d != base / d)
+				high.push_back(base / d);
+		}
+		cached.assign(low.begin(), low.end());
+		cached.insert(cached.end(), high.rbegin(), high.rend());
+		cached_base = base;
+	}
+	return cached;
+}
 }
 
 /// <summary>

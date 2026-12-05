@@ -223,6 +223,49 @@ int librador_capture_around_trigger(const librador_capture_request* req, librado
     return 0;
 }
 
+int librador_set_rate_tier(int tier)
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->set_rate_tier(tier);
+}
+
+int librador_get_rate_tier()
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->get_rate_tier();
+}
+
+double librador_get_scope_sample_rate()
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->scope_sample_rate();
+}
+
+double librador_get_fast_sample_rate()
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->fast_sample_rate();
+}
+
+int librador_get_usb_location(char* buf, int len)
+{
+    CHECK_API_INITIALISED
+    std::string text;
+    int rc = 0;
+    try
+    {
+        text = internal_librador_object->usb_driver->usb_location();
+    }
+    catch (const std::runtime_error& e)
+    {
+        text = e.what();
+        rc = -1;
+    }
+    if (len > 0)
+        snprintf(buf, (size_t)len, "%s", text.c_str());
+    return rc;
+}
+
 double librador_get_samples_per_second()
 {
     // 0 = "not streaming yet"; callers already branch on it, and it is also

@@ -28,7 +28,22 @@ extern "C"
 // others; each then skipped its own number of frames, which no realignment
 // can explain, and iso6 assembled garbage for the rest of the stream.
 #define NUM_FUTURE_CTX (16)
-#define ISO_PACKET_SIZE (750)
+// Rate tiers (firmware 0x0011 on): the transport interface's alternate
+// setting 1, 2 or 3 makes every 1 ms USB frame 500, 750 or 1000 bytes.  A
+// frame is two halves, CH1 then CH2 in modes 0-4, or one channel's samples in
+// modes 6 (one byte each) and 7 (two).  So a channel runs at half the frame
+// in samples a millisecond (250, 375 or 500 kS/s) and mode 6 at the whole
+// frame (500 kS/s, 750 kS/s or 1 MS/s); the logic analyser reads 8 bits per
+// sample byte.  Tier 750 is the rates of firmware 0x0010 and before.
+#define LABRADOR_RATE_TIER_500 0
+#define LABRADOR_RATE_TIER_750 1
+#define LABRADOR_RATE_TIER_1000 2
+#define MAX_FRAME_BYTES (1000)
+// Frames dropped at the start of every stream: the board can still be in
+// its previous set-up for about 5 ms (see start_streaming()).
+#define STREAM_START_DROP_FRAMES (16)
+// The highest per-channel rate of any tier (tier 1000), for sizing buffers.
+#define MAX_SCOPE_SAMPLE_RATE (MAX_FRAME_BYTES * 500.0)
 #define ISO_PACKETS_PER_CTX (33)
 #define MAX_SUPPORTED_DEVICE_MODE (7)
 #define FGEN_LIMIT (3.2)
@@ -39,8 +54,8 @@ extern "C"
 
 // AIO (variant 3) firmware transport layout: three interfaces, each with
 // alt setting 0 = no endpoints and alt setting 1 = the streaming endpoints.
-//   iface 0 (iso6): iso IN 0x81..0x86 (128B) + 8-byte iso meta EP 0x89
-//   iface 1 (iso1): iso IN 0x87 (1023B, carries 750B/frame) + meta EP 0x8a
+//   iface 0 (iso6): iso IN 0x81..0x86 (168B) + 8-byte iso meta EP 0x89
+//   iface 1 (iso1): iso IN 0x87 (1023B, carries 1000B/frame) + meta EP 0x8a
 //   iface 2 (bulk): bulk IN 0x88 (64B packets, 8-byte in-stream headers)
 // Every frame is protected by {magic, seq16, checksum}: in-stream right after
 // each bulk payload (EB 57), lag-1 on the iso meta endpoints (EB 58, which
@@ -60,30 +75,26 @@ extern "C"
 #define AIO_EP_BULK 0x88
 #define AIO_EP_ISO6_META 0x89
 #define AIO_EP_ISO1_META 0x8a
-// iso6 packets: the board sends 125 bytes (a sixth of the 750-byte frame) on
-// each 128-byte endpoint.  Asking for exactly 125 means no packet ends short:
-// in a VMware Fusion Linux guest, the emulated xHCI lost track of the short
-// isochronous packets under load ("TRB DMA ptr not part of current TD",
-// completion code 13, on all six endpoints) and the controller then died.
-// WinUSB only takes isochronous buffers in multiples of the endpoint's
-// 128-byte MaximumBytesPerInterval, so Windows asks for 128.
-#ifdef _WIN32
-#define AIO_ISO6_PACKET_SIZE 128
-#else
-#define AIO_ISO6_PACKET_SIZE 125
-#endif
+// iso6 packets: the board sends the endpoint's full size on each endpoint,
+// 84, 125 or 168 bytes by tier (iso6_slice_bytes()).  Endpoints 0-2 carry
+// the frame's first half and 3-5 its second, at slice-size steps, so the
+// last bytes of endpoints 2 and 5 can lie past their half (2 at tier 500, 4
+// at 1000) and are dropped (iso6_slice_used()).  No packet ends short: in a VMware Fusion Linux guest, the emulated xHCI lost track of
+// short isochronous packets under load ("TRB DMA ptr not part of current
+// TD", completion code 13, on all six endpoints) and the controller then
+// died.  WinUSB only takes isochronous buffers in multiples of the
+// endpoint's MaximumBytesPerInterval, which is the slice size too.
 #define AIO_META_PACKET_SIZE 8
 #define AIO_HDR_MAGIC0 0xEB
 #define AIO_HDR_MAGIC1_BULK 0x57
 #define AIO_HDR_MAGIC1_META 0x58
-// Bulk framing: every frame is 12 full 64-byte packets, so the stream never
+// Bulk framing: every frame is whole 64-byte packets, so the stream never
 // contains a short packet (a short packet would terminate a queued URB early
-// and collapse the read-ahead runway).  Each frame is the 750-byte payload,
-// the 8-byte header (magic at payload offset 750), 9 diagnostic bytes and
-// 1 pad byte - a fixed 768-byte stride.  (Firmware before 0x000D gave the
-// header a packet of its own, 13 per frame, more than a full-speed device
-// behind a USB 2.0 hub can stream in a millisecond.)
-#define AIO_BULK_FRAME_XFER 768
+// and collapse the read-ahead runway).  Each frame is the payload, the
+// 8-byte header (magic at payload offset frame_bytes), 9 diagnostic bytes and
+// padding: a fixed stride of 576, 768 or 1024 bytes by tier
+// (bulk_stride_bytes()).  A full-speed device behind a USB 2.0 hub streams
+// about 12.5 bulk packets a millisecond, fewer than tier 1000's 16.
 #define MAX_DATA_ENDPOINTS 6
 // Bulk URB queue depth: the host controller keeps draining the pipe into
 // pre-queued kernel buffers even while the app's event thread is busy (on
@@ -96,7 +107,7 @@ extern "C"
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0010
+#define EXPECTED_FIRMWARE_VERSION 0x0011
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
@@ -158,6 +169,19 @@ public:
     int avrDebug(void);
     int send_device_reset();
     double get_samples_per_second();
+    // Rate tier (LABRADOR_RATE_TIER_*): the alternate setting the stream runs
+    // on.  A change while streaming stops the stream and starts it again on
+    // the new tier, as a new device mode does.
+    int set_rate_tier(int tier);
+    // Where the board sits on the USB bus, for problem reports: bus and port
+    // path, speed, and every hub between it and the root port (VID:PID).
+    // Throws std::runtime_error when no board is open.
+    std::string usb_location();
+    int get_rate_tier() const { return rate_tier; }
+    // The tier's rates, connected or not: a channel in modes 0-4 and 7, and
+    // CH1 alone in mode 6.
+    double scope_sample_rate() const { return frame_bytes() * 500.0; }
+    double fast_sample_rate() const { return frame_bytes() * 1000.0; }
     std::vector<double> *getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq = false);
     std::vector<double> * getMany_singleBit(int channel, int numToGet, double interval_subsamples, int delay_subsamples, bool daq = false);
     std::vector<double> *getMany_sincelast(int channel, int feasible_window_begin, int feasible_window_end, int interval_samples, int filter_mode);
@@ -175,9 +199,9 @@ public:
     // vref = measured channel bias as the Qt app persists it (CalibrateVrefCHx,
     // neutral 1.65); the conversion adds (3.3 - vref) to every scope sample.
     // gain_scale multiplies the nominal R4/(R3+R4) frontend gain (neutral 1.0).
-    // Channel 1 covers both the 375 kSps CHA buffer and the 750 kSps buffer
-    // (Qt mirrors CH1 calibration onto its 750 buffer the same way);
-    // channel 2 covers the 375 kSps CHB buffer.  Works while disconnected.
+    // Channel 1 covers both the CHA buffer and the mode-6 fast buffer
+    // (Qt mirrors CH1 calibration onto its double-rate buffer the same way);
+    // channel 2 covers the CHB buffer.  Works while disconnected.
     int set_channel_calibration(int channel, double vref, double gain_scale);
     // PSU calibration offset in volts (Qt genericusbdriver psu_offset /
     // QSettings CalibratePsu).  Applied on the next set_psu_voltage call.
@@ -211,7 +235,7 @@ public:
     void setTriggerSettings(int channel, o1buffer::trigger_settings new_trigger_settings);
     void setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings);
     template <typename T>
-    void setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1_375, o1buffer* ch2_375, o1buffer* ch1_750, bool (o1buffer::*setSettings)(T));
+    void setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1, o1buffer* ch2, o1buffer* ch1_fast, bool (o1buffer::*setSettings)(T));
     void setUartDecodeSettings(int channel, UartSettings new_settings);
     char * getUart_String(int channel, bool* parity_check);
     char * getI2c_String();
@@ -280,14 +304,14 @@ private:
     //USBIso Vars
     // Data endpoints for the active transport (1 for iso1, 6 for iso6),
     // plus one meta endpoint for the iso transports.  Buffers are sized for
-    // the worst case (750-byte packets).
+    // the worst case (1000-byte packets).
     int num_data_endpoints = 1;
     unsigned char pipeID[MAX_DATA_ENDPOINTS];
     unsigned char meta_pipeID = 0;
-    int data_packet_size = ISO_PACKET_SIZE;
+    int data_packet_size = MAX_FRAME_BYTES;
     libusb_transfer *isoCtx[MAX_DATA_ENDPOINTS][NUM_FUTURE_CTX];
     libusb_transfer *metaCtx[NUM_FUTURE_CTX];
-    unsigned char dataBuffer[MAX_DATA_ENDPOINTS][NUM_FUTURE_CTX][ISO_PACKET_SIZE*ISO_PACKETS_PER_CTX];
+    unsigned char dataBuffer[MAX_DATA_ENDPOINTS][NUM_FUTURE_CTX][MAX_FRAME_BYTES*ISO_PACKETS_PER_CTX];
     unsigned char metaBuffer[NUM_FUTURE_CTX][AIO_META_PACKET_SIZE*ISO_PACKETS_PER_CTX];
     // Bulk transport: queued bulk reads parsed as a framed byte stream.
     libusb_transfer *bulkCtx[NUM_BULK_CTX];
@@ -314,7 +338,7 @@ private:
     // checksum history and the checksum ring below are sized from it.
     static const int ISO_INFLIGHT_FRAMES = NUM_FUTURE_CTX * ISO_PACKETS_PER_CTX;
     // Recent reassembled-frame checksums for meta (lag-1) pairing:
-    // ring indexed by frame counter, holds the XOR of each 750-byte frame.
+    // ring indexed by frame counter, holds the XOR of each 1000-byte frame.
     // Must exceed the largest frame backlog between a data URB completion
     // and the matching meta URB completion, either way round (metas are
     // scored early once half the ring's worth are waiting): 128 frames
@@ -408,24 +432,40 @@ private:
     // The gain of the newest sample dispatched; frames whose tag never
     // arrives (an iso frame no meta validated) are taken to be at it.
     uint8_t stream_gain_code = 0;
+    // Frames still to drop at the start of a stream (see start_streaming()).
+    int stream_start_frames_to_drop = 0;
 
     // Timebase preservation: lost or torn frames are replaced with a
     // repeat of the last good frame (sample-and-hold) so the sample clock
     // in the o1buffers stays honest instead of silently compressing.  The
     // repeat keeps the gains the frame was taken at.
-    unsigned char last_good_frame[ISO_PACKET_SIZE] = {0};
+    int rate_tier = LABRADOR_RATE_TIER_750;
+    // Bytes in a frame, and in each channel's half of it, at the tier.
+    int frame_bytes() const { return rate_tier == LABRADOR_RATE_TIER_500 ? 500 : rate_tier == LABRADOR_RATE_TIER_750 ? 750 : 1000; }
+    int half_bytes() const { return frame_bytes() / 2; }
+    // iso6: the bytes each endpoint sends a frame (its wMaxPacketSize), and
+    // how many of endpoint k's are payload (the third of each half can run past
+    // the half).
+    int iso6_slice_bytes() const { return rate_tier == LABRADOR_RATE_TIER_500 ? 84 : rate_tier == LABRADOR_RATE_TIER_750 ? 125 : 168; }
+    int iso6_slice_used(int k) const { return (k % 3 == 2) ? half_bytes() - 2 * iso6_slice_bytes() : iso6_slice_bytes(); }
+    // bulk: the frame, its 17 header and diagnostic bytes, padded to whole
+    // 64-byte packets.
+    int bulk_stride_bytes() const { return (frame_bytes() + 17 + 63) / 64 * 64; }
+    // The o1buffers' rates follow the tier (the decoders read them).
+    void apply_rate_tier_to_buffers();
+    unsigned char last_good_frame[MAX_FRAME_BYTES] = {0};
     FrameGain last_good_gain = {0, false, {0, 0}};
     uint8_t last_good_prev_code = 0;
     void dispatch_lost_frames(uint64_t count);
     // Scales a frame's analog samples to the o1buffers' gain-64 steps and
     // adds it; prev_code is the gain of the samples before a switch.
-    void add_frame(const unsigned char *frame750, const FrameGain &gain, uint8_t prev_code);
+    void add_frame(const unsigned char *frame, const FrameGain &gain, uint8_t prev_code);
 
     // iso frames wait here until their gain is final (frame_gain_final; up
     // to a meta transfer's 33 frames, usually), so that they are dispatched
     // with it; one no meta tagged goes with the gain untagged_frame_gain()
     // finds.
-    struct PendingFrame { uint64_t index; bool lost; std::array<unsigned char, ISO_PACKET_SIZE> data; };
+    struct PendingFrame { uint64_t index; bool lost; std::array<unsigned char, MAX_FRAME_BYTES> data; };
     std::deque<PendingFrame> pending_frames;
     // counts: the meta's byte 7, kept so that a frame before this one can be
     // given the switch these counts describe (untagged_frame_gain).
@@ -444,7 +484,7 @@ private:
     static const int UNTAGGED_RELEASE_FRAMES = 4 * ISO_PACKETS_PER_CTX;
     int last_matched_half = -1;             // the buffer half the last validated frame came from
     uint64_t last_matched_index = 0;
-    void queue_iso_frame(const unsigned char *frame750);  // nullptr: a lost frame
+    void queue_iso_frame(const unsigned char *frame);  // nullptr: a lost frame
     void flush_iso_frames(bool all);
     std::thread *iso_polling_thread = nullptr;
     std::thread *daq_thread = nullptr;
@@ -495,7 +535,7 @@ private:
     void stop_streaming();
     int send_mode_and_gain();
     void reset_scope_buffers();
-    void dispatch_frame(const unsigned char *frame750, const FrameGain &gain);// deviceMode switch into o1buffers
+    void dispatch_frame(const unsigned char *frame, const FrameGain &gain);// deviceMode switch into o1buffers
     void note_frame_csum(unsigned char csum, bool valid);
     void handle_data_iso_packet(unsigned char *data, int length);
     void handle_iso6_packet(int ep_index, unsigned char *data, int length);
@@ -506,9 +546,9 @@ private:
     void reset_frame_state();
     void reset_alignment_state();
 
-    o1buffer *internal_o1_buffer_375_CHA;
-    o1buffer *internal_o1_buffer_375_CHB;
-    o1buffer *internal_o1_buffer_750;
+    o1buffer *internal_o1_buffer_CHA;
+    o1buffer *internal_o1_buffer_CHB;
+    o1buffer *internal_o1_buffer_fast;
 
     void free_transfers();
     void rearm_or_retire(struct libusb_transfer *transfer);
@@ -534,20 +574,20 @@ private:
 };
 
 template <typename T>
-void usbCallHandler::setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1_375, o1buffer* ch2_375, o1buffer* ch1_750, bool (o1buffer::*setSettings)(T))
+void usbCallHandler::setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1, o1buffer* ch2, o1buffer* ch1_fast, bool (o1buffer::*setSettings)(T))
 {
     bool trigger_reset_needed;
     if(ch==1) {
-        trigger_reset_needed = (ch1_375->*setSettings)(channel_scope_settings);
+        trigger_reset_needed = (ch1->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch1_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        trigger_reset_needed = (ch1_750->*setSettings)(channel_scope_settings);
+            ch1->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+        trigger_reset_needed = (ch1_fast->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch1_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+            ch1_fast->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     } else if (ch==2) {
-        trigger_reset_needed = (ch2_375->*setSettings)(channel_scope_settings);
+        trigger_reset_needed = (ch2->*setSettings)(channel_scope_settings);
         if(trigger_reset_needed)
-            ch2_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+            ch2->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     }
 }
 #endif // USBCALLHANDLER_H

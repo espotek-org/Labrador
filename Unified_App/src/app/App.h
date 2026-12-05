@@ -3,6 +3,8 @@
 #include "AppBase.h"
 #include "app/settings.h"
 #include "app/DebugConsole.h"
+#include "app/IssueReport.h"
+#include "app/RateTier.h"
 #include "ui/Frontend.h"
 
 #include <atomic>
@@ -82,6 +84,19 @@ class App : public AppBase
     bool& showDebugConsole() { return m_show_debug_console; }
     bool& showShortcuts() { return m_show_shortcuts; }
 
+    // Scope rate tier (Device menu, the 1 MSa/s beta popup). Persisted as
+    // "rate_tier"; the stream restarts on the new tier.
+    RateTier rateTier() const { return m_rate_tier; }
+    void setRateTier(RateTier tier);
+
+    // The once-only launch popup about the 1 MSa/s beta: true until it has
+    // been shown (persisted as "rate_beta_popup_shown"), never in QA runs.
+    bool rateBetaPopupPending() const;
+    void markRateBetaPopupShown();
+
+    // Help > Report a problem (and the beta popup's link to it).
+    IssueReporter& issueReporter() { return m_issue_reporter; }
+
     // Device > Reflash firmware — reuses the firmware-mismatch modal flow.
     void requestFirmwareReflash() { m_firmware_mismatch = true; }
 
@@ -104,6 +119,7 @@ class App : public AppBase
     void startGobindarRecovery();
     void loadSettings();
     void pushSettings();
+    void applyRateTier();
 
     LayoutMode m_layout_mode = LayoutMode::Auto;
     autoqa::AutoQa* m_auto_qa = nullptr; // --auto-qa run, not owned
@@ -123,6 +139,9 @@ class App : public AppBase
     // because Android may never call ShutDown cleanly.
     Settings m_settings;
     std::string m_theme = "phosphor";
+    RateTier m_rate_tier = kDefaultRateTier;
+    bool m_rate_beta_popup_shown = false;
+    IssueReporter m_issue_reporter;
     bool m_layout_env_override = false; // LABRADOR_LAYOUT wins but is not saved
 
     int m_frames = 0;

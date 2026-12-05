@@ -43,6 +43,10 @@ class DebugConsole
     // for the duration.
     void render(bool* p_open, bool hardware_busy);
 
+    // The newest log text, at most max_bytes of it (whole lines), for problem
+    // reports.  Safe to call from any thread.
+    std::string tailText(size_t max_bytes);
+
   private:
     // Matches librador_logger_p; `userdata` is the DebugConsole instance.
     static void logSink(void* userdata, const int level, const char* format, va_list args);

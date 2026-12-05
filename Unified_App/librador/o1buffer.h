@@ -6,7 +6,7 @@
 #include <mutex>
 #include <chrono>
 
-#define NUM_SAMPLES_PER_CHANNEL (375000 * 10) //10 seconds of samples at 375ksps!
+#define NUM_SAMPLES_PER_CHANNEL (500000 * 10) //10 seconds of samples at 500 kS/s (5 at 1 MS/s)
 #define MULTIMETER_INVERT
 
 class uartStyleDecoder;
@@ -83,6 +83,8 @@ public:
     bool isTriggeringEnabled();
     int getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq = false, bool* single_shot_reached = NULL, int* trigger_delay_out = NULL);
     double m_samples_per_second;
+    // The rate tier changed (usbCallHandler::set_rate_tier).
+    void setSamplesPerSecond(double sps) { m_samples_per_second = sps; }
     int m_bufferLen = NUM_SAMPLES_PER_CHANNEL;
     void UartDecode();
     char * getUart_String(bool* parity_check);

@@ -6,7 +6,9 @@
 // IME crash).
 #include "ui/lowres/LowResFrontend.h"
 #include "app/App.h"
+#include "app/RateTier.h"
 #include "instruments/UIComponents.hpp"
+#include "ui/ReportProblemDialog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1209,6 +1211,27 @@ void LowResFrontend::renderMenuScreen(App& app)
 
     ImGui::Dummy(ImVec2(0, ScaledPx(6.0f)));
     PushTouchFont(0.75f);
+    ImGui::TextDisabled("Sample rate");
+    ImGui::PopFont();
+    {
+        static constexpr RateTier tiers[kRateTierCount]
+            = { RateTier::Tier500, RateTier::Tier750, RateTier::Tier1000 };
+        const float rw = (w - 2.0f * sp) / 3.0f;
+        for (int i = 0; i < kRateTierCount; i++)
+        {
+            if (i)
+                ImGui::SameLine();
+            const char* lbl = rateTierLabel(tiers[i]);
+            TouchOpts o;
+            o.accent = constants::GEN_ACCENT;
+            o.selected = (app.rateTier() == tiers[i]);
+            if (TouchButton(lbl, lbl, ImVec2(rw, row_h), o))
+                app.setRateTier(tiers[i]);
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0, ScaledPx(6.0f)));
+    PushTouchFont(0.75f);
     ImGui::TextDisabled("Switch layout");
     ImGui::PopFont();
     {
@@ -1251,6 +1274,11 @@ void LowResFrontend::renderMenuScreen(App& app)
         dbg.accent = constants::GEN_ACCENT;
         if (TouchButton("Debug console", "DEBUG", ImVec2(cw, row_h), dbg))
             app.showDebugConsole() = !app.showDebugConsole();
+        ImGui::SameLine();
+        TouchOpts report;
+        report.sub = "send diagnostics";
+        if (TouchButton("Report a problem", "REPORT PROBLEM", ImVec2(cw, row_h), report))
+            openReportProblemDialog();
         ImGui::SameLine();
         TouchOpts quit_opts;
         quit_opts.sub = "exit app";

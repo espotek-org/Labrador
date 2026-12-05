@@ -40,6 +40,7 @@ void tiny_dma_set_mode_7(void);
 void tiny_dma_loop_mode_7(void);
 
 void tiny_dma_delayed_set(unsigned char mode);
+void tiny_dma_delayed_rebuild(void);
 
 #ifdef AIO_INTERFACE
 void tiny_dma_apply_transport(void);

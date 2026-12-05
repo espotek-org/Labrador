@@ -13,6 +13,7 @@
 #include <stdio.h>
 
 void tiny_uart_setup(void);
+void tiny_uart_set_rate(void);
 void tiny_spi_setup(void);
 
 

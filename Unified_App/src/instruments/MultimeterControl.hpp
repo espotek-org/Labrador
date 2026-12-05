@@ -468,7 +468,7 @@ private:
 			return; // buffer does not hold kCapWindow_s of mode-7 data yet
 
 		std::vector<double>* window = librador_get_analog_data_by_rate(
-		    1, kCapWindow_s, kSampleRate_Hz, 0, 0);
+		    1, kCapWindow_s, sampleRate_Hz(), 0, 0);
 		if (window == nullptr || window->empty())
 			return;
 
@@ -485,7 +485,7 @@ private:
 		if (x2 == -1)
 			return;
 
-		double dt = (double)(x2 - x1) / kSampleRate_Hz;
+		double dt = (double)(x2 - x1) / sampleRate_Hz();
 		double Cm = -dt
 		    / (series_resistance
 		        * std::log((kVcc - kCapVtop) / (kVcc - kCapVbot)));
@@ -535,12 +535,13 @@ private:
 	static constexpr double kR3 = 1000000.0; // frontend divider, xmega.h R3
 	static constexpr double kR4 = 75000.0;   // frontend divider, xmega.h R4
 	static constexpr double kCh2Ref = 1.65;  // frontend bias, isodriver.h ch2_ref
-	static constexpr double kSampleRate_Hz = 375000.0; // mode-7 buffer rate
+	// Mode 7's buffer rate: the rate tier's per-channel rate.
+	static double sampleRate_Hz() { return librador_get_scope_sample_rate(); }
 
 	// Qt measurement parameters
 	static constexpr float kStatsPeriod_s = 0.5f;   // MULTIMETER_PERIOD (500 ms)
 	static constexpr double kStatsWindow_s = 0.1;   // V/I stats window
-	static constexpr double kStatsRate_Hz = 3750.0; // 375 samples per window
+	static constexpr double kStatsRate_Hz = 5000.0; // 500 samples per window, every 100th
 	static constexpr double kRMeanWindow_s = 0.5;   // meanVoltageLast window
 	static constexpr double kRMeanRate_Hz = 2048.0; // 1024 points, as Qt
 	static constexpr double kRSourceSGVolts = 3.0;  // SG CH2 DC level in R mode

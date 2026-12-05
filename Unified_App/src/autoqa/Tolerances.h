@@ -83,6 +83,10 @@ constexpr double CHANNEL_GAIN = 0.06;
 // Stream: a healthy link loses nothing.
 constexpr double SAMPLE_RATE = 0.005; // delivered vs nominal
 constexpr double MAX_STALL_S = 0.25;  // bulk transfers land every 20-40 ms
+// The longest stretch of a stream that may equal the samples two USB frames (2 ms)
+// before: a live signal off the frame rate matches for a few samples by chance; a
+// board that has stopped acquiring repeats its two frame buffers for good.
+constexpr double MAX_REPEAT_S = 0.004;
 
 // A waveform test's frequency must put a lost 1 ms USB frame at least this far from a whole
 // number of periods, or the lost frame would not show: 2237 Hz (realised 2239.6 Hz) gives

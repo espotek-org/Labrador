@@ -8,23 +8,36 @@ class JsonWriter;
 
 enum class ScopeMode
 {
-    Ch1,    // one channel at 375 kS/s
-    Ch1Ch2, // both channels at 375 kS/s each
-    Ch1Fast // one channel at 750 kS/s
+    Ch1,    // one channel at 500 kS/s
+    Ch1Ch2, // both channels at 500 kS/s each
+    Ch1Fast // one channel at 1 MS/s
 };
 
 // How USB frames reach the host; see librador's LABRADOR_TRANSPORT_* values.
 enum class UsbTransport
 {
     Auto, // librador's per-platform choice: iso6 on Windows/Linux, bulk on macOS
-    Iso6, // six isochronous endpoints of 125 bytes per frame
-    Iso1, // one isochronous endpoint of 750 bytes per frame
+    Iso6, // six isochronous endpoints of 168 bytes per frame
+    Iso1, // one isochronous endpoint of 1000 bytes per frame
     Bulk  // one bulk endpoint; the only transport librador allows on macOS
 };
 
+// The rate tier a session streams at (firmware 0x0011 on): the bytes each 1 ms
+// USB frame carries, so the scope's rates (librador.h, usbcallhandler.h):
+// 500 = 250 kS/s a channel and 500 kS/s in scope1-fast's mode, 750 = 375 and
+// 750 kS/s (the default, the rates up to 0x0010), 1000 = 500 kS/s and 1 MS/s.
+enum class ScopeRateTier
+{
+    T500,
+    T750,
+    T1000
+};
+// The --tier spelling: "500", "750" or "1000".
+std::string scopeRateTierName(ScopeRateTier tier);
+
 // Name of a LABRADOR_TRANSPORT_* value: "auto", "iso6", "iso1" or "bulk".
 std::string transportName(int librador_transport);
-// The --mode spelling: "scope1", "scope2" or "scope1-750k".
+// The --mode spelling: "scope1", "scope2" or "scope1-fast".
 std::string scopeModeName(ScopeMode mode);
 
 // Scope and PSU calibration as stored on the board's EEPROM.
@@ -70,7 +83,7 @@ class LibradorScope
 {
   public:
     // Throws std::runtime_error if librador cannot start. `verbose` must outlive this.
-    LibradorScope(const bool* verbose, UsbTransport transport);
+    LibradorScope(const bool* verbose, UsbTransport transport, ScopeRateTier tier);
     ~LibradorScope();
     LibradorScope(const LibradorScope&) = delete;
     LibradorScope& operator=(const LibradorScope&) = delete;
@@ -86,7 +99,7 @@ class DeviceSession
   public:
     // Throws std::runtime_error if no board can be opened, it runs other firmware, or its
     // stored calibration cannot be read.
-    explicit DeviceSession(bool verbose, UsbTransport transport);
+    DeviceSession(bool verbose, UsbTransport transport, ScopeRateTier tier);
     ~DeviceSession();
 
     DeviceSession(const DeviceSession&) = delete;
