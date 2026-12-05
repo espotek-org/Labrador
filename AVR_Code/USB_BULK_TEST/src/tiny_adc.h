@@ -74,6 +74,9 @@ extern volatile unsigned char adc_gain_code;
 //Gain switches that gave up waiting for a conversion ([0]) or for the
 //acquisition DMA ([1]) and went to the next buffer (tiny_adc_switch_body).
 extern volatile unsigned char acq_switch_waits_timed_out[2];
+//The gain write's delay after the conversion it is timed from, in passes of a
+//3-cycle loop; set per tier and mode by tiny_adc_setup.
+extern volatile unsigned char acq_write_delay;
 
 //The mode the last mode request (0xa5) set the board up for, 255 before the first.
 extern volatile unsigned int adc_scope_mode;

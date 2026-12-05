@@ -246,7 +246,7 @@ holds them with their derivations.
 | Triggered capture: where the fitted waveform crosses the level, against the trigger sample | a trigger fires at the first sample to reach the level, so input noise brings it forward by its peak over the slope: within 3 samples on steep edges; on CH2's 831 Hz triangle (8.9 mV a sample) 2 of 30 repeats were 3.0 and 8.8 samples early, the worst 78 mV of noise | 3 samples, or the time the waveform takes to cover 0.1 V where that is longer |
 | Noise floor, generators parked, gain 4 (median AC RMS of 5 ms slices) | whole-window RMS: CH1 12.6-18.1 mV over 36 runs; CH2 19.8-36.9 mV over 115, lifted by bursts from outside the board (a Wi-Fi beacon every 102.4 ms on the QA tester) | 30 mV |
 | Crosstalk into the idle input, 6 Vpp at 2 kHz | sine 1.1-1.5 %, square 1.3-2.7 % of the driven RMS | sine 3 %, square 5 % |
-| Stream | a healthy link loses nothing | 0 bad, 0 dropped, 0 period anomalies, rate within 0.5 %, pause at most 0.25 s |
+| Stream | a healthy link loses nothing | 0 bad, 0 dropped, 0 period anomalies, rate within 0.5 %, pause at most 0.25 s, and no stretch of 4 ms or more that repeats the samples of 2 ms before (a board that has stopped acquiring resends its two frame buffers) |
 
 Captures broken by lost USB frames give shape residuals of 55-180 % and
 frequencies off by a factor of two. A check of a swing or a level alone can

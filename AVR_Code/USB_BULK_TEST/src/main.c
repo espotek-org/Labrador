@@ -68,7 +68,9 @@ volatile char debug_data[8] = "DEBUG123";
 volatile unsigned short dma_ch0_ran;
 volatile unsigned short dma_ch1_ran;
 
-volatile unsigned char futureMode;
+//The mode last requested (0xa5), 255 before the first; modeChanged asks the
+//main loop to build it (tiny_dma_delayed_set, tiny_dma_delayed_rebuild).
+volatile unsigned char futureMode = 255;
 volatile unsigned char modeChanged = 0;
 
 unified_debug uds;
@@ -251,14 +253,19 @@ int main(void){
 			asm("nop");
 			asm("nop");
 			if(modeChanged){
-				//Clear the flag BEFORE applying: tiny_dma_set_mode_X busy-waits
-				//up to 1ms in tiny_calibration_synchronise_phase, and a
-				//SET_INTERFACE arriving during that window re-posts a mode set
-				//(the DMA phase depends on the transport).  Clearing after the
-				//switch would swallow that re-post and leave the acquisition
-				//phase built for the wrong transport.
+				//Clear the flag BEFORE applying: tiny_dma_set_mode_X waits up
+				//to 1ms for its start phase, and a SET_INTERFACE arriving in
+				//that time asks for the mode to be built again (the DMA phase
+				//depends on the transport).  Clearing after the switch would
+				//swallow that and leave the acquisition phase built for the
+				//wrong transport.  The flag and the mode are taken together,
+				//so a request between the two cannot be half seen.
+				unsigned char mode;
+				irqflags_t flags = cpu_irq_save();
 				modeChanged = 0;
-				switch(futureMode){
+				mode = futureMode;
+				cpu_irq_restore(flags);
+				switch(mode){
 					case 0:
 					tiny_dma_set_mode_0();
 					break;

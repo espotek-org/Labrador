@@ -1371,6 +1371,8 @@ void Suite::recordSoakWindow(TestContext& ctx, const StreamCheckResult& r, const
         ctx.measure(chs + " periods more than 5% off the median", "", static_cast<double>(c.anomalies), 0,
                     std::nullopt, 0);
         ctx.measure(chs + " largest period deviation", "fraction", c.max_period_deviation);
+        ctx.measure(chs + " longest stretch repeating the samples of 2 ms before", "s", c.longest_repeat_s, 0,
+                    std::nullopt, tol::MAX_REPEAT_S);
         ctx.measure(chs + " median frequency", "Hz", c.frequency_hz, f, f * (1 - tol::FREQUENCY),
                     f * (1 + tol::FREQUENCY));
         if (!c.anomaly_times_s.empty())

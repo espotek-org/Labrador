@@ -1184,7 +1184,7 @@ static bool udc_reqvend(void){
 			udd_set_setup_payload(dacBuf_CH1, udd_g_ctrlreq.req.wLength);
 			if(dacBuf_len != udd_g_ctrlreq.req.wLength){
 				dacBuf_len = udd_g_ctrlreq.req.wLength;
-				tiny_dma_delayed_set(global_mode);
+				tiny_dma_delayed_rebuild();
 			}
 			return 1;
 		case 0xa2: //CH2 waveform
@@ -1195,7 +1195,7 @@ static bool udc_reqvend(void){
 			udd_set_setup_payload(dacBuf_CH2, udd_g_ctrlreq.req.wLength);
 			if(auxDacBufLen != udd_g_ctrlreq.req.wLength){
 				auxDacBufLen = udd_g_ctrlreq.req.wLength;
-				tiny_dma_delayed_set(global_mode);
+				tiny_dma_delayed_rebuild();
 			}
 			return 1;
 		case 0xb2: //CH2 UART waveform
@@ -1205,7 +1205,7 @@ static bool udc_reqvend(void){
 			TC_AUXDAC.CTRLA = (unsigned char) udd_g_ctrlreq.req.wIndex & 0x0F;
 			udd_set_setup_payload(dacBuf_CH2, udd_g_ctrlreq.req.wLength);
 			auxDacBufLen = udd_g_ctrlreq.req.wLength;
-			tiny_dma_delayed_set(global_mode);
+			tiny_dma_delayed_rebuild();
 			return 1;
 		case 0xa3: //PSU voltage control
 			TC_PSU.CCA = 0;

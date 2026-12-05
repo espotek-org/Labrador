@@ -32,19 +32,20 @@ static const int kStepsPerAdcStep[8] = {64, 32, 16, 8, 4, 2, 1, 128};
 // firmware sends.  The firmware takes the count as of a conversion of ADC
 // channel 0 and writes the gain a fixed time after it (AVR_Code tiny_adc.c),
 // so these are constants of that timing and of each mode's ADC set-up in each
-// tier; measured on the board with DC levels on both inputs and gain switches
-// over bulk and iso6.  Modes 3 and 4 have no analog input.
+// tier.  Measured on the board (air, 2026-12-05, firmware 0x0011) with DC
+// levels on both inputs: for each tier and mode the write was moved across a
+// whole sample period to find the delays that give these values, and set in
+// the middle of them (the table in tiny_adc.c); then 150 switches each in
+// modes 0, 2, 6 and 7 over bulk and iso6 gave these every time.  Tier 1000
+// over bulk was read through a USB 2.0 hub, which loses frames at that tier:
+// the switches that arrived whole agreed.  Mode 1 is CH1 alone, as mode 0;
+// modes 3 and 4 have no analog input.
 static const uint8_t kSwitchPipeline[3][8][2] = {
-    // tier 500: measured on air 2026-12-04 with firmware 0x0011 (write delay
-    // 8), 150 switches each over bulk (modes 0, 2, 6, 7) and iso6 (0, 2, 6),
-    // zero overlap; mode 1 is CH1 alone, as mode 0.
+    // tier 500
     {{2, 0}, {2, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {2, 0}, {3, 0}},
-    // tier 750 (firmware 0x0010's set-up)
+    // tier 750 (the values of firmware 0x0010)
     {{3, 0}, {3, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {4, 0}, {4, 0}},
-    // tier 1000 (write delay 8): modes 0, 2 and 6 measured over bulk with an
-    // early 1000-byte build (300 switches each) and again over iso6 with
-    // firmware 0x0011 on air, 2026-12-04 (150 each, same values); mode 7 is
-    // from the early build only.
+    // tier 1000
     {{2, 0}, {2, 0}, {2, 3}, {0, 0}, {0, 0}, {0, 0}, {3, 0}, {3, 0}},
 };
 
@@ -1481,7 +1482,7 @@ int usbCallHandler::start_streaming(){
     // The board's first frames can still be its previous set-up: selecting
     // the alt setting rebuilds the acquisition in the mode the board was in,
     // and the mode request just sent is only built after that, in its main
-    // loop.  Each rebuild can wait up to 1 ms to lock its phase, and the new
+    // loop.  Each rebuild waits up to 1 ms for its start phase, and the new
     // acquisition then needs a frame to fill its first buffer, so frames from
     // the first 5 ms or so can carry the old mode's samples: after mode 7
     // (12-bit, two bytes a sample) the first 4 ms of a mode-0 stream at tier
