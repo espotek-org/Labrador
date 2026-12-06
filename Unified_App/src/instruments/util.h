@@ -255,6 +255,7 @@ std::vector<float> linspace(float x_min, float x_max, int resolution);
 ImVec4 GetPlotColour(PlotColour c);
 bool CheckIfInSafetyMode();
 bool CheckIfInUninitialisedMode();
+std::string DiagFlatCheck(); // DIAGNOSTIC ONLY
 // Export Stuff
 struct ExportRowState {
 	int  destComboIdx = 0;     // 0 = clipboard, 1 = csv

@@ -1,4 +1,5 @@
 #include "util.h"
+#include <cstdio>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -695,6 +696,38 @@ static bool ChannelPerfectlyFlat(int channel, bool* known)
 			return false; // not constant
 	}
 	return true;
+}
+
+// DIAGNOSTIC ONLY (qa/layout-switch-flat-diag, never to be merged): what the
+// flat check's read returns for each channel with no regard for the reset.
+std::string DiagFlatCheck()
+{
+	std::string out;
+	for (int channel : {1, 2})
+	{
+		uint64_t captured = 0;
+		const int rc = librador_get_analog_samples_since_reset(channel, &captured);
+		std::vector<double>* data = librador_get_analog_data_by_rate(channel, 0.5, 30, 0, 0);
+		char buf[200];
+		if (data == nullptr || data->empty())
+		{
+			snprintf(buf, sizeof buf, " ch%d: rc=%d captured=%llu no-data", channel, rc,
+				(unsigned long long)captured);
+		}
+		else
+		{
+			double lo = (*data)[0], hi = (*data)[0];
+			for (double v : *data)
+			{
+				if (v < lo) lo = v;
+				if (v > hi) hi = v;
+			}
+			snprintf(buf, sizeof buf, " ch%d: rc=%d captured=%llu n=%d old_flat=%d min=%.4f max=%.4f newest=%.4f",
+				channel, rc, (unsigned long long)captured, (int)data->size(), (int)(lo == hi), lo, hi, (*data)[0]);
+		}
+		out += buf;
+	}
+	return out;
 }
 
 bool CheckIfInUninitialisedMode()
