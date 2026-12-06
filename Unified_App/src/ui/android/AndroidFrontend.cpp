@@ -409,3 +409,12 @@ void AndroidFrontend::shutDown(App& app)
 {
     (void)app;
 }
+
+void AndroidFrontend::onDeviceConnected(App& app)
+{
+    (void)app;
+    // The board holds no settings of this layout: it has just connected, or
+    // another layout was showing until now. update() sends them once the
+    // stream is running.
+    need_board_init = true;
+}
