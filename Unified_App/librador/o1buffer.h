@@ -84,7 +84,7 @@ public:
     bool setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);
     void setUartDecodeSettings(UartSettings new_settings);
     bool isTriggeringEnabled();
-    int getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq = false, bool* triggered = NULL, bool* single_shot_reached = NULL, int* trigger_delay_out = NULL);
+    int getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq = false, bool* single_shot_reached = NULL, int* trigger_delay_out = NULL);
     double m_samples_per_second;
     int m_bufferLen = NUM_SAMPLES_PER_CHANNEL;
     void UartDecode();
