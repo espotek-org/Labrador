@@ -164,6 +164,10 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, true});
     shots.push_back({L::Tablet, "tablet", 1280, 720, 5, 1, 1.0f, true});
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, true});
+    // The mobile layout sets the board to its own mode (CH1 only) and gain, so the layout
+    // shown after it has both of its traces only if a layout switch sends the board that
+    // layout's settings.
+    shots.push_back({L::Compact, "compact", 800, 480, 1, 0, 1.0f, true});
     // and the same app with USB switched off
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 2, 1, 1.0f, false});
