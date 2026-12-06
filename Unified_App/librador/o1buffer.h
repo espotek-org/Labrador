@@ -53,6 +53,7 @@ public:
     // Samples written since the last reset(); sample k lives at the address
     // (mostRecentAddress - (total_samples_added - 1 - k)) mod buffer length.
     uint64_t total_samples_added = 0;
+    int mostRecentAddressDaq = 0;
     int mostRecentAddressPaused = 0;
     int firstDaqAddress = 0;
     int stream_index_at_last_call = 0;
@@ -72,7 +73,7 @@ public:
     double frontendGain = (75.0/1075.0);
     double voltage_ref = 1.65;
     int setPaused(bool is_paused, int mostRecentAddressDelta = 0, bool hard = false);
-    void copy_to_daq(int samples_since_trigger);
+    void copy_to_daq(int triggered_daq_shift);
     // Copies raw samples [start, start+num) by absolute index into out.
     // False if any of them was overwritten or has not arrived yet.
     // Caller must hold the buffer mutex (as for copy_to_daq).
