@@ -836,7 +836,7 @@ bool usbCallHandler::spawn_daq_thread(bool dont_wait, bool fromTrigger) {
     if(dont_wait) {
         wait_time = 0.f;
     } else if(fromTrigger) {
-        wait_time = m_daq_settings.duration - fabs(m_daq_settings.pre_trigger_time);
+        wait_time = m_daq_settings.duration - fabs(m_daq_settings.pre_trigger_time) + 0.1; //0.1 is an arbitrary cushion to make the sure that the samples are here when they're needed
     } else {
         wait_time = m_daq_settings.duration;
     }
@@ -935,7 +935,7 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
         // adc units
         int ix;
         for(int i = 0; i < numToGet; i++) {
-            int i2 = buffer_for_daq->firstDaqAddress + (i - (numToGet-1)) * interval_samples;
+            int i2 = buffer_for_daq->mostRecentAddressDaq + (i - (numToGet-1)) * interval_samples;
             ix = i2 >= 0 ? i2 : i2 + buffer_for_daq->m_bufferLen;
             SDL_IOprintf(iostream, "%.0f ", buffer_for_daq->get_filtered_sample(ix, -1, 0, 0.0, false, true));
         }
@@ -943,15 +943,17 @@ void usbCallHandler::daq_for_channel(int channel, int numToGet, int interval_sam
 }
 
 void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(int((wait_time + 0.1) * 1000))); // 0.1 is an arbitrary cushion to ensure the samples are here when they're needed
+    std::this_thread::sleep_for(std::chrono::milliseconds(int(wait_time * 1000))); 
     daq_settings daq_settings_copy;
     daq_settings_mutex.lock();
     daq_settings_copy = m_daq_settings;
     daq_settings_mutex.unlock();
+    int numToGet = (daq_settings_copy.duration * get_samples_per_second()) / daq_settings_copy.downsample_factor;
     SDL_IOStream* iostream = open_file(daq_settings_copy.full_path);
     buffer_read_write_mutex.lock();
-    int samples_since_trigger = 0;
+    int triggered_daq_shift = 0;
     if(from_trigger) {
+        int samples_since_trigger;
         if (internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
             samples_since_trigger = internal_o1_buffer_375_CHA->getSamplesSinceDaqTrigger();
         } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled()) {
@@ -959,22 +961,23 @@ void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
         } else if (internal_o1_buffer_750->isTriggeringEnabled()) {
             samples_since_trigger = internal_o1_buffer_750->getSamplesSinceDaqTrigger();
         }
+        int daq_samples_span = (numToGet - 1) * daq_settings_copy.downsample_factor; 
+        int pre_trigger_samples = abs(daq_settings_copy.pre_trigger_time) * get_samples_per_second();
+        triggered_daq_shift = -pre_trigger_samples - samples_since_trigger + daq_samples_span; // should be small relative to pre_trigger_samples + samples_since_trigger + daq_samples_span
     }
-    int total_samples_delta = abs(daq_settings_copy.pre_trigger_time) * get_samples_per_second();
 
     if(daq_settings_copy.doA) {
         if(deviceMode==6) {
-            internal_o1_buffer_750->copy_to_daq(total_samples_delta + samples_since_trigger);
+            internal_o1_buffer_750->copy_to_daq(triggered_daq_shift);
         } else {
-            internal_o1_buffer_375_CHA->copy_to_daq(total_samples_delta + samples_since_trigger);
+            internal_o1_buffer_375_CHA->copy_to_daq(triggered_daq_shift);
         }
     }
     if(daq_settings_copy.doB) {
-        internal_o1_buffer_375_CHB->copy_to_daq(total_samples_delta + samples_since_trigger);
+        internal_o1_buffer_375_CHB->copy_to_daq(triggered_daq_shift);
     }
     buffer_read_write_mutex.unlock();
 
-    int numToGet = (daq_settings_copy.duration * get_samples_per_second()) / daq_settings_copy.downsample_factor;
     if(daq_settings_copy.doA) {
         daq_for_channel(1, numToGet, daq_settings_copy.downsample_factor, daq_settings_copy.units_sel[0], iostream);
     }

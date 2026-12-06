@@ -45,6 +45,7 @@ public:
     int addVector(short *firstElement, int numElements);
     int get(int address, bool daq = false);
     int mostRecentAddress = 0;
+    int mostRecentAddressDaq = 0;
     int mostRecentAddressPaused = 0;
     int firstDaqAddress = 0;
     int stream_index_at_last_call = 0;
@@ -62,7 +63,7 @@ public:
     double frontendGain = (75.0/1075.0);
     double voltage_ref = 1.65;
     int setPaused(bool is_paused, int mostRecentAddressDelta = 0, bool hard = false);
-    void copy_to_daq(int samples_since_trigger);
+    void copy_to_daq(int triggered_daq_shift);
     bool getPaused();
     bool setTriggerSettings(trigger_settings new_trigger_settings);
     bool setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);

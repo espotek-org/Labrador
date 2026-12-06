@@ -161,11 +161,9 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
 
     if(m_virtual_transform_settings.is_ac)
     {
-        tempAddress = (daq ? firstDaqAddress + (numToGet - 1) * interval_samples : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
+        tempAddress = (daq ? mostRecentAddressDaq : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
-            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), scope_gain, twelve_bit_multimeter, daq);
         m_ac_offset_adc_units = inverseSampleConvert(window_mean + (twelve_bit_multimeter ? 0 : voltage_ref), scope_gain, twelve_bit_multimeter);
     } else {
@@ -173,11 +171,9 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
     }
 
     for(int i=0;i<numToGet;i++){
-        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_samples): (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
+        tempAddress = (daq ? mostRecentAddressDaq: (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
-            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         double *data = outvec->data();
         if(m_virtual_transform_settings.is_ac)
             data[i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, round(interval_samples), scope_gain, twelve_bit_multimeter, daq) - window_mean) + m_virtual_transform_settings.offset;
@@ -204,12 +200,10 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
 
     for(int i=0;i<numToGet;i++){
         subsample_current_delay = delay_subsamples + round(interval_subsamples * i);
-        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_subsamples / 8)  : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
+        tempAddress = (daq ? mostRecentAddressDaq : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
         mask = 0x01 << (subsample_current_delay % 8);
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
-            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         tempInt = get(tempAddress, daq);
         data[i] = (((uint8_t)tempInt) & mask) ? 1. : 0.;
         data[i] = data[i] * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset;
@@ -451,11 +445,13 @@ int o1buffer::getSamplesSinceDaqTrigger() {
     return diff;
 }
 
-void o1buffer::copy_to_daq(int total_samples_delta){
+void o1buffer::copy_to_daq(int triggered_daq_shift){
     // caller should hold a mutex protection on 'buffer' access
-    firstDaqAddress = mostRecentAddress - total_samples_delta;
+    mostRecentAddressDaq = mostRecentAddress + triggered_daq_shift;
     if(firstDaqAddress < 0)
         firstDaqAddress += NUM_SAMPLES_PER_CHANNEL;
+    if(firstDaqAddress >= NUM_SAMPLES_PER_CHANNEL)
+        firstDaqAddress -= NUM_SAMPLES_PER_CHANNEL;
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
 
