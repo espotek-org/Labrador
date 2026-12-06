@@ -11,6 +11,8 @@
 #include "uartstyledecoder.h"
 #include <mutex>
 #include <thread>
+#include <chrono>
+#include <cstdio>
 
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_thread.h>
@@ -1853,6 +1855,11 @@ int usbCallHandler::send_mode_and_gain(){
     return 0;
 }
 
+// DIAGNOSTIC ONLY (qa/layout-switch-diag, never to be merged).
+static double diag_wall_s(){
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 int usbCallHandler::set_device_mode(int mode){
     if((mode < 0) || (mode > MAX_SUPPORTED_DEVICE_MODE)){
         return -1;
@@ -1870,14 +1877,18 @@ int usbCallHandler::set_device_mode(int mode){
         // length makes the board rebuild the mode it is in, and after the
         // mode request that could replace the new mode with the old.
         std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+        fprintf(stderr, "diag %.3f set_device_mode %d -> %d: stopping the stream\n", diag_wall_s(), deviceMode, mode);
         stop_streaming();
         deviceMode = mode;
         send_function_gen_settings(1);
         send_function_gen_settings(2);
         reset_scope_buffers();
-        return setup_usb_iso();
+        const int diag_error = setup_usb_iso();
+        fprintf(stderr, "diag %.3f set_device_mode: stream restarted (%d)\n", diag_wall_s(), diag_error);
+        return diag_error;
     }
     // The mode the board is in: only the gain, within the running stream.
+    fprintf(stderr, "diag %.3f set_device_mode %d -> %d: same board mode, buffers reset\n", diag_wall_s(), deviceMode, mode);
     deviceMode = mode;
     const int error = send_mode_and_gain();
     if(error) return error;
