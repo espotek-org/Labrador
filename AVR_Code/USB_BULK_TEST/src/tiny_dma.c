@@ -388,7 +388,7 @@ void tiny_dma_set_mode_2(void){
 	
 				
 	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.CTRLB = 0x00; //Re-armed with channel 2 (DMA_CH2_vect)
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
 	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
 	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
@@ -792,24 +792,54 @@ ISR(DMA_CH2_vect){
 		return;
 	}
 	#if defined(AIO_INTERFACE) || defined(SINGLE_ENDPOINT_INTERFACE)
-	DMA.CH2.CTRLA = 0x00;
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH2.TRFCNT = HALFPACKET_SIZE;
-
-	short ptr = usb_state ? 0 : PACKET_SIZE;
-
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
-
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
+	{
+	//Frame buffer b is the half usb_state does not name: CH1's samples at
+	//its start, CH2's (mode 2) half a frame on.
+	const unsigned short half = HALFPACKET_SIZE;
+	const unsigned char b = usb_state ? 0 : 1;
+	uint16_t dest = (uint16_t)&isoBuf[b ? PACKET_SIZE : 0];
+	//A channel that has finished its block is disabled already, with its
+	//settings: only the count, the destination and the enable are written,
+	//the enable last.
+	DMA.CH2.TRFCNT = half;
+	DMA.CH2.DESTADDR0 = dest & 0xFF;
+	DMA.CH2.DESTADDR1 = dest >> 8;
+	if(global_mode == 2){
+		//Mode 2: channel 3 takes CH2's samples on the same conversions, so
+		//its block ends on the same one, a transfer after channel 2's, and is
+		//re-armed here with it.  Both must be enabled again before the next
+		//conversion, 96 CPU cycles later at tier 1000.  Channel 3 used to be
+		//re-armed by its own interrupt, which waited for this one to finish
+		//and so often came too late: it missed a conversion, and from then on
+		//ran a sample behind.  On bulk at tier 1000 it fell about 60 samples
+		//behind within 5 s (CH2's trace 120 us late against CH1's), and when
+		//its block ends reached the frame on the wire, it overwrote it.  If it
+		//is ever found still running here, it is behind: it is stopped and
+		//started level with channel 2, losing the last few samples of the
+		//block it was in.
+		unsigned char guard = 4;
+		while((DMA.CH3.CTRLA & DMA_CH_ENABLE_bm) && --guard);
+		if(!guard){
+			DMA.CH3.CTRLA = 0x00;
+			guard = 20;
+			while((DMA.CH3.CTRLA & DMA_CH_ENABLE_bm) && --guard);
+		}
+		dest += half;
+		DMA.CH3.TRFCNT = half;
+		DMA.CH3.DESTADDR0 = dest & 0xFF;
+		DMA.CH3.DESTADDR1 = dest >> 8;
+		DMA.CH2.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH3.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.INTFLAGS = 0x08;
+	}
+	else{
+		DMA.CH2.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+	}
 	//Tag the buffer this block fills and switch a queued gain; after the
-	//re-arm, so the block starts as soon as it did before.  In mode 2 the
-	//switch waits for channel 3's interrupt, which runs next: made here, it
-	//would hold channel 3 un-armed while it waits for the ADC, and channel 3
-	//would miss a conversion.
-	unsigned char b = usb_state ? 0 : 1;
+	//re-arm, so the blocks start as soon as they can.
 	acq_set_tag(b, adc_gain_code);
-	if(adc_gain_pending && global_mode != 2) tiny_adc_switch_now(b, HALFPACKET_SIZE);
+	if(adc_gain_pending) tiny_adc_switch_now(b, half);
+	}
 	#endif
 }
 
@@ -823,6 +853,8 @@ ISR(DMA_CH3_vect){
 	#ifdef AIO_INTERFACE
 	if(active_transport == TRANSPORT_ISO6) return;
 	#endif
+	//Modes 1 and 4 (the logic analyser, whose second channel is the USART's
+	//or the SPI's); mode 2's channel 3 is re-armed in DMA_CH2_vect.
 	DMA.CH3.CTRLA = 0x00;
 	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH3.TRFCNT = HALFPACKET_SIZE;
@@ -833,7 +865,5 @@ ISR(DMA_CH3_vect){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
 	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
-	//Mode 2's gain switch, now both channels are re-armed (see DMA_CH2_vect).
-	if(adc_gain_pending && global_mode == 2) tiny_adc_switch_now(usb_state ? 0 : 1, HALFPACKET_SIZE);
 	#endif
 }
