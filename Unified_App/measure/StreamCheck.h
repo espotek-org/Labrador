@@ -11,7 +11,8 @@ class JsonWriter;
 
 // A period counts as an anomaly when it differs from the median period by more
 // than this fraction. One lost or repeated 1 ms USB frame shifts the waveform by
-// 375 samples, which exceeds this for any period under 7500 samples (above 50 Hz).
+// 500 samples (1000 in scope1-fast), which exceeds this for any period under 10000
+// samples (20000 in scope1-fast): above 50 Hz.
 constexpr double STREAM_ANOMALY_FRACTION = 0.05;
 
 // Continuity of one input's periodic signal over a stream.
@@ -26,6 +27,13 @@ struct StreamContinuity
     double max_period_deviation = 0; // fraction of the median
     uint64_t anomalies = 0;
     std::vector<double> anomaly_times_s; // the first 20, from the start of the stream
+    // The longest stretch over which every sample equalled the sample two USB
+    // frames (2 ms) before it. A board whose acquisition has stopped keeps sending
+    // its two frame buffers, so its stream repeats every 2 ms exactly, with valid
+    // checksums and nothing dropped; the periods above can then look regular (one
+    // crossing in the same place of every second frame). A live signal that is
+    // not locked to the 1 ms frame repeats for a few samples at most.
+    double longest_repeat_s = 0;
 };
 
 struct StreamCheckResult

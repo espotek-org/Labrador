@@ -23,15 +23,23 @@ void tiny_uart_setup(void){
 	
 	USARTC0.CTRLA = USART_RXCINTLVL_HI_gc;
 	USARTC0.CTRLC = USART_CMODE_MSPI_gc | 0b00000100; //LSB received first, UPCHA disabled
-	#if OVERCLOCK == 48
-		USARTC0.BAUDCTRLA = 7;  	//BSEL = fper/(2fbaud) -1;  48/(2*3) - 1 = 7
-	#else
-		USARTC0.BAUDCTRLA = 3;  	//BSEL = fper/(2fbaud) -1;  24/(2*3) - 1 = 3
-	#endif
+	tiny_uart_set_rate();
 	USARTC0.BAUDCTRLB = 0x00;// USART_BSCALE0_bm goes to 1.5MHz for some reason;
 	USARTC0.CTRLB = USART_RXEN_bm | USART_TXEN_bm;
 }
 
+
+//The logic analyser clocks one bit a sample, half a frame of bytes a channel
+//each 1 ms: 2, 3 or 4 Mbit/s in tiers 500, 750 and 1000 (globals.h).  At
+//48 MHz, BSEL = fper/(2fbaud) - 1.  The SPI slave (mode 4's CH2) runs off
+//this clock.
+void tiny_uart_set_rate(void){
+	switch(acq_tier){
+		case ACQ_TIER_500:  USARTC0.BAUDCTRLA = 11; break;
+		case ACQ_TIER_750:  USARTC0.BAUDCTRLA = 7;  break;
+		case ACQ_TIER_1000: USARTC0.BAUDCTRLA = 5;  break;
+	}
+}
 
 void tiny_spi_setup(void){
 	//Power Reduction disable

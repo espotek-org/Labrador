@@ -14,9 +14,12 @@
 #include "librador.h"
 
 #include "app/App.h"
+#include "app/RateTier.h"
 #include "app/StartupSignal.h"
+#include "ui/ReportProblemDialog.h"
 #include "ui/android/AndroidFrontend.h"
 
+#include <algorithm>
 #include <cmath>  // fmax / fmin
 #include <cstring> // strcpy
 
@@ -106,6 +109,7 @@ void AndroidFrontend::do_settings_panel_layout(
         if (collapse_settings) {
             *data_height = ImGui::GetContentRegionAvail().y;
         } else {
+            settings_height += ImGui::GetFrameHeight() + style.ItemSpacing.y * 2;
             settings_height = fmax(settings_height, ImGui::GetFontSize() + 2 * style.ItemSpacing.y);
             *data_height = ImGui::GetContentRegionAvail().y - settings_height;
         }
@@ -193,15 +197,21 @@ void AndroidFrontend::draw_settings_panel(App& app, bool landscape, bool screen_
             ImGui::NewLine();
         }
 
+        ImGui::Spacing();
+        bool open_menu = ImGui::Button("Menu", ImVec2(tile_singlet_width_pixels, 0.f));
+        maybe_clicked_background &= !ImGui::IsItemHovered();
 #ifndef __ANDROID__
         // Desktop testing escape hatch: the tile UI has no View menu, so the
         // way back to the desktop layout lives under the control tiles,
         // sized like a tile so it reads as part of the column.
-        ImGui::Spacing();
+        if (!landscape || settings_width >= 2.0f * tile_singlet_width_pixels + style.ItemSpacing.x)
+            ImGui::SameLine();
         if (ImGui::Button("Desktop layout", ImVec2(tile_singlet_width_pixels, 0.f)))
             app.setLayoutMode(App::LayoutMode::Desktop);
         maybe_clicked_background &= !ImGui::IsItemHovered();
 #endif
+        if (open_menu)
+            maybe_clicked_background = true;
 
         ImGui::EndChild();
     }
@@ -210,9 +220,15 @@ void AndroidFrontend::draw_settings_panel(App& app, bool landscape, bool screen_
 int AndroidFrontend::get_selector_popup_height()
 {
     ImGuiStyle& style = ImGui::GetStyle();
-    return style.WindowPadding.y + style.WindowBorderSize + style.ItemSpacing.y + ImGui::GetFontSize()
-        + style.ItemSpacing.y + style.SeparatorSize + CHECKBOX_SIZE * n_tiles
-        + style.ItemSpacing.y * (n_tiles - 1) + style.WindowPadding.y + style.WindowBorderSize;
+    const float frame_h = ImGui::GetFrameHeight();
+    return (int)(style.WindowPadding.y + style.WindowBorderSize + style.ItemSpacing.y
+        + ImGui::GetFontSize() + style.ItemSpacing.y + style.SeparatorSize
+        + CHECKBOX_SIZE * n_tiles + style.ItemSpacing.y * (n_tiles - 1)
+        + style.ItemSpacing.y + style.SeparatorSize + style.ItemSpacing.y
+        + ImGui::GetFontSize() + style.ItemSpacing.y
+        + frame_h * kRateTierCount + style.ItemSpacing.y * kRateTierCount
+        + style.SeparatorSize + style.ItemSpacing.y + frame_h
+        + style.WindowPadding.y + style.WindowBorderSize);
 }
 
 int AndroidFrontend::get_selector_popup_width()
@@ -222,28 +238,34 @@ int AndroidFrontend::get_selector_popup_width()
     for (int i = 0; i < n_tiles; i++) {
         text_width = fmax(text_width, ImGui::CalcTextSize(tiles[i]->name).x);
     }
-    return CHECKBOX_SIZE + style.ItemInnerSpacing.x + text_width
-        + 2 * (style.WindowBorderSize + style.WindowPadding.x);
+    static constexpr RateTier tiers[kRateTierCount]
+        = { RateTier::Tier500, RateTier::Tier750, RateTier::Tier1000 };
+    for (RateTier tier : tiers) {
+        text_width = fmax(text_width, ImGui::CalcTextSize(rateTierLabel(tier)).x);
+    }
+    text_width = fmax(text_width, ImGui::CalcTextSize("Report a problem").x);
+    return (int)(CHECKBOX_SIZE + style.ItemInnerSpacing.x + text_width
+        + 2 * (style.WindowBorderSize + style.WindowPadding.x));
 }
 
-void AndroidFrontend::draw_selector_popup(bool landscape, bool orientation_changed)
+void AndroidFrontend::draw_selector_popup(App& app, bool landscape, bool orientation_changed)
 {
     if (maybe_clicked_background || (orientation_changed && ImGui::IsPopupOpen("config_settings"))) {
-        ImVec2 main_window_bottom_right = ImGui::GetWindowPos() + ImGui::GetWindowSize();
-        ImVec2 centered_selector_window_bottom_right
-            = settings_window_center + ImVec2(get_selector_popup_width(), get_selector_popup_height()) / 2.;
-        if ((landscape && (centered_selector_window_bottom_right.x > main_window_bottom_right.x))
-            || (!landscape && (centered_selector_window_bottom_right.y > main_window_bottom_right.y))) {
-            ImVec2 edge_selector_window_pos = ImGui::GetWindowPos()
-                + ImVec2((ImGui::GetWindowSize().x - get_selector_popup_width()) * (landscape ? 1. : 0.5),
-                    (ImGui::GetWindowSize().y - get_selector_popup_height()) * (landscape ? 0.5 : 1));
-            ImGui::SetNextWindowPos(edge_selector_window_pos, 0, ImVec2(0.f, 0.f));
-        } else {
-            ImGui::SetNextWindowPos(settings_window_center, 0, ImVec2(0.5f, 0.5f));
-        }
+        const ImVec2 win_pos = ImGui::GetWindowPos();
+        const ImVec2 win_size = ImGui::GetWindowSize();
+        const float pop_w = (float)get_selector_popup_width();
+        const float pop_h = std::min((float)get_selector_popup_height(), std::max(120.0f, win_size.y - 16.0f));
+        ImVec2 pos = settings_window_center - ImVec2(pop_w, pop_h) * 0.5f;
+        pos.x = std::clamp(pos.x, win_pos.x + 8.0f, std::max(win_pos.x + 8.0f, win_pos.x + win_size.x - pop_w - 8.0f));
+        pos.y = std::clamp(pos.y, win_pos.y + 8.0f, std::max(win_pos.y + 8.0f, win_pos.y + win_size.y - pop_h - 8.0f));
+        (void)landscape;
+        ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(0.f, 0.f));
         ImGui::OpenPopup("config_settings");
         maybe_clicked_background = false;
     }
+    const ImVec2 win_size = ImGui::GetWindowSize();
+    ImGui::SetNextWindowSizeConstraints(
+        ImVec2(0.f, 0.f), ImVec2(std::max(160.f, win_size.x - 16.f), std::max(120.f, win_size.y - 16.f)));
     if (ImGui::BeginPopup("config_settings")) {
         ImGui::Text("Select tiles");
         ImGui::Separator();
@@ -253,6 +275,20 @@ void AndroidFrontend::draw_selector_popup(bool landscape, bool orientation_chang
                     tiles[i]->next_is_expanded = true;
                 }
             }
+        }
+        ImGui::Separator();
+        ImGui::Text("Sample rate");
+        static constexpr RateTier tiers[kRateTierCount]
+            = { RateTier::Tier500, RateTier::Tier750, RateTier::Tier1000 };
+        for (RateTier tier : tiers) {
+            if (ImGui::RadioButton(rateTierLabel(tier), app.rateTier() == tier)) {
+                app.setRateTier(tier);
+            }
+        }
+        ImGui::Separator();
+        if (ImGui::Button("Report a problem", ImVec2(-FLT_MIN, 0.f))) {
+            openReportProblemDialog();
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
@@ -398,7 +434,7 @@ void AndroidFrontend::update(App& app)
         ImGui::SameLine();
     }
 
-    draw_selector_popup(landscape, orientation_changed);
+    draw_selector_popup(app, landscape, orientation_changed);
     draw_settings_panel(app, landscape, screen_keyboard_shown);
     draw_collapse_button(landscape, dataWindowBottomLeft, dataWindowBottomRight);
 

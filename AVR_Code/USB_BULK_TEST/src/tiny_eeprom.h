@@ -20,8 +20,7 @@ void eeprom_safe_read();
 void eeprom_safe_write();
 void eeprom_cal_read();
 void eeprom_cal_write();
-extern volatile unsigned char eeprom_buffer_write[EEPROM_PAGE_SIZE];
-extern volatile unsigned char eeprom_buffer_read[EEPROM_PAGE_SIZE];
+extern volatile unsigned char eeprom_flag_page[EEPROM_PAGE_SIZE];
 extern volatile unsigned char eeprom_cal_buffer[EEPROM_PAGE_SIZE];
 
 

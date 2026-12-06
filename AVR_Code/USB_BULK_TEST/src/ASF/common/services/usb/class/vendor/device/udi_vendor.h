@@ -167,83 +167,94 @@ extern UDC_DESC_STORAGE udi_api_t udi_api_aio_bulk;
 
 #ifdef AIO_INTERFACE
 
-//! AIO descriptor set: three interfaces, each with a zero-endpoint default
-//! alternate setting (required for iso by USB 2.0 §5.6.3) and the streaming
-//! endpoints on alternate setting 1.
+//! AIO descriptor set: three interfaces (one per transport), each with a
+//! zero-endpoint default alternate setting (required for iso by USB 2.0
+//! §5.6.3) and streaming alternate settings 1, 2 and 3, one per rate tier
+//! (500, 750 and 1000 bytes a frame; see globals.h).  The endpoints are the
+//! same in every streaming setting; only their sizes, and so the bandwidth an
+//! iso setting reserves, follow the tier.
+typedef struct {
+	usb_iface_desc_t iface;
+	usb_ep_desc_t ep[6];
+	usb_ep_desc_t meta;
+} udi_aio_iso6_alt_t;
+
+typedef struct {
+	usb_iface_desc_t iface;
+	usb_ep_desc_t ep;
+	usb_ep_desc_t meta;
+} udi_aio_iso1_alt_t;
+
+typedef struct {
+	usb_iface_desc_t iface;
+	usb_ep_desc_t ep;
+} udi_aio_bulk_alt_t;
+
 typedef struct {
 	usb_iface_desc_t iso6_alt0;
-	usb_iface_desc_t iso6_alt1;
-	usb_ep_desc_t ep_iso_in;
-	usb_ep_desc_t ep_iso_in2;
-	usb_ep_desc_t ep_iso_in3;
-	usb_ep_desc_t ep_iso_in4;
-	usb_ep_desc_t ep_iso_in5;
-	usb_ep_desc_t ep_iso_in6;
-	usb_ep_desc_t ep_iso6_meta;
+	udi_aio_iso6_alt_t iso6[3];
 	usb_iface_desc_t iso1_alt0;
-	usb_iface_desc_t iso1_alt1;
-	usb_ep_desc_t ep_iso1_in;
-	usb_ep_desc_t ep_iso1_meta;
+	udi_aio_iso1_alt_t iso1[3];
 	usb_iface_desc_t bulk_alt0;
-	usb_iface_desc_t bulk_alt1;
-	usb_ep_desc_t ep_bulk_in;
+	udi_aio_bulk_alt_t bulk[3];
 } udi_aio_desc_t;
 
-#define UDI_AIO_IFACE_FIELDS(field, num, alt, neps) \
-	.field.bLength            = sizeof(usb_iface_desc_t),\
-	.field.bDescriptorType    = USB_DT_INTERFACE,\
-	.field.bInterfaceNumber   = num,\
-	.field.bAlternateSetting  = alt,\
-	.field.bNumEndpoints      = neps,\
-	.field.bInterfaceClass    = VENDOR_CLASS,\
-	.field.bInterfaceSubClass = VENDOR_SUBCLASS,\
-	.field.bInterfaceProtocol = VENDOR_PROTOCOL,\
-	.field.iInterface         = UDI_VENDOR_STRING_ID,
+#define UDI_AIO_IFACE(num, alt, neps) {\
+	.bLength            = sizeof(usb_iface_desc_t),\
+	.bDescriptorType    = USB_DT_INTERFACE,\
+	.bInterfaceNumber   = num,\
+	.bAlternateSetting  = alt,\
+	.bNumEndpoints      = neps,\
+	.bInterfaceClass    = VENDOR_CLASS,\
+	.bInterfaceSubClass = VENDOR_SUBCLASS,\
+	.bInterfaceProtocol = VENDOR_PROTOCOL,\
+	.iInterface         = UDI_VENDOR_STRING_ID,\
+	}
 
-#define UDI_AIO_ISO_EP_FIELDS(field, addr) \
-	.field.bLength            = sizeof(usb_ep_desc_t),\
-	.field.bDescriptorType    = USB_DT_ENDPOINT,\
-	.field.bEndpointAddress   = addr,\
-	.field.bmAttributes       = 0x05,\
-	.field.wMaxPacketSize     = LE16(UDI_VENDOR_EPS_SIZE_ISO_FS),\
-	.field.bInterval          = 1,
+#define UDI_AIO_EP(addr, attributes, size) {\
+	.bLength            = sizeof(usb_ep_desc_t),\
+	.bDescriptorType    = USB_DT_ENDPOINT,\
+	.bEndpointAddress   = addr,\
+	.bmAttributes       = attributes,\
+	.wMaxPacketSize     = LE16(size),\
+	.bInterval          = ((attributes) == USB_EP_TYPE_BULK) ? 0 : 1,\
+	}
 
-#define UDI_AIO_META_EP_FIELDS(field, addr) \
-	.field.bLength            = sizeof(usb_ep_desc_t),\
-	.field.bDescriptorType    = USB_DT_ENDPOINT,\
-	.field.bEndpointAddress   = addr,\
-	.field.bmAttributes       = 0x05,\
-	.field.wMaxPacketSize     = LE16(UDI_AIO_EPS_SIZE_META_FS),\
-	.field.bInterval          = 1,
+//! iso6: six data endpoints of `slice` bytes (see iso6_slice_bytes) + meta
+#define UDI_AIO_ISO6_ALT(alt, slice) {\
+	.iface = UDI_AIO_IFACE(UDI_AIO_IFACE_ISO6, alt, 7),\
+	.ep = {\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN,     0x05, slice),\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN + 1, 0x05, slice),\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN + 2, 0x05, slice),\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN + 3, 0x05, slice),\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN + 4, 0x05, slice),\
+		UDI_AIO_EP(UDI_VENDOR_EP_ISO_IN + 5, 0x05, slice),\
+	},\
+	.meta = UDI_AIO_EP(UDI_AIO_EP_ISO6_META, 0x05, UDI_AIO_EPS_SIZE_META_FS),\
+	}
+
+//! iso1: one data endpoint carrying the whole frame + meta
+#define UDI_AIO_ISO1_ALT(alt, frame) {\
+	.iface = UDI_AIO_IFACE(UDI_AIO_IFACE_ISO1, alt, 2),\
+	.ep = UDI_AIO_EP(UDI_AIO_EP_ISO1_IN, 0x05, frame),\
+	.meta = UDI_AIO_EP(UDI_AIO_EP_ISO1_META, 0x05, UDI_AIO_EPS_SIZE_META_FS),\
+	}
+
+//! bulk: one 64-byte endpoint, header framed in-stream
+#define UDI_AIO_BULK_ALT(alt) {\
+	.iface = UDI_AIO_IFACE(UDI_AIO_IFACE_BULK, alt, 1),\
+	.ep = UDI_AIO_EP(UDI_AIO_EP_BULK_IN, USB_EP_TYPE_BULK, UDI_AIO_EPS_SIZE_BULK_FS),\
+	}
 
 #define UDI_AIO_DESC_FS {\
-	UDI_AIO_IFACE_FIELDS(iso6_alt0, UDI_AIO_IFACE_ISO6, 0, 0) \
-	UDI_AIO_IFACE_FIELDS(iso6_alt1, UDI_AIO_IFACE_ISO6, 1, 7) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in,  UDI_VENDOR_EP_ISO_IN) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in2, UDI_VENDOR_EP_ISO_IN + 1) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in3, UDI_VENDOR_EP_ISO_IN + 2) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in4, UDI_VENDOR_EP_ISO_IN + 3) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in5, UDI_VENDOR_EP_ISO_IN + 4) \
-	UDI_AIO_ISO_EP_FIELDS(ep_iso_in6, UDI_VENDOR_EP_ISO_IN + 5) \
-	UDI_AIO_META_EP_FIELDS(ep_iso6_meta, UDI_AIO_EP_ISO6_META) \
-	UDI_AIO_IFACE_FIELDS(iso1_alt0, UDI_AIO_IFACE_ISO1, 0, 0) \
-	UDI_AIO_IFACE_FIELDS(iso1_alt1, UDI_AIO_IFACE_ISO1, 1, 2) \
-	.ep_iso1_in.bLength          = sizeof(usb_ep_desc_t),\
-	.ep_iso1_in.bDescriptorType  = USB_DT_ENDPOINT,\
-	.ep_iso1_in.bEndpointAddress = UDI_AIO_EP_ISO1_IN,\
-	.ep_iso1_in.bmAttributes     = 0x05,\
-	.ep_iso1_in.wMaxPacketSize   = LE16(UDI_AIO_EPS_SIZE_ISO1_FS),\
-	.ep_iso1_in.bInterval        = 1,\
-	UDI_AIO_META_EP_FIELDS(ep_iso1_meta, UDI_AIO_EP_ISO1_META) \
-	UDI_AIO_IFACE_FIELDS(bulk_alt0, UDI_AIO_IFACE_BULK, 0, 0) \
-	UDI_AIO_IFACE_FIELDS(bulk_alt1, UDI_AIO_IFACE_BULK, 1, 1) \
-	.ep_bulk_in.bLength          = sizeof(usb_ep_desc_t),\
-	.ep_bulk_in.bDescriptorType  = USB_DT_ENDPOINT,\
-	.ep_bulk_in.bEndpointAddress = UDI_AIO_EP_BULK_IN,\
-	.ep_bulk_in.bmAttributes     = USB_EP_TYPE_BULK,\
-	.ep_bulk_in.wMaxPacketSize   = LE16(UDI_AIO_EPS_SIZE_BULK_FS),\
-	.ep_bulk_in.bInterval        = 0,\
-   }
+	.iso6_alt0 = UDI_AIO_IFACE(UDI_AIO_IFACE_ISO6, 0, 0),\
+	.iso6 = { UDI_AIO_ISO6_ALT(1, 84), UDI_AIO_ISO6_ALT(2, 125), UDI_AIO_ISO6_ALT(3, 168) },\
+	.iso1_alt0 = UDI_AIO_IFACE(UDI_AIO_IFACE_ISO1, 0, 0),\
+	.iso1 = { UDI_AIO_ISO1_ALT(1, 500), UDI_AIO_ISO1_ALT(2, 750), UDI_AIO_ISO1_ALT(3, 1000) },\
+	.bulk_alt0 = UDI_AIO_IFACE(UDI_AIO_IFACE_BULK, 0, 0),\
+	.bulk = { UDI_AIO_BULK_ALT(1), UDI_AIO_BULK_ALT(2), UDI_AIO_BULK_ALT(3) },\
+	}
 
 #endif // AIO_INTERFACE
 

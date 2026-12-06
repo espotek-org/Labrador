@@ -23,9 +23,12 @@ public:
 		float LookbackTimeWindow = 1.f;
 		const char* SignalComboList[2] = { "OSC1", "OSC2" };
 
-		std::array<const char*, 56> SampleRatesComboList{};
-		std::array<std::string, 56> SampleRatesLabels{};
-		std::array<int, 56> SampleRatesValues{};
+		// The divisors of the rate tier's per-channel rate, highest first
+		// (rebuilt when the tier changes: buildSampleRatesCombo).
+		std::vector<const char*> SampleRatesComboList;
+		std::vector<std::string> SampleRatesLabels;
+		std::vector<int> SampleRatesValues;
+		int SampleRatesBase = 0;
 
 		const char* WindowComboList[2] = { "Hann", "Rectangular" };
 		float ItemWidth = 100.0f;
@@ -197,6 +200,7 @@ public:
 							widget();
 						};
 
+						buildSampleRatesCombo();
 						row("Sample Rate", [&] {
 							ImGui::Combo("##SampleRate",
 								&SA.SampleRatesComboCurrentItem,
@@ -371,10 +375,24 @@ private:
 			}
 			else return std::to_string(hz) + " Hz";
 		};
-		for (int i = 0; i < 56; ++i) {
-			SA.SampleRatesLabels[i] = fmt_hz_khz(constants::DIVISORS_375000[55 - i]);
-			SA.SampleRatesComboList[i] = SA.SampleRatesLabels[i].c_str();
-			SA.SampleRatesValues[i] = constants::DIVISORS_375000[55 - i];
+		const std::vector<int>& divisors = constants::SampleRateDivisors();
+		if (!divisors.empty() && divisors.back() == SA.SampleRatesBase)
+			return;
+		// A new tier: keep the chosen rate if the new list has it, else its top.
+		const int chosen = SA.SampleRatesValues.empty() ? 0 : SA.SampleRatesValues[SA.SampleRatesComboCurrentItem];
+		const size_t n = divisors.size();
+		SA.SampleRatesLabels.resize(n);
+		SA.SampleRatesComboList.resize(n);
+		SA.SampleRatesValues.resize(n);
+		SA.SampleRatesComboCurrentItem = 0;
+		for (size_t i = 0; i < n; ++i) {
+			SA.SampleRatesValues[i] = divisors[n - 1 - i];
+			SA.SampleRatesLabels[i] = fmt_hz_khz(SA.SampleRatesValues[i]);
+			if (SA.SampleRatesValues[i] == chosen)
+				SA.SampleRatesComboCurrentItem = (int)i;
 		}
+		for (size_t i = 0; i < n; ++i)
+			SA.SampleRatesComboList[i] = SA.SampleRatesLabels[i].c_str();
+		SA.SampleRatesBase = divisors.back();
 	}
 };

@@ -675,10 +675,10 @@ public:
 			std::vector<double> time_math = (time_osc1.size() >= time_osc2.size()) ? time_osc1 : time_osc2;
 			if (time_math.empty()) {
 				// create time vector based on current x-axis limits if both oscs are empty
-				// use number of points based on a 375000 Hz sample rate
+				// use number of points based on the scope's sample rate
 				double x_min = ImPlot::GetPlotLimits().X.Min;
 				double x_max = ImPlot::GetPlotLimits().X.Max;
-				const double sample_rate = 375000.0;
+				const double sample_rate = librador_get_scope_sample_rate();
 				size_t num_points = static_cast<size_t>((x_max - x_min) * sample_rate);
 				time_math.resize(num_points);
 				for (size_t i = 0; i < num_points; i++) {
@@ -2066,7 +2066,7 @@ protected:
 	int last_update_frame = 10;
 	// Spectrum Stuff
 	double init_freq_range_lower = 1e-3;
-	double init_freq_range_upper = 375000. / 2;
+	double init_freq_range_upper = MAX_SCOPE_SAMPLE_RATE / 2;
 	struct AxisLimitRanges {
 		double init_lower;
 		double init_upper;

@@ -38,6 +38,7 @@ public:
 	{
 		if (!paused)
 		{
+			FollowRateTier();
 
 			std::vector<double>* raw_data_ptr = librador_get_analog_data_by_rate(
 			    channel, ft_time_window, ft_sample_rate, delay_s, filter_mode);
@@ -597,7 +598,21 @@ public:
 		sum /= periodic_data.size();
 		return sum;
 	}
-	void PerformSpectrumAnalysis(double sample_rate = 375000,
+	// The frequency measurement asks librador for the rate tier's per-channel
+	// rate, which divides the stream's rate in every mode (mode 6 runs at twice
+	// it).  librador is not initialised in LABRADOR_NO_USB runs; the rates
+	// then stay as they are.
+	void FollowRateTier()
+	{
+		const double rate = librador_get_scope_sample_rate();
+		if (rate > 0 && rate != ft_sample_rate)
+		{
+			ft_sample_rate = rate;
+			ft_time_window = ft_size / ft_sample_rate;
+			raw_time_step = 1 / ft_sample_rate;
+		}
+	}
+	void PerformSpectrumAnalysis(double sample_rate,
 		double time_window = 5,
 		int windowing_function = 0)       // 0=Hann, 1=Rectangular
 	{
@@ -1052,7 +1067,7 @@ private:
 	double trigger_time_plot = 0; // seconds, time that trigger shows on plot
 	double extended_data_sample_rate_hz = 0;
 	int max_plot_samples = 2048;
-	double max_sample_rate = 375000;
+	double max_sample_rate = MAX_SCOPE_SAMPLE_RATE;
 	// spectrum analyser
 	std::vector<double> data_for_spectrum = {};
 	std::vector<double> time_for_spectrum = {};
@@ -1074,7 +1089,7 @@ private:
 	fftw_complex* data_ft_out_filtered;
 	double* data_ft_in_filtered;
 	fftw_plan reverse_plan;
-	double ft_sample_rate = max_sample_rate; // sets max frequency detection (must be a factor of the max sample rate)
+	double ft_sample_rate = max_sample_rate; // sets max frequency detection; follows the rate tier (FollowRateTier)
 	double ft_time_window = ft_size / ft_sample_rate; // sets frequency detection resolution (and min frequency detection)
 	double raw_time_step = 1 / ft_sample_rate;
 	// mini buffer (used for determining gain of oscilloscope)
@@ -1145,8 +1160,8 @@ private:
 	double CalculateSampleRate()
 	{
 		double sample_rate = max_plot_samples / time_window;
-		for (auto i = constants::DIVISORS_375000.rbegin();
-		     i != constants::DIVISORS_375000.rend(); ++i)
+		const std::vector<int>& divisors = constants::SampleRateDivisors();
+		for (auto i = divisors.rbegin(); i != divisors.rend(); ++i)
 		{
 			int divisor = *i;
 			if (sample_rate > divisor)
@@ -1196,6 +1211,7 @@ private:
 	}
 	void FillMiniBuffer() // used for auto osc gain and that's all
 	{
+		FollowRateTier();
 		std::vector<double>* buffer_update_ptr = librador_get_analog_data_sincelast(
 		    channel, 5, ft_sample_rate, delay_s, filter_mode);
 		if (buffer_update_ptr)
