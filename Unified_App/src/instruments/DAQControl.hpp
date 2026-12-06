@@ -11,7 +11,7 @@
 /// recent few seconds of data, so "recording" means dumping the trailing
 /// window: librador_daq snapshots the buffer and writes the last
 /// (duration x sample rate) samples on its own thread;
-/// librador_poll_daq_status() reports when that thread has finished.
+/// librador_poll_daq_thread_status() reports when that thread has finished.
 /// </summary>
 class DAQControl : public ControlWidget
 {
@@ -43,7 +43,7 @@ public:
 		// poll every frame while active, flash "Saved" once it goes idle)
 		if (recording)
 		{
-			recording = librador_poll_daq_status();
+			recording = librador_poll_daq_thread_status();
 			if (!recording)
 				saved_flash = 1.0f; // linger period, mirrors daq_ui's timer2
 		}
@@ -64,7 +64,7 @@ public:
 		// frame — librador_daq requires the selected units to be valid)
 		for (int ch : { 1, 2 })
 		{
-			usbCallHandler::daqUnitOptions& u = units_sel[ch - 1];
+			usbCallHandler::daqUnitOptions& u = settings.units_sel[ch - 1];
 			if (u == usbCallHandler::daqUnitOptions::None
 			    || usbCallHandler::daqUnitIsForScope[u] == chIsLogic(ch))
 			{
@@ -82,18 +82,19 @@ public:
 		ImGui::Text("Duration");
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ScaledPx(120.0f));
-		ImGui::InputFloat("##daq_duration", &duration, 0.0f, 0.0f, "%.3f s");
-		duration = ImMin(duration, 10.0f); // device buffer holds ~10 s
-		duration = ImMax(duration, 0.0f);
-		duration = IM_ROUND(duration * 1000) / 1000.0f;
+		ImGui::InputFloat("##daq_duration", &settings.duration, 0.0f, 0.0f, "%.3f s");
+		settings.duration = ImMin(settings.duration, 10.0f); // device buffer holds ~10 s
+		settings.duration = ImMax(settings.duration, 0.0f);
+		settings.duration = IM_ROUND(settings.duration * 1000) / 1000.0f;
 
 		// Keep every Nth sample
 		ImGui::Text("Downsample");
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ScaledPx(120.0f));
+        ImU8 ds = settings.downsample_factor;
 		ImGui::InputScalar("##daq_downsample", ImGuiDataType_U8,
-		    &downsample_factor, &u8_one, NULL, "%u");
-		downsample_factor = ImMax(downsample_factor, u8_one);
+		    &ds, &u8_one, NULL, "%u");
+		settings.downsample_factor = ImMax(ds, u8_one);
 
 		// numToGet / interval_samples, computed exactly as daq_ui does:
 		// base ADC rate is 375 kSa/s (750 in the double-rate mode 6), so
@@ -101,42 +102,39 @@ public:
 		// unpack to 8 bits per ADC sample, but librador applies that x8
 		// internally (daq_for_channel passes numToGet * 8 to
 		// getMany_singleBit) — numToGet stays in base-rate samples here.
-		double base_rate_kSa
-		    = (inputs->mode() == InputsControl::Mode::Scope750) ? 750.0 : 375.0;
-		int numToGet = (int)(1e3 * (duration * base_rate_kSa) / downsample_factor);
-		int interval_samples = downsample_factor;
+        double base_rate_kSa
+            = librador_get_samples_per_second()/1e3;
+		int numToGet = (int)(1e3 * (settings.duration * base_rate_kSa) / settings.downsample_factor);
 		ImGui::TextColored(
 		    constants::GRAY_TEXT, "%d samples per channel", numToGet);
 
-		bool do_a = record_a && chActive(1);
-		bool do_b = record_b && chActive(2);
+		settings.doA = record_a && chActive(1);
+		settings.doB = record_b && chActive(2);
 
-		ImGui::BeginDisabled(!(do_a || do_b) || duration == 0.0f);
+		ImGui::BeginDisabled(!(settings.doA || settings.doB) || settings.duration == 0.0f);
 		if (ImGui::Button("Start##daq"))
 		{
 			// librador_daq channel encoding (see usbcallhandler drive_daq):
 			// 1 = CH A, 2 = CH B, 3 = both
-			int channel = (do_a ? 1 : 0) | (do_b ? 2 : 0);
 			dialog_open = true;
 			// Async save dialog; the callback runs on the main thread during
 			// a later frame (PumpFileDialogResults), so start the DAQ inside
 			// it. TODO(mobile layout): Android needs Brent's documents-dir
 			// flow instead of a native save dialog.
 			ShowSaveFileDialog("txt",
-			    [this, channel, numToGet, interval_samples](const char* path) {
+			    [this](const char* path) {
 				    dialog_open = false;
 				    if (!path)
 					    return; // user cancelled
-				    // units_sel/out_path are members because the writer
+				    // units_sel/settings.full_path are members because the writer
 				    // thread reads them after this callback returns
-				    out_path = path;
-				    if (out_path.size() < 4
-				        || out_path.compare(out_path.size() - 4, 4, ".txt") != 0)
+				    strcpy(settings.full_path,path);
+				    if (strlen(settings.full_path) < 4
+				        || strcmp(settings.full_path + strlen(settings.full_path) - 4, ".txt") != 0)
 				    {
-					    out_path += ".txt";
+					    strcat(settings.full_path,".txt");
 				    }
-				    int error = librador_daq(channel, numToGet,
-				        interval_samples, units_sel, out_path.c_str());
+				    int error = librador_daq(0.f);
 				    if (error == 1) // librador_daq returns 1 on success
 				    {
 					    recording = true;
@@ -164,6 +162,7 @@ public:
 			saved_flash -= ImGui::GetIO().DeltaTime;
 			ImGui::TextUnformatted("Saved");
 		}
+        librador_set_daq_settings(settings);
 	}
 
 	/// <summary>
@@ -185,7 +184,7 @@ private:
 		ImGui::Checkbox((std::string(name) + "##daq_rec").c_str(), record);
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ScaledPx(90.0f));
-		int sel = units_sel[ch - 1];
+		int sel = settings.units_sel[ch - 1];
 		if (ImGui::BeginCombo((std::string("##daq_units_") + name).c_str(),
 		        usbCallHandler::daq_unit_labels[sel]))
 		{
@@ -197,7 +196,7 @@ private:
 				    || usbCallHandler::daqUnitIsForScope[n] == chIsLogic(ch))
 					continue;
 				if (ImGui::Selectable(usbCallHandler::daq_unit_labels[n], n == sel))
-					units_sel[ch - 1] = (usbCallHandler::daqUnitOptions)n;
+					settings.units_sel[ch - 1] = (usbCallHandler::daqUnitOptions)n;
 			}
 			ImGui::EndCombo();
 		}
@@ -228,25 +227,19 @@ private:
 	/// </summary>
 	float effectiveRate_kSa(int ch) const
 	{
-		float base = !chActive(ch)
-		    ? 0.0f
-		    : (inputs->mode() == InputsControl::Mode::Scope750 ? 750.0f : 375.0f);
+        float base
+            = !chActive(ch) ? 0.0f : librador_get_samples_per_second()/1e3;
 		float rate = base * (chIsLogic(ch) ? 8.0f : 1.0f);
-		return rate / (float)downsample_factor;
+		return rate / (float)settings.downsample_factor;
 	}
 
 	InputsControl* inputs = nullptr;
 	// Read by the DAQ writer thread — must stay alive for the whole recording
-	usbCallHandler::daqUnitOptions units_sel[2]
-	    = { usbCallHandler::daqUnitOptions::Volts,
-		  usbCallHandler::daqUnitOptions::Volts };
-	std::string out_path;
 
 	bool record_a = true;
 	bool record_b = false;
-	float duration = 1.0f; // seconds
 	const ImU8 u8_one = 1;
-	ImU8 downsample_factor = 1;
+    usbCallHandler::daq_settings settings;
 
 	bool dialog_open = false;   // save dialog is up, waiting for the callback
 	bool recording = false;     // writer thread is running

@@ -10,6 +10,7 @@
 #define MULTIMETER_INVERT
 
 class uartStyleDecoder;
+class usbCallHandler;
 struct UartSettings;
 
 // Analog samples are stored in steps of the ADC at gain 64: dispatch_frame
@@ -40,8 +41,9 @@ public:
             return (offset == other.offset) && (gain == other.gain) && (is_ac == other.is_ac) && (is_paused == other.is_paused);
         }
     };
-    o1buffer(double sps);
+    o1buffer(usbCallHandler* parent, double sps);
     ~o1buffer();
+    usbCallHandler* parent;
     int reset(bool hard);
     void add(int value, int address);
     int addVector(int *firstElement, int numElements);
@@ -52,7 +54,7 @@ public:
     // (mostRecentAddress - (total_samples_added - 1 - k)) mod buffer length.
     uint64_t total_samples_added = 0;
     int mostRecentAddressPaused = 0;
-    int mostRecentAddressDAQ = 0;
+    int firstDaqAddress = 0;
     int stream_index_at_last_call = 0;
     int distanceFromMostRecentAddress(int index);
     // steps_per_lsb: stored units per ADC step at the gain set now (kNormalisedScopeGain / gain),
@@ -70,7 +72,7 @@ public:
     double frontendGain = (75.0/1075.0);
     double voltage_ref = 1.65;
     int setPaused(bool is_paused, int mostRecentAddressDelta = 0, bool hard = false);
-    void copy_to_daq();
+    void copy_to_daq(int samples_since_trigger);
     // Copies raw samples [start, start+num) by absolute index into out.
     // False if any of them was overwritten or has not arrived yet.
     // Caller must hold the buffer mutex (as for copy_to_daq).
@@ -81,12 +83,13 @@ public:
     bool setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);
     void setUartDecodeSettings(UartSettings new_settings);
     bool isTriggeringEnabled();
-    int getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq = false, bool* single_shot_reached = NULL, int* trigger_delay_out = NULL);
+    int getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq = false, bool* triggered = NULL, bool* single_shot_reached = NULL, int* trigger_delay_out = NULL);
     double m_samples_per_second;
     int m_bufferLen = NUM_SAMPLES_PER_CHANNEL;
     void UartDecode();
     char * getUart_String(bool* parity_check);
     double get_filtered_sample(int index, int filter_type, int filter_size, bool twelve_bit_multimeter, bool daq = false);
+    int getSamplesSinceDaqTrigger();
 private:
     trigger_settings m_trigger_settings;
     virtual_transform_settings m_virtual_transform_settings;

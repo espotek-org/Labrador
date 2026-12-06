@@ -174,6 +174,7 @@ private:
     int iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false ;
+    std::atomic<bool> need_daq_poll = false ;
 
     std::mutex iso_thread_shutdown_mutex;
     std::mutex buffer_read_write_mutex;

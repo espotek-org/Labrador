@@ -113,13 +113,13 @@ int librador_avr_debug(){
     return internal_librador_object->usb_driver->avrDebug();
 }
 
-int librador_daq(int channel, int numToGet, int interval_samples, usbCallHandler::daqUnitOptions units_sel[2], const char* filename)
+int librador_daq(bool dont_wait)
 {
     CHECK_API_INITIALISED
     CHECK_USB_INITIALISED
 
-    internal_librador_object->usb_driver->spawn_daq_thread(channel, numToGet, interval_samples, units_sel, filename);
-    return 1;
+    bool success = internal_librador_object->usb_driver->spawn_daq_thread(dont_wait, false);
+    return success;
 }
 
 int librador_get_analog_sample_count(int channel, uint64_t* count)
@@ -588,7 +588,12 @@ void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_tran
     if(!internal_librador_object) return;
     return internal_librador_object->usb_driver->setVirtualTransformSettings(channel, new_virtual_transform_settings);
 }
- 
+ void librador_set_daq_settings(usbCallHandler::daq_settings new_daq_settings)
+{
+    if(!internal_librador_object) return;
+    return internal_librador_object->usb_driver->setDaqSettings(new_daq_settings);
+}
+
 char * librador_get_uart_string(int channel, bool* parity_check)
 {
     if(!internal_librador_object) return nullptr;
@@ -706,10 +711,20 @@ bool librador_iso_thread_is_active()
     return internal_librador_object->usb_driver->isoThreadIsActive();
 }
 
-bool librador_poll_daq_status()
+usbCallHandler::daqStatus librador_poll_daq_thread_status()
 {
-    if(!internal_librador_object) return false;
-    return internal_librador_object->usb_driver->poll_daq_status();
+    if(!internal_librador_object) return usbCallHandler::daqStatus::Off;
+    return internal_librador_object->usb_driver->poll_daq_thread_status();
 }
 
+bool librador_disarm_daq()
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->disarm_daq();
+}
 
+bool librador_arm_daq()
+{
+    if(!internal_librador_object) return false;
+    return internal_librador_object->usb_driver->arm_daq();
+}

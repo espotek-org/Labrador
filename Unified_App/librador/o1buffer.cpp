@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "uartstyledecoder.h"
+#include "usbcallhandler.h"
 
 
 //TODO: incorporate mostRecentAddressPaused into getSinceLast?
@@ -17,7 +18,7 @@ std::mutex buffer_mutex2;
 //o1buffer is an object that has o(1) access times for its elements.
 //At the moment it's basically an array, but I'm keeping it as an object so it can be changed to something more memory efficient later.
 //See isobuffer in github.com/espotek-org/labrador for an example of a much more compact (RAM-wise) buffer.
-o1buffer::o1buffer(double sps)
+o1buffer::o1buffer(usbCallHandler* in_parent, double sps)
 {
     buffer = (int *) (malloc(sizeof(int)*NUM_SAMPLES_PER_CHANNEL));
     buffer_paused = (int *) (malloc(sizeof(int)*NUM_SAMPLES_PER_CHANNEL));
@@ -25,6 +26,7 @@ o1buffer::o1buffer(double sps)
     m_is_triggered = (bool *) (malloc(sizeof(bool)*NUM_SAMPLES_PER_CHANNEL));
     m_samples_per_second = sps;
     m_uart_decoder = new uartStyleDecoder(this);
+    parent = in_parent;
 }
 
 o1buffer::~o1buffer(){
@@ -131,9 +133,11 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
 
     if(m_virtual_transform_settings.is_ac)
     {
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
+        tempAddress = (daq ? firstDaqAddress + (numToGet - 1) * interval_samples : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
+        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
+            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), twelve_bit_multimeter, daq);
         m_ac_offset_adc_units = inverseSampleConvert(window_mean + (twelve_bit_multimeter ? 0 : voltage_ref), twelve_bit_multimeter);
     } else {
@@ -141,10 +145,11 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
     }
 
     for(int i=0;i<numToGet;i++){
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
-        if(tempAddress < 0){
+        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_samples): (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
+        if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        }
+        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
+            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         double *data = outvec->data();
         if(m_virtual_transform_settings.is_ac)
             data[i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, round(interval_samples), twelve_bit_multimeter, daq) - window_mean) + m_virtual_transform_settings.offset;
@@ -161,12 +166,8 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
     if(daq) {
         outvec = &convertedStream_double_daq;
     } else {
-        outvec = &convertedStream_double;
-    }
-    //Resize the vector
-    outvec->resize(numToGet);
-
-    //Copy raw samples out.
+        outvec = &convertedStream_double; } //Resize the vector outvec->resize(numToGet); Copy raw samples out.
+    outvec->resize(numToGet); // without this, the app can seg fault
     int tempAddress;
     int subsample_current_delay;
     uint8_t mask;
@@ -175,11 +176,12 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
 
     for(int i=0;i<numToGet;i++){
         subsample_current_delay = delay_subsamples + round(interval_subsamples * i);
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
+        tempAddress = (daq ? firstDaqAddress + round((numToGet - 1) * interval_subsamples / 8)  : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
         mask = 0x01 << (subsample_current_delay % 8);
-        if(tempAddress < 0){
+        if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        }
+        else if (tempAddress > NUM_SAMPLES_PER_CHANNEL)
+            tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         tempInt = get(tempAddress, daq);
         data[i] = (((uint8_t)tempInt) & mask) ? 1. : 0.;
         data[i] = data[i] * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset;
@@ -357,9 +359,13 @@ void o1buffer::checkTriggered(int mostRecentAddress) {
             m_is_triggered[mostRecentAddress] = true;
         m_triggerSeekState = TriggerSeekState::BelowTriggerLevel;
     } 
+    if(m_is_triggered[mostRecentAddress] && parent->isDaqArmed()) {
+        firstDaqAddress = mostRecentAddress;
+        parent->spawn_daq_thread(false, true);
+    }
 }
 
-int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq, bool* single_shot_reached, int* trigger_delay_out) {
+int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq, bool* triggered, bool* single_shot_reached, int* trigger_delay_out) {
     int tempAddress = mostRecentAddress - delay_samples;
     if((m_trigger_settings.trigger_type == TriggerType::Disabled) || (m_virtual_transform_settings.is_paused) || daq)
         return delay_samples;
@@ -369,6 +375,7 @@ int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
         if(m_is_triggered[tempAddress])
         {
+            *triggered = true;
             if(m_trigger_settings.is_single_shot)
             {
                 if(!(single_shot_reached == nullptr)) {
@@ -405,9 +412,22 @@ int o1buffer::setPaused(bool is_paused, int mostRecentAddressDelta, bool hard){
     return 0;
 }
 
-void o1buffer::copy_to_daq(){
+// to synchronize the daq start points of multiple buffers;
+// if this gets called, the buffer should have recently encountered a trigger point
+//    that set firstDaqAddress
+// caller should ensure mostRecentAddress isn't being used by another thread
+int o1buffer::getSamplesSinceDaqTrigger() {
+    int diff = mostRecentAddress - firstDaqAddress;
+    if(diff < 0)
+        diff += NUM_SAMPLES_PER_CHANNEL;
+    return diff;
+}
+
+void o1buffer::copy_to_daq(int total_samples_delta){
     // caller should hold a mutex protection on 'buffer' access
-    mostRecentAddressDAQ = mostRecentAddress;
+    firstDaqAddress = mostRecentAddress - total_samples_delta;
+    if(firstDaqAddress < 0)
+        firstDaqAddress += NUM_SAMPLES_PER_CHANNEL;
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
 

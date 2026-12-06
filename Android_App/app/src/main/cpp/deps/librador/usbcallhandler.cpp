@@ -358,7 +358,6 @@ int usbCallHandler::avrDebug(void){
 void usbCallHandler::spawn_daq_thread(int channel, int numToGet, int interval_samples, daqUnitOptions units_sel[2], const char* filename) {
     daq_thread_active = true;
     daq_thread = new std::thread(&usbCallHandler::drive_daq, this, channel, numToGet, interval_samples, units_sel, filename);
-    daq_thread_active = false;
 }
 
 bool usbCallHandler::poll_daq_status() {
@@ -449,6 +448,7 @@ void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, 
     jmethodID scanFileID = env->GetMethodID(MainActivity, "scanFile", "(Ljava/lang/String;)V");
     jstring jfilename = env->NewStringUTF(filepath);
     env->CallVoidMethod(MainActivityObject, scanFileID, jfilename);
+    daq_thread_active = false;
 }
 
 std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq) {
