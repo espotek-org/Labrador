@@ -194,6 +194,14 @@ App::LayoutMode App::resolvedLayout() const
 // point m_active_frontend at it. Each form factor's frontend is created once
 // and cached, so toggling the View menu between layouts preserves each one's
 // state. Runs before pollDevice each frame so onDeviceConnected has a target.
+// DIAGNOSTIC ONLY (qa/layout-switch-diag, never to be merged): wall-clock
+// timing of a layout takeover and of the stuck-board watchdog after it.
+static double diagWallS()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static double s_diag_takeover_s = -1.0;
+
 void App::ensureFrontend()
 {
     LayoutMode want = resolvedLayout();
@@ -230,6 +238,12 @@ void App::ensureFrontend()
     // board, sending only what changes. After a switch the board still holds
     // the previous layout's mode, gain and generator settings, so the layout
     // taking over sends all of its own, as it does when a board connects.
+    if (m_active_frontend != previous)
+    {
+        s_diag_takeover_s = diagWallS();
+        fprintf(stderr, "diag %.3f takeover: layout %d, connected=%d flashing=%d\n", s_diag_takeover_s,
+            (int)want, (int)connected, (int)m_flashing.load());
+    }
     if (m_active_frontend != previous && connected && !m_flashing)
         m_active_frontend->onDeviceConnected(*this);
 }
@@ -556,14 +570,26 @@ void App::Update()
     const bool inspecting_paused
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
+    bool diag_flat = false;
     bool uninit_now = uninit_check_armed && !inspecting_paused
-        && (stream_stalled || CheckIfInUninitialisedMode());
+        && (stream_stalled || (diag_flat = CheckIfInUninitialisedMode()));
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
         ? std::min(now_s - m_uninit_last_wall_s, 0.25)
         : 0.0;
     m_uninit_last_wall_s = now_s;
+    if (s_diag_takeover_s >= 0.0 && now_s - s_diag_takeover_s < 1.5)
+    {
+        uint64_t diag_ok = 0, diag_bad = 0, diag_dropped = 0, diag_unvalidated = 0;
+        librador_get_frame_stats(&diag_ok, &diag_bad, &diag_dropped, &diag_unvalidated);
+        fprintf(stderr,
+            "diag %.3f frame: dt=%.3f connected=%d armed=%d paused=%d stalled=%d flat=%d enter_s=%.3f "
+            "resets=%d popup=%d frames ok=%llu bad=%llu dropped=%llu\n",
+            now_s, dt, (int)connected, (int)uninit_check_armed, (int)inspecting_paused, (int)stream_stalled,
+            (int)diag_flat, uninit_enter_s, m_uninit_auto_resets, (int)uninitialised_mode,
+            (unsigned long long)diag_ok, (unsigned long long)diag_bad, (unsigned long long)diag_dropped);
+    }
     if (uninit_now)
     {
         uninit_enter_s += dt;
@@ -583,6 +609,7 @@ void App::Update()
             // "crashed" — that was PSUControl's std::exit on the reset's -421,
             // fixed in 6478c9e; esc_spam now proves mid-stream resets safe.)
             m_uninit_auto_resets++;
+            fprintf(stderr, "diag %.3f watchdog fires, enter_s=%.3f\n", now_s, uninit_enter_s);
             fprintf(stderr,
                 "uninitialised-state suspicion (%s): automatic USB reset %d/2\n",
                 stream_stalled ? "stream stalled" : "flat capture",
@@ -592,6 +619,7 @@ void App::Update()
         }
         else
         {
+            fprintf(stderr, "diag %.3f watchdog opens the popup, enter_s=%.3f\n", now_s, uninit_enter_s);
             uninitialised_mode = true;
             ImGui::OpenPopup("Warning!##UninitialisedModePopup");
         }
