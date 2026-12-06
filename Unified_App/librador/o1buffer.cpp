@@ -448,10 +448,10 @@ int o1buffer::getSamplesSinceDaqTrigger() {
 void o1buffer::copy_to_daq(int triggered_daq_shift){
     // caller should hold a mutex protection on 'buffer' access
     mostRecentAddressDaq = mostRecentAddress + triggered_daq_shift;
-    if(firstDaqAddress < 0)
-        firstDaqAddress += NUM_SAMPLES_PER_CHANNEL;
-    if(firstDaqAddress >= NUM_SAMPLES_PER_CHANNEL)
-        firstDaqAddress -= NUM_SAMPLES_PER_CHANNEL;
+    if(mostRecentAddressDaq < 0)
+        mostRecentAddressDaq += NUM_SAMPLES_PER_CHANNEL;
+    if(mostRecentAddressDaq >= NUM_SAMPLES_PER_CHANNEL)
+        mostRecentAddressDaq -= NUM_SAMPLES_PER_CHANNEL;
     memcpy(buffer_daq, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
 }
 
