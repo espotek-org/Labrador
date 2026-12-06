@@ -37,10 +37,10 @@ static const int kStepsPerAdcStep[8] = {64, 32, 16, 8, 4, 2, 1, 128};
 // levels on both inputs: for each tier and mode the write was moved across a
 // whole sample period to find the delays that give these values, and set in
 // the middle of them (the table in tiny_adc.c); then 150 switches each in
-// modes 0, 2, 6 and 7 over bulk and iso6 gave these every time.  Tier 1000
-// over bulk was read through a USB 2.0 hub, which loses frames at that tier:
-// the switches that arrived whole agreed.  Mode 1 is CH1 alone, as mode 0;
-// modes 3 and 4 have no analog input.
+// modes 0, 2, 6 and 7 over bulk and iso6 gave these every time (tier 1000
+// over bulk with the board on the computer's own port: through a USB 2.0
+// hub that tier loses frames).  Mode 1 is CH1 alone, as mode 0; modes 3 and
+// 4 have no analog input.
 static const uint8_t kSwitchPipeline[3][8][2] = {
     // tier 500
     {{2, 0}, {2, 0}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {2, 0}, {3, 0}},
