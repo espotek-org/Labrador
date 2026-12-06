@@ -172,13 +172,12 @@ void tiny_adc_dma_rebuilt(void){
 //  1000  7         96             -9 to 13            3      3
 //Tier 750's are the write points of firmware 0x0010 within a few cycles.
 //
-//Not a matter of this delay: at tier 1000 in modes 0 to 2, and once in a
-//while at tier 500, a stream either has no disturbed sample at any of its
-//gain switches or has one or two at every one (the last sample at the old
-//gain and the first at the new read about 1.2 ADC steps of the 1x range
-//high: 9 and 19 steps at 8x and 16x).  About one stream in four at tier 1000;
-//which kind a stream is does not change with the delay.  Tiers 500 and 1000
-//sweep three ADC channels, tier 750 two or four.
+//Not a matter of this delay: in modes 0 to 2, at every tier, a stream either
+//has no disturbed sample at any of its gain switches or has one or two at
+//most of them (the last sample at the old gain and the first at the new read
+//about 1.2 ADC steps of the 1x range high: 9 and 19 steps at 8x and 16x).
+//Seen in about one stream in four at tier 1000, and now and then at tiers
+//500 and 750; which kind a stream is does not change with the delay.
 volatile unsigned char acq_write_delay = 1;
 #define ACQ_WRITE_DELAY_T750        4
 #define ACQ_WRITE_DELAY_T750_MODE2  3
