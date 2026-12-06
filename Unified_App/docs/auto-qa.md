@@ -202,11 +202,13 @@ least 1.5 s and 10 frames (6 s for the first, while the board connects and
 starts streaming) until the window size is steady, then captures the frame as
 a PNG. The last five shots switch USB off.
 
-36 shots: every theme on the desktop Scope page; every side-panel page in
+37 shots: every theme on the desktop Scope page; every side-panel page in
 Classic Dark and Phosphor Retro; text sizes 0.85, 1.2 and 1.45 on the Scope
 and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
-1280x720; mobile at 480x720; and five of those with USB off. Desktop runs at
-1280x720.
+1280x720; mobile at 480x720; compact again in Classic Light, straight after
+mobile, which leaves the board in CH1-only mode at its own gain, so this shot
+has both traces only if switching layout sends the board the new layout's
+settings; and five of those with USB off. Desktop runs at 1280x720.
 
 **Phase 3 of 3, back on the worker thread: the firmware round trip.** It
 runs last because it is the step most likely to break the USB link (both
