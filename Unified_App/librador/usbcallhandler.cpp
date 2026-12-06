@@ -1720,7 +1720,7 @@ void usbCallHandler::drive_daq(float wait_time, bool from_trigger) {
     buffer_read_write_mutex.lock();
     int triggered_daq_shift = 0;
     if(from_trigger) {
-        int samples_since_trigger;
+        int samples_since_trigger = 0;
         if (internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
             samples_since_trigger = internal_o1_buffer_375_CHA->getSamplesSinceDaqTrigger();
         } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled()) {
