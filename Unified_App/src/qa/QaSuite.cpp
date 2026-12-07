@@ -21,6 +21,9 @@
 
 #ifdef _WIN32
 #include <direct.h>
+// winbase.h (through libusb.h) defines Yield() as an empty macro, which
+// swallows every ImGuiTestContext::Yield(n) below.
+#undef Yield
 #else
 #include <sys/stat.h>
 #endif
@@ -1391,6 +1394,141 @@ static void HwMaxGainNoWedgePopup(ImGuiTestContext* ctx)
     ctx->Yield(2);
 }
 
+// Discussion #471 (mi-hol, Windows 11): with the inputs floating near the
+// 1.6 V bias, the (since deleted) stepped auto-gain had climbed to 64x; the
+// calibration wizard then measured at whatever gain it found, so its
+// grounded step clipped both inputs to one ADC code each, the flat-capture
+// wedge check took that for a wedged board, reset the USB link twice and
+// showed "The device is not producing data". The wizard must hold 8x for its
+// scope stages (0 V and the bias both on scale), give the gain back when it
+// ends with the user's auto/manual setting, and the wedge check must leave
+// its steady inputs alone. manual_64x: start from 64x set by hand (mi-hol's
+// state), otherwise from auto-gain (the default).
+// Run with LABRADOR_SG1 and LABRADOR_SG2 = sine:1000:0.15:1.55, which stands in
+// for floating inputs (1.55 to 1.70 V: on scale and never flat at 64x).
+// Switching the generators off parks the loopback inputs at the DAC floor
+// (~0.06 V), standing in for grounded inputs. The wizard is cancelled before it
+// measures anything, so the board's calibration is never written.
+static void HwCalibrationGroundedNoWedge(ImGuiTestContext* ctx, bool manual_64x)
+{
+    if (!HwWaitConnected(ctx))
+    {
+        ctx->LogWarning("No Labrador board connected - skipping hardware test");
+        return;
+    }
+
+    SetMainRef(ctx);
+    ImGuiTestItemInfo toolbar = ctx->WindowInfo("//Main Window/##toolbar");
+    IM_CHECK(toolbar.Window != nullptr);
+    ctx->ItemClick(ctx->GetID("##toolbar_mode", toolbar.Window->ID));
+    ctx->ItemClick("//##Combo_00/CH1 + CH2 oscilloscope");
+    if (manual_64x)
+        ctx->MenuClick("Scope/Hardware Gain/64x"); // auto off, 64x
+    HwSettle(ctx, 4.0);
+    const double start_gain = librador_get_oscilloscope_gain();
+    ctx->LogInfo("gain before the wizard: %.0fx (%s)", start_gain, manual_64x ? "manual" : "auto");
+    // _NO_RET from here to the popup check, so a failing build still shows
+    // how the wedge check reacts.
+    if (manual_64x)
+        IM_CHECK_EQ_NO_RET(start_gain, 64.0); // mi-hol's state
+
+    // Track the gain every frame while the wizard runs.
+    double gain_lo = 1e9, gain_hi = 0;
+    auto settle_tracking = [&](double seconds) {
+        const auto until = std::chrono::steady_clock::now()
+            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(seconds));
+        while (std::chrono::steady_clock::now() < until && !ctx->Abort)
+        {
+            const double g = librador_get_oscilloscope_gain();
+            gain_lo = ImMin(gain_lo, g);
+            gain_hi = ImMax(gain_hi, g);
+            ctx->Yield();
+        }
+    };
+
+    ctx->MenuClick("Device/Calibration...");
+    ctx->Yield(3);
+    ctx->SetRef("Calibration");
+    ctx->ItemClick("Calibrate Oscilloscope##cal_start_scope");
+    ctx->Yield(3);
+    settle_tracking(2.0); // step 1: inputs near the bias
+
+    // Both generators on or off through the Signals page, like a user.
+    auto set_generators = [&](bool on) {
+        SetMainRef(ctx);
+        EnsureSidePanelVisible(ctx);
+        ctx->MenuClick("View/Side Panel Page/Signals");
+        ctx->Yield(3);
+        ImGuiTestItemInfo signals_w = ctx->WindowInfo("//Main Window/##sidepanel/Signals");
+        IM_CHECK_NO_RET(signals_w.Window != nullptr);
+        if (signals_w.Window == nullptr)
+            return;
+        for (int sg = 1; sg <= 2; sg++)
+        {
+            char toggle_path[64], header_path[64];
+            snprintf(toggle_path, sizeof toggle_path, "sg%d/Signal Generator %d (SG%d)_toggle", sg, sg, sg);
+            snprintf(header_path, sizeof header_path, "**/Signal Generator %d", sg);
+            const ImGuiID toggle_id = ctx->GetID(toggle_path, signals_w.Window->ID);
+            if (ctx->ItemInfo(toggle_id, ImGuiTestOpFlags_NoError).ID == 0)
+            {
+                ctx->ItemClick(header_path);
+                ctx->Yield(2);
+            }
+            const bool is_on = (ctx->ItemInfo(toggle_id).StatusFlags & ImGuiItemStatusFlags_Checked) != 0;
+            if (is_on != on)
+            {
+                ctx->ItemClick(toggle_id);
+                ctx->Yield(2);
+            }
+            IM_CHECK_NO_RET(((ctx->ItemInfo(toggle_id).StatusFlags & ImGuiItemStatusFlags_Checked) != 0) == on);
+        }
+    };
+
+    // Step 2: both generators off, the inputs near 0 V.
+    set_generators(false);
+    // Long enough for the wedge check to have reset the link twice and given
+    // up (0.17 s to enter, 2 s re-arm after each reconnect).
+    settle_tracking(8.0);
+    ctx->LogInfo("gain while the wizard ran: %.0fx to %.0fx", gain_lo, gain_hi);
+    IM_CHECK_EQ_NO_RET(gain_lo, 8.0);
+    IM_CHECK_EQ_NO_RET(gain_hi, 8.0);
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        std::vector<double>* d = librador_get_analog_data_by_rate(ch, 0.5, 30, 0.0, 0);
+        IM_CHECK_NO_RET(d != nullptr && !d->empty());
+        if (d == nullptr || d->empty())
+            continue;
+        double lo = 1e9, hi = -1e9;
+        for (double v : *d)
+        {
+            lo = ImMin(lo, v);
+            hi = ImMax(hi, v);
+        }
+        ctx->LogInfo("CH%d at %.0fx with the generator off: %.3f to %.3f V", ch,
+            librador_get_oscilloscope_gain(), lo, hi);
+        IM_CHECK_NO_RET(hi < 0.3 && lo > -0.3); // on scale, inside the wizard's 0 V window
+    }
+    // No reset dropped the link (a disconnect aborts the wizard), no popup.
+    IM_CHECK_NO_RET(librador_is_connected() && librador_iso_thread_is_active());
+    ImGuiWindow* popup = ctx->GetWindowByRef("//Warning!##UninitialisedModePopup");
+    IM_CHECK_NO_RET(popup == nullptr || !popup->Active);
+    ctx->SetRef("Calibration");
+    IM_CHECK(ctx->ItemExists("Next##cal_next"));
+
+    // Inputs back near the bias, so the stepped auto-gain keeps the gain the
+    // wizard gives back (grounded inputs would clip it straight down again).
+    set_generators(true);
+    HwSettle(ctx, 1.0);
+    ctx->SetRef("Calibration");
+    ctx->ItemClick("Cancel##cal_cancel");
+    HwSettle(ctx, 1.0);
+    IM_CHECK_EQ(librador_get_oscilloscope_gain(), start_gain);
+    SetMainRef(ctx);
+    if (manual_64x)
+        ctx->MenuClick("Scope/Hardware Gain/Auto"); // back to the default
+}
+
 // A USB reset must not silence the signal generators: onDeviceConnected
 // re-pushes the widgets' current settings (SGControl::markDirty), so a
 // generator that was running keeps running after the link comes back.
@@ -1749,6 +1887,11 @@ static void RegisterHwTests(ImGuiTestEngine* e)
     t->TestFunc = [](ImGuiTestContext* ctx) { HwReconnectResendsSg2(ctx); };
     t = IM_REGISTER_TEST(e, "hw", "max_gain_no_wedge_popup");
     t->TestFunc = [](ImGuiTestContext* ctx) { HwMaxGainNoWedgePopup(ctx); };
+    // Needs LABRADOR_SG1/2=sine:1000:0.15:1.55 (see the test).
+    t = IM_REGISTER_TEST(e, "hw", "calibration_grounded_no_wedge_auto");
+    t->TestFunc = [](ImGuiTestContext* ctx) { HwCalibrationGroundedNoWedge(ctx, false); };
+    t = IM_REGISTER_TEST(e, "hw", "calibration_grounded_no_wedge_manual64");
+    t->TestFunc = [](ImGuiTestContext* ctx) { HwCalibrationGroundedNoWedge(ctx, true); };
 }
 
 // ---- Engine lifecycle ---------------------------------------------------------

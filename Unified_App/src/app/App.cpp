@@ -126,7 +126,7 @@ void App::loadSettings()
     double font_scale = m_settings.getDouble("font_scale", 1.0);
     setFontScale((float)std::clamp(font_scale, 0.7, 2.0));
 
-    // Widget-specific keys (hw_gain, hw_gain_auto, cal_*) are loaded by the
+    // Widget-specific keys (hw_gain, hw_auto_gain, cal_*) are loaded by the
     // frontend once it is created (InstrumentFrontend::loadSettings), since the
     // widgets live there. PSU voltage is deliberately NOT persisted:
     // PSUControl::controlLab re-sends the set voltage periodically once a board
@@ -423,9 +423,11 @@ void App::drawGobindarPopup()
 void App::drawFirmwarePopup()
 {
     if (m_firmware_mismatch.exchange(false))
-        ImGui::OpenPopup("Flash Firmware");
+        ImGui::OpenPopup("Install Firmware");
 
-    if (ImGui::BeginPopupModal("Flash Firmware", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    // Fixed width so the TextWrapped prompts lay out (as the Calibration window).
+    ImGui::SetNextWindowSizeConstraints(ImVec2(460, 0), ImVec2(460, FLT_MAX));
+    if (ImGui::BeginPopupModal("Install Firmware", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
         if (m_flashing)
         {
@@ -450,10 +452,46 @@ void App::drawFirmwarePopup()
         }
         else
         {
-            ImGui::TextWrapped("Device detected with invalid firmware!");
-            ImGui::TextWrapped("Would you like to flash the desired firmware %hu.%hhu?",
-                constants::DESIRED_FW_VERSION, constants::DESIRED_FW_VARIANT);
-            if (ImGui::Button(" Yes "))
+            // Raised for a board on other firmware, or by Device > Reflash
+            // firmware on one that already has this build's.
+            char needed[16], board[16];
+            snprintf(needed, sizeof needed, "%hu.%hhu", constants::DESIRED_FW_VERSION,
+                constants::DESIRED_FW_VARIANT);
+            uint16_t version = 0;
+            uint8_t variant = 0;
+            const int error = librador_get_device_firmware(&version, &variant);
+            snprintf(board, sizeof board, "%hu.%hhu", version, variant);
+            if (error)
+                ImGui::TextWrapped("The app could not read your Labrador's firmware version. "
+                                   "Check that the board is securely connected before trying to "
+                                   "install firmware %s, as the install may fail if the board is "
+                                   "not responding. Would you like to try installing it now?",
+                    needed);
+            else if (version == constants::DESIRED_FW_VERSION
+                && variant == constants::DESIRED_FW_VARIANT)
+                ImGui::TextWrapped("Your Labrador is already running firmware %s, which is the "
+                                   "version this app needs. Reinstalling it is harmless, takes a "
+                                   "few seconds, and can help if the board is misbehaving. Would "
+                                   "you like to reinstall it now?",
+                    board);
+            else if (version < constants::DESIRED_FW_VERSION)
+                ImGui::TextWrapped("Your Labrador is running older firmware (%s), while this "
+                                   "version of the app needs %s. Installing the matching firmware "
+                                   "takes a few seconds and is normal after an app update. Would "
+                                   "you like to install it now?",
+                    board, needed);
+            else if (version > constants::DESIRED_FW_VERSION)
+                ImGui::TextWrapped("Your Labrador is running newer firmware (%s) than this version "
+                                   "of the app needs (%s). You can update the app instead, or "
+                                   "replace the board's firmware with the older version in a few "
+                                   "seconds. Would you like to install the older firmware now?",
+                    board, needed);
+            else
+                ImGui::TextWrapped("Your Labrador is running firmware %s, while this version of "
+                                   "the app needs %s. Installing the matching firmware is routine "
+                                   "and takes a few seconds. Would you like to install it now?",
+                    board, needed);
+            if (ImGui::Button(" Install "))
                 startFirmwareFlash();
             ImGui::SameLine();
             if (ImGui::Button(" Cancel "))
@@ -548,8 +586,13 @@ void App::Update()
     const bool inspecting_paused
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
+    // The calibration wizard asks for both inputs unplugged and then grounded:
+    // a quiet input reads one ADC code (both channels flat at gain 1, 16 and
+    // 64 on a grounded pair, measured 2026-12-04), which is what the flat
+    // check takes for a wedge. A stalled stream is still a wedge then.
+    const bool inputs_held_steady = m_active_frontend->scopeInputsHeldSteady();
     bool uninit_now = uninit_check_armed && !inspecting_paused
-        && (stream_stalled || CheckIfInUninitialisedMode());
+        && (stream_stalled || (!inputs_held_steady && CheckIfInUninitialisedMode()));
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
@@ -709,8 +752,8 @@ std::string App::statusLine()
         uint64_t ok = 0, bad = 0, dropped = 0, unvalidated = 0;
         librador_get_frame_stats(&ok, &bad, &dropped, &unvalidated);
         n += snprintf(text + n, sizeof text - n,
-            " firmware=0x%04x/%u transport=%d frames_ok=%llu frames_bad=%llu frames_dropped=%llu",
-            librador_get_device_firmware_version(), librador_get_device_firmware_variant(),
+            " firmware=%s transport=%d frames_ok=%llu frames_bad=%llu frames_dropped=%llu",
+            DeviceFirmwareText().c_str(),
             librador_get_active_transport(), (unsigned long long)ok, (unsigned long long)bad,
             (unsigned long long)dropped);
     }

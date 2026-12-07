@@ -27,7 +27,6 @@ using Clock = std::chrono::steady_clock;
 class PlotWidget : public ControlWidget
 {
 public:
-	int currentLabOscGain = 4;
 	double time_of_last_gain_update = 0;
 	bool SpectrumAcquisitionExists = false;
 
@@ -63,7 +62,6 @@ public:
 	    , size(size)
 	    , osc_control(osc_control)
 	{
-		librador_set_oscilloscope_gain(1<<currentLabOscGain);
 		ImPlot::GetInputMap().Fit = -1; // Disable double-click to fit so that it doesn't conflict with double-click to reset
 	}
 
@@ -1638,8 +1636,6 @@ public:
 		// applies FFT to the raw_data vector
 		OSC1Data->ApplyFFT();
 		OSC2Data->ApplyFFT();
-		// auto sets gain to maximise resolution without clipping
-		AutoSetOscGain();
 		// auto sets trigger level
 		if (osc_control->AutoTriggerLevel)
 		{
@@ -1913,64 +1909,6 @@ public:
 
 	
 
-	void AutoSetOscGain()
-	{
-		// The paused record holds raw ADC codes converted at read time with
-		// the current gain — a gain change would re-scale the frozen trace
-		// to the wrong voltages (Qt skips autoGain while properly paused)
-		if (osc_control->Paused)
-		{
-			return;
-		}
-		int frame = ImGui::GetFrameCount();
-		if (frame - last_update_frame < 5)
-		{
-			return;
-		}
-
-		int gainUpdate1 = 1;
-		int gainUpdate2 = 1;
-
-		// Check whether gain needs to increase or decrease
-		if (osc_control->DisplayCheckOSC1)
-		{
-			gainUpdate1 = GetChangeToGain(OSC1Data->GetMiniBuffer());
-		}
-		
-		if (osc_control->DisplayCheckOSC2)
-		{
-			gainUpdate2 = GetChangeToGain(OSC2Data->GetMiniBuffer());
-		}
-		if (osc_control->DisplayCheckOSC1 == false && osc_control->DisplayCheckOSC2 == false)
-		{
-			gainUpdate1 = 0;
-			gainUpdate2 = 0;
-		}
-
-		bool changed = false;
-		// Zoom out if either OSC data is clipping
-		if (gainUpdate1 == -1 || gainUpdate2 == -1)
-		{
-			changed = true;
-			currentLabOscGain--;
-		}
-		// Zoom in if both OSC datas are within threshold
-		else if (gainUpdate1 == 1 && gainUpdate2 == 1)
-		{
-			changed = true;
-			currentLabOscGain++;
-		}
-
-		if (changed)
-		{
-			librador_set_oscilloscope_gain(1 << currentLabOscGain);
-			last_update_frame = frame;
-#ifndef NDEBUG
-			printf("Frame: %03d, gain: %02d\n", frame, 1 << currentLabOscGain);
-#endif
-		}
-	}
-
 	void renderControl() override
 	{
 		return; // no control
@@ -1982,54 +1920,6 @@ public:
 	}
 
 private:
-	const double adc_center = 3.3 / 2;
-	const double gain_scale = 0.35;
-	const double threshold_samples_frac = 0.1;
-	
-	int GetChangeToGain(
-	    std::vector<double> osc_data)
-	{
-		// Check whether gain needs to decrease (zoom out, prevent clipping of larger waveforms)
-		if (currentLabOscGain > 1)
-		{
-			const double offset = (1 << (6 - currentLabOscGain)) * gain_scale;
-			const double max_thresh = adc_center + offset;
-			const double min_thresh = adc_center - offset;
-
-			// counts number of values which we identify to potentially be clipping
-			int max_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [max_thresh](double x) { return x > max_thresh; });
-			int min_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [min_thresh](double x) { return x < min_thresh; });
-			if (max_count > threshold_samples_frac * osc_data.size()
-			    || min_count > threshold_samples_frac * osc_data.size())
-			{
-				return -1; // decrement gain
-			}
-		}
-		// Check if gain needs to increase (zoom in, for smaller waveforms)
-		if (currentLabOscGain < 6)
-		{
-			const double offset = (1 << (5 - currentLabOscGain)) * gain_scale;
-			const double max_thresh = adc_center + offset;
-			const double min_thresh = adc_center - offset;
-			const double grace = 0.2 * offset; // only apply to min game to prevent repetitive switching
-
-			// counts number of values outside of the thresholds of the smaller gain
-			int max_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [max_thresh, grace](double x) { return x > max_thresh - grace; });
-			int min_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [min_thresh, grace](double x) { return x < min_thresh + grace; });
-			if (max_count < threshold_samples_frac * osc_data.size()
-			    && min_count < threshold_samples_frac * osc_data.size())
-			{
-				return 1; // increment gain
-			}
-		}
-		
-		return 0; // no change
-
-	}
 
 	
 protected:
@@ -2063,7 +1953,6 @@ protected:
 	double cursor2_x = -1000;
 	double cursor2_y = -1000;
 	double trigger_time_plot = 0;
-	int last_update_frame = 10;
 	// Spectrum Stuff
 	double init_freq_range_lower = 1e-3;
 	double init_freq_range_upper = 375000. / 2;

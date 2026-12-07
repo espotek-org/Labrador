@@ -255,6 +255,9 @@ std::vector<float> linspace(float x_min, float x_max, int resolution);
 ImVec4 GetPlotColour(PlotColour c);
 bool CheckIfInSafetyMode();
 bool CheckIfInUninitialisedMode();
+// The connected board's firmware as "16.3", or the librador error that left
+// it unknown, e.g. "unknown (error -421)".
+std::string DeviceFirmwareText();
 // Export Stuff
 struct ExportRowState {
 	int  destComboIdx = 0;     // 0 = clipboard, 1 = csv

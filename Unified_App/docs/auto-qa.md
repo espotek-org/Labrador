@@ -80,13 +80,15 @@ clean 60 s windows instead of one, and its title says so. The assignment lives i
 between levels means moving its id from one list to another (an id there that
 names no test stops the app).
 
-- `quick` (29 tests, a few minutes): `hw.board.present`, both `hw.wiring`
+- `quick` (30 tests, a few minutes): `hw.board.present`, both `hw.wiring`
   tests, both `hw.noise` tests, the eight `hw.siggen.chN.<wave>_831hz`,
   `hw.siggen.dc_levels`, `hw.gain.x0_5_831hz`, `hw.gain.x4_831hz`,
   `hw.gain.x64_831hz`, `hw.trigger.ch1_rising_831hz`,
   `hw.trigger.ch2_rising_square_831hz`, `hw.transport.<t>.measure` and
-  `.measure_831hz` for bulk, iso1 and iso6, and four screenshots: desktop,
-  compact and mobile in Classic Dark with the board, and desktop with USB off.
+  `.measure_831hz` for bulk, iso1 and iso6, `gui.window.on_screen` (the window
+  opens inside the screen's usable area, title bar included), and four
+  screenshots: desktop, compact and mobile in Classic Dark with the board, and
+  desktop with USB off.
 - `standard`: every other test, the firmware round trip included.
 - `thorough`: no extra tests yet, only the five-window soaks.
 

@@ -241,7 +241,12 @@ void InstrumentFrontend::loadSettings(Settings& s)
     // setSelectedGain ignores values outside the hardware gain table, so a
     // hand-edited bogus value falls back to the compiled-in default.
     OSCWidget.setSelectedGain(s.getDouble("hw_gain", OSCWidget.getSelectedGain()));
-    OSCWidget.AutoGain = s.getBool("hw_gain_auto", OSCWidget.AutoGain);
+    // hw_auto_gain replaced hw_gain_auto on 2026-12-05, when auto-gain became
+    // the default and the stepped auto-gain that used to override the manual
+    // gain was deleted. Every install had saved hw_gain_auto=false from the old
+    // default, which never stopped the stepped auto-gain, so it is dropped.
+    s.remove("hw_gain_auto");
+    OSCWidget.AutoGain = s.getBool("hw_auto_gain", OSCWidget.AutoGain);
 
     // Stored calibration applies into librador's conversion buffers even
     // before a board connects.
@@ -256,7 +261,7 @@ void InstrumentFrontend::loadSettings(Settings& s)
 void InstrumentFrontend::saveSettings(Settings& s)
 {
     s.set("hw_gain", OSCWidget.getSelectedGain());
-    s.set("hw_gain_auto", OSCWidget.AutoGain);
+    s.set("hw_auto_gain", OSCWidget.AutoGain);
 
     if (CalibrationWidget.calibrationValid())
     {
@@ -287,14 +292,6 @@ void InstrumentFrontend::UpdateHardwareState(App& app)
         return; // the flash/recovery worker owns the USB state right now
     if (app.isConnected())
     {
-        // Sentinel variants 179/176 mean the board wedged mid-enumeration
-        const uint8_t firmware_variant = librador_get_device_firmware_variant();
-        if (firmware_variant == 179 || firmware_variant == 176)
-        {
-            librador_reset_usb();
-            app.setConnected(false);
-            return;
-        }
         // The calibration wizard drives PSU voltage, device mode and gain
         // itself while active — keep the periodic senders off its lanes.
         const bool cal_wizard_active = CalibrationWidget.wizardActive();
@@ -323,19 +320,36 @@ void InstrumentFrontend::UpdateHardwareState(App& app)
         // DAQReplayWidget is a pure viewer (controlLab is a no-op); it renders
         // via the widget list and needs no hardware servicing.
 
-        // Hardware scope gain: apply manual combo changes (no-op unless the
-        // value changed), then let auto-gain follow the visible plot range.
-        if (!cal_wizard_active)
+        // Hardware scope gain. While the calibration wizard runs (judged after
+        // its controlLab, so not even the frame it starts in sends a gain) it
+        // owns the gain: auto-gain pauses, and the user's gain setting (auto
+        // on or off, and the manual gain) is saved when the wizard starts and
+        // put back when it ends, however it ends.
+        if (CalibrationWidget.wizardActive())
         {
-            applyScopeGain(OSCWidget.getSelectedGain());
-            if (OSCWidget.AutoGain)
-                updateAutoGain(OSCWidget, InputsWidget, PlotWidgetObj);
-        }
-        else
-        {
+            if (!m_cal_gain_saved)
+            {
+                m_cal_saved_auto_gain = OSCWidget.AutoGain;
+                m_cal_saved_gain = OSCWidget.getSelectedGain();
+                m_cal_gain_saved = true;
+            }
             // Resync our cache with whatever gain the wizard set
             s_applied_gain = librador_get_oscilloscope_gain();
             OSCWidget.setSelectedGain(s_applied_gain);
+        }
+        else
+        {
+            if (m_cal_gain_saved)
+            {
+                OSCWidget.AutoGain = m_cal_saved_auto_gain;
+                OSCWidget.setSelectedGain(m_cal_saved_gain);
+                m_cal_gain_saved = false;
+            }
+            // Apply manual combo changes (no-op unless the value changed),
+            // then let auto-gain follow the visible plot range.
+            applyScopeGain(OSCWidget.getSelectedGain());
+            if (OSCWidget.AutoGain)
+                updateAutoGain(OSCWidget, InputsWidget, PlotWidgetObj);
         }
 
         if (analysisToolsWidget.NA.Acquire)
@@ -359,10 +373,8 @@ void InstrumentFrontend::RenderMenuBar(App& app)
         {
             if (app.isConnected() && !app.isFlashing()) // no control transfers while a flash worker owns USB
             {
-                uint16_t deviceVersion = librador_get_device_firmware_version();
-                uint8_t deviceVariant = librador_get_device_firmware_variant();
-                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %hu.%hhu",
-                    deviceVersion, deviceVariant);
+                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %s",
+                    DeviceFirmwareText().c_str());
                 static const char* transport_names[] = {"auto", "iso x6", "iso x1", "bulk"};
                 int transport = librador_get_active_transport();
                 uint64_t f_ok = 0, f_bad = 0, f_drop = 0, f_unval = 0;

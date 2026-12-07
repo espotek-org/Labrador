@@ -9,12 +9,14 @@
 // if every test passed. A run carries out a Plan: the options choose its tests and
 // how many times it repeats them, and each iteration goes through the three phases.
 
+#include "app/AppBase.h"
 #include "autoqa/Environment.h"
 #include "autoqa/Plan.h"
 #include "autoqa/Report.h"
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <functional>
@@ -126,5 +128,10 @@ class AutoQa
     int m_last_w = 0, m_last_h = 0, m_stable_frames = 0;
     bool m_usb_disabled = false;
     bool m_board_seen_streaming = false;
+
+    // The window as the app opened it, taken on the first frame, before the
+    // screenshot tour resizes it; gui.window.on_screen judges it.
+    std::optional<AppBase::WindowPlacement> m_opened_window;
+    void evaluateWindowPlacement(TestContext& ctx) const;
 };
 } // namespace autoqa

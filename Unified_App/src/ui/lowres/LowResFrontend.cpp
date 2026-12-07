@@ -1110,8 +1110,8 @@ void LowResFrontend::renderMenuScreen(App& app)
     {
         char status[96];
         if (app.isConnected() && !app.isFlashing())
-            snprintf(status, sizeof status, "Labrador connected \xc2\xb7 firmware %hu.%hhu",
-                librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+            snprintf(status, sizeof status, "Labrador connected \xc2\xb7 firmware %s",
+                DeviceFirmwareText().c_str());
         else if (app.isFlashing())
             snprintf(status, sizeof status, "Firmware update in progress");
         else
