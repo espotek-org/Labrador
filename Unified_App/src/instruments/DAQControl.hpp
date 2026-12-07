@@ -128,6 +128,8 @@ public:
 					    return; // user cancelled
 				    // units_sel/settings.full_path are members because the writer
 				    // thread reads them after this callback returns
+                    if(strlen(path) > (settings.PATH_SIZE - 4))
+                        return;
 				    strcpy(settings.full_path,path);
 				    if (strlen(settings.full_path) < 4
 				        || strcmp(settings.full_path + strlen(settings.full_path) - 4, ".txt") != 0)
