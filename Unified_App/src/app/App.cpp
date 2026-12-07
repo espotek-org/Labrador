@@ -286,7 +286,7 @@ void App::pollDevice()
 
     if (m_device_present && !bootloader && !librador_is_connected())
     {
-        if (librador_connect() >= 0 && librador_is_connected())
+        if (librador_connect() == 0)
         {
             connected = true;
             m_recovery_attempted = false;
@@ -299,7 +299,17 @@ void App::pollDevice()
         librador_disconnect();
         connected = false;
     }
-    connected = librador_is_connected();
+    // The instruments are connected only to a board on the bundled firmware.
+    // On other firmware librador stays connected (librador_connect() is 1) so
+    // that the flash dialog can send the board to its bootloader, but nothing
+    // else may talk to it: the instruments' requests are for the bundled
+    // firmware, old firmware stalls them, and a stalled request dropped
+    // librador's connection without releasing the board, so the flash could
+    // no longer reach it (#507). The version is librador's cached answer from
+    // the connect, so this sends nothing to the board.
+    connected = librador_is_connected()
+        && librador_get_device_firmware_version() == constants::DESIRED_FW_VERSION
+        && librador_get_device_firmware_variant() == constants::DESIRED_FW_VARIANT;
 #endif
 }
 
