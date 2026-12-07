@@ -131,6 +131,12 @@ LIBRADORSHARED_EXPORT std::vector<double> * librador_get_digital_data(int channe
 // overwritten or has not arrived yet.
 LIBRADORSHARED_EXPORT int librador_get_analog_sample_count(int channel, uint64_t* count);
 LIBRADORSHARED_EXPORT int librador_copy_analog_window(int channel, uint64_t start, int num, double* volts_out);
+// How many of `channel`'s samples librador_get_analog_data() has to draw on:
+// those taken in since the device mode was last set, when the buffer starts
+// again from empty.  The memory keeps what it held before, and that is what a
+// window reaching further back reads.  Returns 0 on success, -1 if the channel
+// has no analog samples in the current mode.
+LIBRADORSHARED_EXPORT int librador_get_analog_samples_since_reset(int channel, uint64_t* count);
 
 struct librador_capture_request {
     int trigger_channel = 1;        // 1 or 2

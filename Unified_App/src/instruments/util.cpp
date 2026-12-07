@@ -665,6 +665,20 @@ static bool ChannelPerfectlyFlat(int channel, bool* known)
 	const double time_window = 0.5;
 	const double sample_rate_hz = 30;
 
+	// The buffer starts again from empty whenever the device mode is set,
+	// and its memory keeps what it held before: until the stream has
+	// refilled what this read reaches back over, some of it is not the
+	// board's capture in its present state (in a young process it is memory
+	// never written, perfectly constant). A triggered read starts up to one
+	// window before the newest sample, hence two windows.
+	uint64_t captured = 0;
+	if (librador_get_analog_samples_since_reset(channel, &captured) != 0
+		|| captured < 2 * time_window * librador_get_samples_per_second())
+	{
+		*known = false;
+		return false;
+	}
+
 	std::vector<double>* data = librador_get_analog_data_by_rate(
 		channel, time_window, sample_rate_hz, 0, 0);
 	if (data == nullptr || data->empty())
