@@ -44,6 +44,11 @@ class App : public AppBase
     // (usb-disabled|absent|present|connected|streaming, with firmware and frame
     // counters when connected) and the safety/uninitialised/flashing flags.
     std::string statusLine();
+    // The firmware dialog's flash: whether it has finished, and what
+    // librador_flash_firmware returned (0: the board is back on the bundled
+    // firmware). Read by --auto-qa's firmware dialog test.
+    bool flashFinished() const { return m_flash_finished; }
+    int flashResult() const { return m_flash_result; }
 
   protected:
     void StartUp() override;

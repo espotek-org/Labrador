@@ -24,6 +24,16 @@ namespace autoqa
 std::vector<TestSpec> hardwareTestSpecs(Level level);
 std::vector<TestSpec> firmwareTestSpecs(Level level);
 
+// For the UI phase's firmware update test (UiTests.cpp), on the auto-QA worker thread
+// with the app's librador session set aside, like the round trip.
+// Takes the board down to firmware 0x0007 through the DFU bootloader. Skips the test when
+// the board stores calibration, which the DFU erase would wipe, and fails it when the
+// board was not on the bundled firmware before or does not end on 0x0007.
+void flashFirmware0007(TestContext& ctx);
+// Leaves the board on the bundled firmware whatever state it is in, flashing it back (or
+// recovering it from the bootloader) when needed; fails the test if that cannot be done.
+void leaveBoardOnBundledFirmware(TestContext& ctx);
+
 // Runs planned hardware and firmware tests. One object serves the whole run.
 class HardwareTests
 {

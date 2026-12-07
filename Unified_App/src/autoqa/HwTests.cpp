@@ -1416,6 +1416,13 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
 // Whatever happened, leave the board on the bundled firmware.
 void Suite::ensureBundledFirmware(TestContext& ctx)
 {
+    leaveBoardOnBundledFirmware(ctx);
+}
+} // namespace
+
+// The firmware tests of the UI phase use these through HwTests.h.
+void leaveBoardOnBundledFirmware(TestContext& ctx)
+{
     const bool verbose = false;
     LibradorScope librador(&verbose, UsbTransport::Auto);
     bool bootloader = false, gobindar = false;
@@ -1423,7 +1430,7 @@ void Suite::ensureBundledFirmware(TestContext& ctx)
         librador_connect() == 0)
         return;
     const std::string bundled = firmwareImage(EXPECTED_FIRMWARE_VERSION, DEFINED_EXPECTED_VARIANT);
-    ctx.note("the board was not on the bundled firmware after the round trip; flashing it back");
+    ctx.note("the board was not on the bundled firmware after the test; flashing it back");
     const int rc = bootloader ? librador_bootloader_recover(bundled.c_str())
                               : librador_flash_firmware(bundled.c_str());
     if (rc != 0)
@@ -1432,6 +1439,30 @@ void Suite::ensureBundledFirmware(TestContext& ctx)
                  "before further use");
 }
 
+void flashFirmware0007(TestContext& ctx)
+{
+    const bool verbose = false;
+    LibradorScope librador(&verbose, UsbTransport::Auto);
+    const int connect = librador_connect();
+    ctx.measure("before: connect result (0: current firmware)", "", connect, 0, 0, 0);
+    if (connect != 0)
+        ctx.fail("the board was not on the bundled firmware before the test (connect returned " +
+                 std::to_string(connect) + ")");
+    if (DeviceSession::readCalibration().stored)
+        ctx.skip("the board stores calibration, which the DFU erase in a flash would wipe; the "
+                 "QA never changes a board's calibration");
+    const double t0 = nowSeconds();
+    const int rc = librador_flash_firmware(firmwareImage(0x0007, 2).c_str());
+    ctx.measure("downgrade: flash time", "s", nowSeconds() - t0, std::nullopt, std::nullopt, 120);
+    ctx.measure("downgrade: librador_flash_firmware result (1: runs other firmware)", "", rc, 1, 1, 1);
+    const std::string now = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+    ctx.measureText("downgrade: firmware after flashing", now, version(0x0007, 2));
+    if (rc != 1 || now != version(0x0007, 2))
+        ctx.fail("the board could not be taken down to firmware 0x0007, so the app's update could not be tested");
+}
+
+namespace
+{
 // Every hardware test and the firmware round trip, in the suite's fixed order, with the
 // parameters of a run at `level`. A test that establishes a condition says so here
 // (provide), because the plan adds a selected test's prerequisites from these declarations

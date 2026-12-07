@@ -373,6 +373,11 @@ void AutoQa::frame(App& app)
         if (m_worker_done)
             finishFirmware(app);
         break;
+    case Phase::Ui: uiFrame(app); break;
+    case Phase::UiWorker:
+        if (m_worker_done)
+            finishUiWorker();
+        break;
     case Phase::Done: break;
     }
 }
@@ -396,6 +401,7 @@ void AutoQa::startIteration(App& app)
     m_iter_hw.clear();
     m_iter_shots.clear();
     m_iter_firmware.clear();
+    m_iter_ui.clear();
     for (const PlannedTest& p : m_plan.entries)
     {
         if (p.iteration != m_iteration)
@@ -406,6 +412,8 @@ void AutoQa::startIteration(App& app)
             m_iter_shots.push_back(p);
         else if (p.test.group == "firmware")
             m_iter_firmware.push_back(p);
+        else if (p.test.group == "ui")
+            m_iter_ui.push_back(p);
         else
             throw std::logic_error("planned test " + p.test.id + " has the unknown group " + p.test.group);
     }
@@ -450,11 +458,11 @@ void AutoQa::startHardware(App& app)
 {
     if (m_iter_hw.empty())
     {
-        log("phase 1/3: hardware tests: none planned, skipped");
+        log("phase 1/4: hardware tests: none planned, skipped");
         startShots(app);
         return;
     }
-    log("phase 1/3: hardware tests");
+    log("phase 1/4: hardware tests");
     m_phase = Phase::Hardware;
     startWorker([this]() { m_hw->run(m_iter_hw); });
 }
@@ -472,11 +480,11 @@ void AutoQa::startShots(App& app)
 {
     if (m_iter_shots.empty())
     {
-        log("phase 2/3: screenshot tour: none planned, skipped");
+        log("phase 2/4: screenshot tour: none planned, skipped");
         startFirmware(app);
         return;
     }
-    log("phase 2/3: screenshot tour (" + std::to_string(m_iter_shots.size()) + " shots)");
+    log("phase 2/4: screenshot tour (" + std::to_string(m_iter_shots.size()) + " shots)");
     m_phase = Phase::Shots;
     m_shot = 0;
     m_step = ShotStep::Setup;
@@ -486,11 +494,11 @@ void AutoQa::startFirmware(App& app)
 {
     if (m_iter_firmware.empty())
     {
-        log("phase 3/3: firmware round trip: none planned, skipped");
-        finishIteration(app);
+        log("phase 3/4: firmware round trip: none planned, skipped");
+        startUi(app);
         return;
     }
-    log("phase 3/3: firmware round trip");
+    log("phase 3/4: firmware round trip");
     m_phase = Phase::Firmware;
     startWorker([this]() { m_hw->run(m_iter_firmware); });
 }
@@ -501,7 +509,153 @@ void AutoQa::finishFirmware(App& app)
     if (!m_worker_error.empty())
         m_runner.recordFailure("firmware.suite", "firmware", "The firmware round trip ran to the end",
                                "the firmware round trip stopped early: " + m_worker_error);
-    finishIteration(app);
+    startUi(app);
+}
+
+void AutoQa::startUi(App& app)
+{
+    if (m_iter_ui.empty())
+    {
+        log("phase 4/4: UI tests: none planned, skipped");
+        finishIteration(app);
+        return;
+    }
+    log("phase 4/4: UI tests (" + std::to_string(m_iter_ui.size()) + " tests)");
+    // The last shots of the tour switch USB off.
+    if (m_usb_disabled)
+    {
+        app.enableUsb();
+        m_usb_disabled = false;
+    }
+    m_phase = Phase::Ui;
+    m_ui_index = 0;
+    m_ui_test.reset();
+}
+
+void AutoQa::uiNextStep()
+{
+    m_ui_step++;
+    m_ui_step_start = nowSeconds();
+}
+
+void AutoQa::uiStepEnded(const std::string& failure, const std::string& skip, const std::string& error)
+{
+    const std::string where = m_ui_cleanup ? "in its cleanup: " : "";
+    if (!error.empty())
+        m_ui_error += (m_ui_error.empty() ? "" : "; then ") + where + error;
+    if (!failure.empty())
+        m_ui_failure += (m_ui_failure.empty() ? "" : "; then ") + where + failure;
+    if (!skip.empty() && !m_ui_cleanup)
+        m_ui_skip = skip;
+    if (m_ui_cleanup)
+    {
+        uiNextStep();
+        return;
+    }
+    m_ui_cleanup = true;
+    m_ui_step = 0;
+    m_ui_step_start = nowSeconds();
+}
+
+void AutoQa::uiFrame(App& app)
+{
+    if (!m_ui_test)
+    {
+        if (m_ui_index >= m_iter_ui.size())
+        {
+            finishIteration(app);
+            return;
+        }
+        if (!m_runner.begin(m_iter_ui[m_ui_index].test))
+        {
+            m_ui_index++; // precondition unmet: recorded already
+            return;
+        }
+        m_ui_test = std::make_unique<UiTest>(makeUiTest(m_iter_ui[m_ui_index].test.id));
+        m_ui_step = 0;
+        m_ui_cleanup = false;
+        m_ui_step_start = nowSeconds();
+        m_ui_failure.clear();
+        m_ui_skip.clear();
+        m_ui_error.clear();
+    }
+    const std::vector<UiStep>& steps = m_ui_cleanup ? m_ui_test->cleanup : m_ui_test->steps;
+    if (m_ui_step >= steps.size())
+    {
+        if (!m_ui_cleanup)
+        {
+            m_ui_cleanup = true;
+            m_ui_step = 0;
+            m_ui_step_start = nowSeconds();
+            return;
+        }
+        m_runner.finish(m_ui_failure, m_ui_skip, m_ui_error);
+        m_ui_test.reset();
+        m_ui_index++;
+        return;
+    }
+    const UiStep& step = steps[m_ui_step];
+    TestContext* ctx = m_runner.openContext();
+    if (step.worker)
+    {
+        setStatus(m_iter_ui[m_ui_index].test.id + ": " + step.what);
+        m_ui_worker_failure.clear();
+        m_ui_worker_skip.clear();
+        // The worker shuts the app's librador session down. The app is told it has no
+        // board, so that in the frames after the worker, until its next poll connects
+        // again, it sends nothing to a session that is not connected.
+        app.setConnected(false);
+        m_phase = Phase::UiWorker;
+        const std::function<void(TestContext&)> work = step.worker;
+        startWorker([this, ctx, work]() {
+            try
+            {
+                work(*ctx);
+            }
+            catch (const TestFailed& e)
+            {
+                m_ui_worker_failure = e.message;
+            }
+            catch (const TestSkipped& e)
+            {
+                m_ui_worker_skip = e.message;
+            }
+        });
+        return;
+    }
+    try
+    {
+        if (nowSeconds() - m_ui_step_start > step.timeout_s)
+        {
+            char limit[32];
+            std::snprintf(limit, sizeof limit, "%g", step.timeout_s);
+            ctx->fail(std::string("timed out after ") + limit + " s waiting for " + step.what);
+        }
+        if (step.frame(app, *ctx))
+            uiNextStep();
+    }
+    catch (const TestFailed& e)
+    {
+        uiStepEnded(e.message, "", "");
+    }
+    catch (const TestSkipped& e)
+    {
+        uiStepEnded("", e.message, "");
+    }
+    catch (const std::exception& e)
+    {
+        uiStepEnded("", "", step.what + ": " + e.what());
+    }
+}
+
+void AutoQa::finishUiWorker()
+{
+    restoreAppSession();
+    m_phase = Phase::Ui;
+    if (!m_worker_error.empty() || !m_ui_worker_failure.empty() || !m_ui_worker_skip.empty())
+        uiStepEnded(m_ui_worker_failure, m_ui_worker_skip, m_worker_error);
+    else
+        uiNextStep();
 }
 
 void AutoQa::finishIteration(App& app)

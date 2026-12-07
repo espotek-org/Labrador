@@ -52,6 +52,9 @@ const std::vector<std::string> QUICK_TESTS = {
     "gui.compact_800x480.classic-dark.text100.board",
     "gui.mobile_480x720.classic-dark.text100.board",
     "gui.desktop_1280x720.classic-dark.scope.text100.noboard",
+    "ui.keys.space_pauses_scope",
+    "ui.keys.esc_reconnects",
+    "ui.keys.gain_up_down",
 };
 // No test is thorough-only yet; thorough only lengthens the soaks.
 const std::vector<std::string> THOROUGH_TESTS = {};
@@ -66,7 +69,7 @@ bool endsWith(const std::string& s, const std::string& suffix)
 }
 
 // Every test of the suite in its fixed order (hardware phase, screenshot tour, firmware
-// round trip), with the parameters of a run at `level`, and each test's minimum level.
+// round trip, UI tests), with the parameters of a run at `level`, and each test's minimum level.
 struct Catalogue
 {
     std::vector<TestSpec> tests;
@@ -76,7 +79,8 @@ struct Catalogue
 Catalogue catalogue(Level level)
 {
     Catalogue c;
-    for (std::vector<TestSpec> part : {hardwareTestSpecs(level), screenshotTestSpecs(), firmwareTestSpecs(level)})
+    for (std::vector<TestSpec> part : {hardwareTestSpecs(level), screenshotTestSpecs(), firmwareTestSpecs(level),
+                                         uiTestSpecs()})
         c.tests.insert(c.tests.end(), part.begin(), part.end());
     std::map<std::string, size_t> index;
     for (size_t i = 0; i < c.tests.size(); i++)

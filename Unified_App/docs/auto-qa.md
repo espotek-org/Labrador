@@ -9,8 +9,9 @@ labrador --auto-qa <out_dir>
 
 Options choose a quicker or more thorough run, a subset of the tests, and a
 number of repeats (see "Choosing what runs"). It needs no QA build (no ImGui Test Engine) and no other program: hardware
-loopback tests through librador, a screenshot tour of the app's own UI and,
-last, a firmware round trip through the DFU bootloader all run in-process. The
+loopback tests through librador, a screenshot tour of the app's own UI, a
+firmware round trip through the DFU bootloader and, last, tests that drive the
+app's UI the way a user does all run in-process. The
 exit status is 0 only if every test passed (skipped tests do not count
 against it). The code is in `src/autoqa/`, with measurement code shared with
 `labrador-cli` in `measure/`.
@@ -52,8 +53,9 @@ or the AppImage itself.
   `<out_dir>/isolated-settings/settings.ini`, deleted at the end, and writes no
   `imgui.ini`. The calibration wizard never runs and the board's stored
   calibration is never written.
-- The board ends on the bundled firmware: the firmware round trip always
-  finishes by checking that and flashing the bundled image back if needed.
+- The board ends on the bundled firmware: the firmware round trip and the UI
+  phase's firmware tests always finish by checking that and flashing the
+  bundled image back if needed.
 - Nothing is timed in frames: every wait is wall-clock, so slow software GL
   only makes the run longer.
 
@@ -80,13 +82,14 @@ clean 60 s windows instead of one, and its title says so. The assignment lives i
 between levels means moving its id from one list to another (an id there that
 names no test stops the app).
 
-- `quick` (29 tests, a few minutes): `hw.board.present`, both `hw.wiring`
+- `quick` (32 tests, a few minutes): `hw.board.present`, both `hw.wiring`
   tests, both `hw.noise` tests, the eight `hw.siggen.chN.<wave>_831hz`,
   `hw.siggen.dc_levels`, `hw.gain.x0_5_831hz`, `hw.gain.x4_831hz`,
   `hw.gain.x64_831hz`, `hw.trigger.ch1_rising_831hz`,
   `hw.trigger.ch2_rising_square_831hz`, `hw.transport.<t>.measure` and
   `.measure_831hz` for bulk, iso1 and iso6, and four screenshots: desktop,
-  compact and mobile in Classic Dark with the board, and desktop with USB off.
+  compact and mobile in Classic Dark with the board, and desktop with USB off,
+  and the three `ui.keys` tests.
 - `standard`: every other test, the firmware round trip included.
 - `thorough`: no extra tests yet, only the five-window soaks.
 
@@ -104,7 +107,7 @@ matching `[a-z0-9_*][a-z0-9_.*-]{0,79}`:
   `firmware` the round trip;
 - an item with `*` is a glob over the whole id, `*` matching any run of
   characters, dots included: `*_831hz` selects the 831 Hz battery (28 tests),
-  `gui*.noboard` the five shots with USB off.
+  `gui*.noboard` the five shots with USB off, `ui` the UI tests.
 
 Only tests of the run's level can be selected. The tests a selected test
 depends on are added automatically, in their normal place: each test declares
@@ -160,7 +163,7 @@ settings and creates nothing:
 
 ## Phases and tests
 
-**Phase 1 of 3, on a worker thread, while the window shows a status screen.** The
+**Phase 1 of 4, on a worker thread, while the window shows a status screen.** The
 app's own USB session is set aside; each test sets the PSU, both generators
 and the scope itself and measures, so none depends on what an earlier one left
 behind. Each saves the samples it judged (CSV, first 5000 rows) and a plot of
@@ -190,7 +193,7 @@ expected waveform (green dashed) over it.
 | `hw.transport.{bulk,iso1,iso6}.soak` | a stream with a 354.1 Hz sine on SG1 and a 1234.5 Hz triangle on SG2, judged in 60 s windows while it keeps running. A clean window has no frames with a bad checksum, none dropped, at least 99 % of the expected frames, the delivered sample rate within 0.5 %, no pause over 0.25 s, and no period off the median on both inputs at once. The soak needs one clean window (five at the `thorough` level). On real hardware the first window that is not clean fails it. In a virtual machine up to seven windows may be interrupted before the clean ones, each recorded in the result, because a hypervisor now and then leaves a passed-through board unserviced for a fraction of a second; a window that lost over 5 % of its frames is a broken link and fails the soak at once (see "Virtual machines"). These frequencies' periods are not a whole fraction of the 375-sample USB frame, so a lost or repeated frame shifts the waveform and is caught even if no counter notices. |
 | `firmware.round_trip` | flashes the bundled `labrafirm_0007_02.hex` (librador reports 1, "runs other firmware", and the board 0x0007 variant 2), then the release's bundled image back (0x000c variant 3 here), then checks the board streams. Both directions jump to the DFU bootloader and re-enumerate, which is what USB passthrough and Windows driver binding tend to break. It skips when the board stores calibration, because the DFU erase would wipe it. |
 
-**Phase 2 of 3, in the frame loop.** The app gets its USB session back and, with
+**Phase 2 of 4, in the frame loop.** The app gets its USB session back and, with
 `LABRADOR_SG1=sine:891:2:0.5` and `LABRADOR_SG2=square:557:1.5:0.3` set for
 the run, every layout starts with both generators on, so the scope shows live
 traces through the loopback. Neither period is a multiple of the 1 ms USB
@@ -208,16 +211,43 @@ and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
 1280x720; mobile at 480x720; and five of those with USB off. Desktop runs at
 1280x720.
 
-**Phase 3 of 3, back on the worker thread: the firmware round trip.** It
-runs last because it is the step most likely to break the USB link (both
+**Phase 3 of 4, back on the worker thread: the firmware round trip.** It
+runs after the tour because it is the step most likely to break the USB link (both
 directions re-enumerate the board through the DFU bootloader; QEMU's USB
 passthrough on macOS hosts has aborted there), so a failure costs only its own
 result, not the screenshot tour.
 
+**Phase 4 of 4, in the frame loop: the UI tests.** The app runs with its own
+USB session, on the desktop layout at 1280x720 with the board streaming and
+both generators on as in the tour, and each test drives it the way a user
+does: keys go into ImGui's input queue as the platform backend feeds them, so
+the app's own shortcut handlers see them, and a dialog's button is pressed by
+activating it as keyboard navigation would, so the button's own code runs. A
+test then checks what reached the board through librador in the app's session.
+Each test is a list of steps the frame loop works through, and a step that
+needs the board to itself (a firmware flash) runs on the worker thread with the
+app's session set aside, as phases 1 and 3 do. A step that does not finish in
+its time fails the test, and a test's cleanup steps run whatever happened. The
+phase runs last because the firmware update tests can leave the board on
+firmware 0x0007 when the app fails to update it; the QA server's board check
+after the target repairs that.
+
+| Test | Checks |
+| --- | --- |
+| `ui.keys.space_pauses_scope` | Space pauses the board's capture on both inputs (librador's pause, which the plot follows), the last 20 ms of CH1 stay frozen for half a second, and Space starts it again |
+| `ui.keys.esc_reconnects` | Esc resets the USB connection, the app reconnects by itself and streams again within 15 s, and both inputs then carry the generators' 891 Hz sine and 557 Hz square (frequency within 1.5 %, swing within 0.6 V) with no USB frame lost or corrupt while the samples arrived |
+| `ui.keys.gain_up_down` | the down key, eight times, takes the board's scope gain to 0.5x; the up key, eight times, to 64x; four downs to 4x; then both inputs as above |
+| `ui.firmware.update_dialog_from_0x0007` | with the app's USB off, the board is flashed to firmware 0x0007 as in the round trip (skipped when the board stores calibration); USB on, as when the board is plugged in; the app's "Flash Firmware" dialog opens, stays open 3 s, and Yes is pressed; librador must still be connected to the board then (#507: a stalled request to the old firmware had dropped it), the update must return 0, and the app must stream from the bundled firmware within 20 s |
+| `ui.firmware.generators_after_update` | the same update, then both inputs as in `ui.keys.esc_reconnects`: the generators the app shows as on are on |
+
+Their frequency and swing limits are wide on purpose: they check that what the
+user did reached the board, and the hardware tests judge the generators'
+accuracy.
+
 `report.json` is rewritten after every test with `"complete": false` until the
 run finishes (since schema 2; schema 1 wrote it once, at the end), so a crash, a killed process or a dead VM still leaves
 everything recorded up to that point. With a repeat, each iteration runs the
-three phases in turn before the next iteration starts.
+four phases in turn before the next iteration starts.
 
 Each shot checks the app's status line (layout, theme, text size, board
 `streaming` or `usb-disabled`, no safety-mode, uninitialised-board or flashing
@@ -350,7 +380,7 @@ run's progress is `len(tests)` of `len(planned)`. `counts` covers every result
 of every iteration, and `screenshots` lists every shot of every iteration
 (with a repeat, their paths tell the iterations apart).
 
-Paths are relative to `<out_dir>`. Groups are `hw`, `firmware` and `gui`.
+Paths are relative to `<out_dir>`. Groups are `hw`, `firmware`, `gui` and `ui`.
 `app.version` is `LABRADOR_VERSION` from the build (CI passes `2.0.<run>`;
 a local build reports the project version), and `suite.commit` the commit
 CMake read when it configured the build. A test fails when a measurement is

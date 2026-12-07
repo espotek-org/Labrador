@@ -29,7 +29,7 @@ const char* levelName(Level level);
 struct TestSpec
 {
     std::string id;
-    std::string group; // hw | gui | firmware
+    std::string group; // hw | gui | firmware | ui
     std::string title;
     std::vector<std::string> needs;    // conditions that must hold before it runs
     std::vector<std::string> provides; // conditions it establishes (or finds unmet)
