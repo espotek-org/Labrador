@@ -32,6 +32,7 @@ class AndroidFrontend : public Frontend
     void startUp(App& app) override;
     void update(App& app) override;
     void shutDown(App& app) override;
+    void onDeviceConnected(App& app) override;
 
   private:
     // Brent's widgets — previously the globals defined in settings_panel.cpp.
