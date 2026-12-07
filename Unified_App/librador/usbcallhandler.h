@@ -131,15 +131,15 @@ public:
     enum daqUnitOptions {Volts, ADC, Bits, None, QUANT};
     enum daqControlOptions {Manual, Triggered, QUANT2};
     struct daq_settings {
-        float duration;
+        float duration = 1.0;
         float pre_trigger_time = -0.003;
         int downsample_factor = 1;
         daqUnitOptions units_sel[2] = {daqUnitOptions::None, daqUnitOptions::None};
         daqControlOptions control_sel = daqControlOptions::Manual;
         const static int PATH_SIZE = 128;
         char full_path[PATH_SIZE];
-        bool doA;
-        bool doB;
+        bool doA = false;
+        bool doB = false;
     };
     daqStatus daq_status = daqStatus::Off;
     usbCallHandler(unsigned short VID_in, unsigned short PID_in);
