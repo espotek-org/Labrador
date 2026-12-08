@@ -189,6 +189,32 @@ std::vector<UiStep> concat(std::vector<UiStep> a, const std::vector<UiStep>& b)
     return a;
 }
 
+// Waits up to 2 s for both inputs' capture to be `paused`; on a timeout the failure says
+// what each input's pause is and which ImGui item held the keyboard, so a missed key press
+// tells whether the key reached the app's shortcut handler.
+UiStep waitForPaused(const std::string& what, bool paused)
+{
+    constexpr double TIMEOUT_S = 2;
+    auto start = std::make_shared<double>(-1);
+    return frameStep(what, TIMEOUT_S + 5, [start, what, paused](App&, TestContext& ctx) {
+        if (*start < 0)
+            *start = nowSeconds();
+        const bool ch1 = librador_get_paused(1), ch2 = librador_get_paused(2);
+        if (ch1 == paused && ch2 == paused)
+            return true;
+        if (nowSeconds() - *start < TIMEOUT_S)
+            return false;
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        char state[200];
+        std::snprintf(state, sizeof state,
+                      "CH1 paused %d, CH2 paused %d; ImGui active item 0x%08x, nav item 0x%08x in \"%s\", "
+                      "%d popups open",
+                      ch1, ch2, g.ActiveId, g.NavId, g.NavWindow ? g.NavWindow->Name : "no window",
+                      g.OpenPopupStack.Size);
+        ctx.fail("timed out after 2 s waiting for " + what + " (" + state + ")");
+    });
+}
+
 // --- the tests -----------------------------------------------------------------
 
 // Space stops the scope (the board's capture pause) and starts it again.
@@ -206,8 +232,7 @@ UiTest spacePausesScope()
     UiTest t;
     t.steps = concat(desktopStreaming(), {
         once("press Space", [](App&, TestContext&) { pressKey(ImGuiKey_Space); }),
-        waitFor("the board's capture paused on both inputs", 2,
-                [](App&) { return librador_get_paused(1) && librador_get_paused(2); }),
+        waitForPaused("the capture paused on both inputs", true),
         once("keep the frozen trace", [frozen](App&, TestContext&) { *frozen = appSamples(1, 0.02); }),
         holdFor("half a second while paused", 0.5),
         once("compare the trace with the frozen one",
@@ -215,8 +240,7 @@ UiTest spacePausesScope()
                  ctx.measure("CH1 samples that changed while paused (of the last 20 ms)", "", changed(), 0, 0, 0);
              }),
         once("press Space again", [](App&, TestContext&) { pressKey(ImGuiKey_Space); }),
-        waitFor("the board's capture running again on both inputs", 2,
-                [](App&) { return !librador_get_paused(1) && !librador_get_paused(2); }),
+        waitForPaused("the capture running again on both inputs", false),
         holdFor("half a second running", 0.5),
         once("compare the trace with the frozen one",
              [changed](App&, TestContext& ctx) {
