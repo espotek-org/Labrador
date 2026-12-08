@@ -241,7 +241,12 @@ void App::pollDevice()
     return;
 #else
     if (m_flashing)
-        return; // the flash worker owns the USB state right now
+    {
+        // The flash worker owns the USB state right now, and the board it
+        // hands back has rebooted: the app's connection ends here.
+        connected = false;
+        return;
+    }
 
     double now = ImGui::GetTime();
     if (now - m_last_poll_time < 0.5)
@@ -284,22 +289,35 @@ void App::pollDevice()
     if (!m_device_present)
         m_recovery_attempted = false; // board left: next appearance is a new episode
 
+    // The app's connection lasts only while librador's does (Esc and a stalled
+    // request end librador's without the app being told).
+    const bool was_connected = connected && librador_is_connected();
     if (m_device_present && !bootloader && !librador_is_connected())
     {
-        if (librador_connect() >= 0 && librador_is_connected())
-        {
-            connected = true;
+        if (librador_connect() == 0)
             m_recovery_attempted = false;
-            if (m_active_frontend)
-                m_active_frontend->onDeviceConnected(*this);
-        }
     }
     else if (!m_device_present && librador_is_connected())
-    {
         librador_disconnect();
-        connected = false;
-    }
-    connected = librador_is_connected();
+    // The instruments are connected only to a board on the bundled firmware.
+    // On other firmware librador stays connected (librador_connect() is 1) so
+    // that the flash dialog can send the board to its bootloader, but nothing
+    // else may talk to it: the instruments' requests are for the bundled
+    // firmware, old firmware stalls them, and a stalled request dropped
+    // librador's connection without releasing the board, so the flash could
+    // no longer reach it (#507). The version is librador's cached answer from
+    // the connect, so this sends nothing to the board.
+    connected = librador_is_connected()
+        && librador_get_device_firmware_version() == constants::DESIRED_FW_VERSION
+        && librador_get_device_firmware_variant() == constants::DESIRED_FW_VARIANT;
+    // Every new connection gets onDeviceConnected, which re-sends the
+    // generators, the input mode and the gain the board forgot when it
+    // rebooted, whoever connected librador to it: this poll's
+    // librador_connect(), or a flash or recovery worker, which leaves librador
+    // connected to the board it has just flashed (the update dialog's flash
+    // left both generators off, #507).
+    if (connected && !was_connected && m_active_frontend)
+        m_active_frontend->onDeviceConnected(*this);
 #endif
 }
 
