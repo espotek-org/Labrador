@@ -158,6 +158,32 @@ settings and creates nothing:
 
 `planned` is the same list report.json carries (below).
 
+### Exploration tests
+
+`explore.*` tests gather data on how the board and librador behave across state
+transitions, for a campaign that maps behaviour before anything is fixed. They
+are never part of a level's run: one exists only when a `--auto-qa-tests` item
+names it exactly (no glob), and its id carries its parameters.
+
+| Id | What it does |
+|---|---|
+| `explore.tour.<from>-<to>` | Edges `[from, to)` of an Euler circuit through every one-action change between this platform's stream states: device mode (all seven) × transport (iso6, iso1, bulk; bulk alone on macOS) × gain (all eight; 0.5, 4 and 64 in a 32-bit build) × each generator's sample count (831 Hz, 512 samples, or 2237 Hz, 446). 11,424 transitions on 64-bit Linux and Windows, 3,360 on macOS, 3,024 in a 32-bit build. |
+| `explore.soak.<transport\|mode\|sglen>.<reps>` | Every ordered pair of that kind of setting, `<reps>` times over, from scope2, gain 4, both generators at 831 Hz. The mode soak moves to the next transport after each round. |
+| `explore.flash.<n>` | `<n>` firmware round trips, as `firmware.round_trip`, each judged; the board goes back to the bundled image after a failed one. |
+| `explore.edges` | Generator, PSU and digital-output boundary settings (1 Hz to 1 MHz, the ×3 output stage's threshold, the 9.6 V limit), each followed by a check that the stream comes right in the usual state. What librador returned and set up is recorded; only the stream's survival is judged. |
+
+Every step settles for 0.5 s and then judges a 50 ms window: no lost or
+corrupt frame, and on each scope input carrying a generator, a periodic signal
+within 2 % of the generator's frequency, a swing within half and one and a half
+times the generator's, and (up to gain 16) no period more than 5 % off, which
+is what a lost, repeated or misplaced frame does at 831 Hz. Logic and
+multimeter modes are judged by their frame counters. A step that finds a fault
+looks again 0.5 s later, then in a new session if the fault is still there, and
+records which of the two cleared it. Every step is a line of
+`explore/<id, dots as underscores>_steps.jsonl` (`_flashes.jsonl`,
+`_edges.jsonl`) in the output directory, and up to 20 faulty windows are saved
+in `captures/` as CSV. A test stops starting steps after 40 minutes.
+
 ## Phases and tests
 
 **Phase 1 of 3, on a worker thread, while the window shows a status screen.** The

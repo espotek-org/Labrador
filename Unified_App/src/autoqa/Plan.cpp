@@ -206,7 +206,18 @@ int parseRepeat(const std::string& text)
 
 Plan makePlan(const Options& options)
 {
-    const Catalogue all = catalogue(options.level);
+    Catalogue all = catalogue(options.level);
+    // An exploration test exists only when the selection names it (HwTests.h): each such
+    // item is parsed into its test, which is a candidate at every level.
+    if (options.selection)
+        for (const std::string& item : *options.selection)
+            if (isExploreId(item))
+            {
+                if (std::any_of(all.tests.begin(), all.tests.end(), [&item](const TestSpec& t) { return t.id == item; }))
+                    throw UsageError("--auto-qa-tests names " + item + " twice");
+                all.tests.push_back(exploreSpec(item));
+                all.levels.push_back(Level::Quick);
+            }
     const size_t n = all.tests.size();
     std::vector<bool> candidate(n), selected(n), included(n);
     for (size_t i = 0; i < n; i++)
