@@ -2,6 +2,7 @@
 
 #include "autoqa/Environment.h"
 #include "autoqa/Plot.h"
+#include "autoqa/ProcessMemory.h"
 #include "autoqa/Tolerances.h"
 #include "platform/paths.h"
 
@@ -22,7 +23,9 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -303,6 +306,414 @@ double lostFrameShift(double realised_hz)
 {
     const double periods_per_frame = realised_hz / 1000.0;
     return periods_per_frame - std::floor(periods_per_frame);
+}
+
+// --- exploration: the state space and its walks (HwTests.h, explore.*) ----------------
+
+// Each step settles for SETTLE_S, then judges a window this long (41 periods at 831 Hz).
+constexpr double EXPLORE_WINDOW_S = 0.05;
+// A step that found a fault looks again this much later without changing anything, which
+// tells a disturbance that clears by itself from a stream that stays wrong.
+constexpr double EXPLORE_RECHECK_S = 0.5;
+// A test stops starting steps after this long; the QA server stops a low-priority run at 50 min.
+constexpr double EXPLORE_BUDGET_S = 40 * 60;
+// Loose on purpose: a stream that lost or misplaced frames reads far off, and the exact
+// figures go in the step log for the analysis.
+constexpr double EXPLORE_FREQUENCY_TOL = 0.02;
+// A lost, repeated or shifted frame at 831 Hz makes one period 0.83 or 0.17 of a period
+// long or short. Up to gain 16 the crossings are clean enough to judge this; above, noise
+// near the crossing detector's hysteresis can add a crossing, so it is only recorded.
+constexpr double EXPLORE_PERIOD_TOL = 0.05;
+constexpr double EXPLORE_PERIOD_JUDGED_MAX_GAIN = 16;
+constexpr size_t EXPLORE_SAVED_WINDOWS = 20;
+constexpr double EXPLORE_MEMORY_GROWTH_MB = 50;
+constexpr int EXPLORE_MAX_STEPS = 20000;
+
+// The app's device modes, in the order its Inputs control lists them (InputsControl.hpp),
+// and which scope inputs carry analog samples to judge. In the logic and multimeter modes
+// the stream is judged by its frame counters alone.
+struct ExploreMode
+{
+    int device_mode;
+    const char* name;
+    bool analog_ch1;
+    bool analog_ch2;
+};
+const ExploreMode EXPLORE_MODES[] = {
+    {2, "scope2", true, true},          {0, "scope1", true, false}, {6, "scope1-750k", true, false},
+    {1, "scope1-logic2", true, false}, {3, "logic1", false, false}, {4, "logic2", false, false},
+    {7, "multimeter", false, false},
+};
+constexpr int EXPLORE_MODE_COUNT = 7;
+// Each generator runs at one of two frequencies chosen for their sample counts: 831 Hz uses
+// librador's full 512 samples and 2237 Hz 446, and a new sample count makes the board
+// rebuild its DMA (where the CH2 fault of 29 Nov 2026 lived). Both show a lost frame.
+const double EXPLORE_FREQS[] = {ODD_HZ, BASE_HZ};
+
+// One state of the walk, as indexes into the mode, transport, gain and frequency lists.
+struct ExploreNode
+{
+    int mode = 0;
+    int transport = 0;
+    int gain = 0;
+    int f1 = 0;
+    int f2 = 0;
+};
+
+std::string transportLabel(UsbTransport t)
+{
+    switch (t)
+    {
+    case UsbTransport::Iso6: return "iso6";
+    case UsbTransport::Iso1: return "iso1";
+    case UsbTransport::Bulk: return "bulk";
+    case UsbTransport::Auto: return "auto";
+    }
+    throw std::logic_error("transportLabel: not a transport");
+}
+
+// This platform's stream states. macOS has bulk alone (librador's rule); a 32-bit build
+// walks three gains, the ends and the middle, to keep its slower VMs' tour short.
+struct ExploreSpace
+{
+    std::vector<UsbTransport> transports;
+    std::vector<double> gains;
+
+    static constexpr int COORDS = 5; // mode, transport, gain, SG1 frequency, SG2 frequency
+
+    int dims(int c) const
+    {
+        switch (c)
+        {
+        case 0: return EXPLORE_MODE_COUNT;
+        case 1: return static_cast<int>(transports.size());
+        case 2: return static_cast<int>(gains.size());
+        case 3:
+        case 4: return 2;
+        }
+        throw std::logic_error("ExploreSpace::dims: no coordinate " + std::to_string(c));
+    }
+    static int& coord(ExploreNode& n, int c)
+    {
+        switch (c)
+        {
+        case 0: return n.mode;
+        case 1: return n.transport;
+        case 2: return n.gain;
+        case 3: return n.f1;
+        case 4: return n.f2;
+        }
+        throw std::logic_error("ExploreSpace::coord: no coordinate " + std::to_string(c));
+    }
+    int size() const
+    {
+        int n = 1;
+        for (int c = 0; c < COORDS; c++)
+            n *= dims(c);
+        return n;
+    }
+    // Every state has this many one-action transitions out (and in).
+    int degree() const
+    {
+        int d = 0;
+        for (int c = 0; c < COORDS; c++)
+            d += dims(c) - 1;
+        return d;
+    }
+    int index(ExploreNode n) const
+    {
+        int i = 0;
+        for (int c = 0; c < COORDS; c++)
+            i = i * dims(c) + coord(n, c);
+        return i;
+    }
+    ExploreNode node(int i) const
+    {
+        ExploreNode n;
+        for (int c = COORDS - 1; c >= 0; c--)
+        {
+            coord(n, c) = i % dims(c);
+            i /= dims(c);
+        }
+        return n;
+    }
+    // The k-th transition out of state i: one coordinate changed, coordinates in order and
+    // the new values ascending.
+    int neighbour(int i, int k) const
+    {
+        ExploreNode n = node(i);
+        for (int c = 0; c < COORDS; c++)
+        {
+            const int alternatives = dims(c) - 1;
+            if (k < alternatives)
+            {
+                int& v = coord(n, c);
+                v = k < v ? k : k + 1;
+                return index(n);
+            }
+            k -= alternatives;
+        }
+        throw std::logic_error("ExploreSpace::neighbour: state " + std::to_string(i) + " has no transition " +
+                               std::to_string(k));
+    }
+    std::string label(ExploreNode n) const
+    {
+        char text[96];
+        std::snprintf(text, sizeof text, "%s/%s/x%g/%g/%g", EXPLORE_MODES[n.mode].name,
+                      transportLabel(transports[n.transport]).c_str(), gains[n.gain], EXPLORE_FREQS[n.f1],
+                      EXPLORE_FREQS[n.f2]);
+        return text;
+    }
+    // The gain index nearest 4, the suite's usual gain, for the soaks.
+    int usualGain() const
+    {
+        for (size_t i = 0; i < gains.size(); i++)
+            if (gains[i] == 4)
+                return static_cast<int>(i);
+        throw std::logic_error("ExploreSpace: gain 4 is not in the list");
+    }
+};
+
+ExploreSpace exploreSpace()
+{
+    ExploreSpace s;
+#ifdef __APPLE__
+    s.transports = {UsbTransport::Bulk};
+#else
+    s.transports = {UsbTransport::Iso6, UsbTransport::Iso1, UsbTransport::Bulk};
+#endif
+    if (sizeof(void*) == 4)
+        s.gains = {0.5, 4, 64};
+    else
+        s.gains = {0.5, 1, 2, 4, 8, 16, 32, 64};
+    return s;
+}
+
+// An Euler circuit from node 0 through every edge of a strongly connected graph whose
+// nodes all have `degree` edges out and as many in, which holds for every walk here (each
+// is a product of complete graphs): the nodes in order, nodes * degree + 1 of them.
+// Hierholzer's algorithm, deterministic, so every run of a build walks the same circuit.
+std::vector<int> eulerCircuit(int nodes, int degree, const std::function<int(int, int)>& neighbour)
+{
+    std::vector<int> next(static_cast<size_t>(nodes), 0), stack{0}, circuit;
+    circuit.reserve(static_cast<size_t>(nodes) * static_cast<size_t>(degree) + 1);
+    while (!stack.empty())
+    {
+        const int u = stack.back();
+        if (next[u] < degree)
+            stack.push_back(neighbour(u, next[u]++));
+        else
+        {
+            circuit.push_back(u);
+            stack.pop_back();
+        }
+    }
+    std::reverse(circuit.begin(), circuit.end());
+    if (circuit.size() != static_cast<size_t>(nodes) * static_cast<size_t>(degree) + 1)
+        throw std::logic_error("eulerCircuit: " + std::to_string(circuit.size() - 1) + " edges walked of " +
+                               std::to_string(nodes * degree) + ": the graph is not Eulerian");
+    return circuit;
+}
+
+// The tour: every one-action transition between this platform's stream states, once.
+const std::vector<int>& tourCircuit()
+{
+    static const std::vector<int> circuit = [] {
+        const ExploreSpace s = exploreSpace();
+        std::vector<int> c = eulerCircuit(s.size(), s.degree(), [&s](int u, int k) { return s.neighbour(u, k); });
+        for (size_t i = 1; i < c.size(); i++)
+        {
+            ExploreNode a = s.node(c[i - 1]), b = s.node(c[i]);
+            int changed = 0;
+            for (int k = 0; k < ExploreSpace::COORDS; k++)
+                changed += ExploreSpace::coord(a, k) != ExploreSpace::coord(b, k);
+            if (changed != 1)
+                throw std::logic_error("tourCircuit: step " + std::to_string(i) + " changes " + std::to_string(changed) +
+                                       " settings, not one");
+        }
+        return c;
+    }();
+    return circuit;
+}
+
+// A complete graph's every ordered pair, as a circuit through its n values.
+std::vector<int> completeCircuit(int n)
+{
+    return eulerCircuit(n, n - 1, [](int u, int k) { return k < u ? k : k + 1; });
+}
+
+// What an id asks for (HwTests.h has the grammar).
+struct ExploreRequest
+{
+    std::string kind; // tour | soak | flash | edges
+    std::string soak; // transport | mode | sglen
+    int from = 0;
+    int to = 0;
+    int count = 0;
+};
+
+std::vector<std::string> splitDots(const std::string& s)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (;;)
+    {
+        const size_t dot = s.find('.', start);
+        parts.push_back(s.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+        if (dot == std::string::npos)
+            return parts;
+        start = dot + 1;
+    }
+}
+
+ExploreRequest parseExploreId(const std::string& id)
+{
+    const auto bad = [&id](const std::string& why) {
+        return UsageError("exploration test '" + id + "': " + why);
+    };
+    const auto number = [&](const std::string& text, int lo, int hi) {
+        const bool digits = !text.empty() && text.size() <= 6 &&
+                            std::all_of(text.begin(), text.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+        const int v = digits ? std::stoi(text) : -1;
+        if (v < lo || v > hi)
+            throw bad("'" + text + "' is not a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
+        return v;
+    };
+    const std::vector<std::string> p = splitDots(id);
+    if (p.size() < 2 || p[0] != "explore")
+        throw bad("not of the form explore.<kind>...");
+    ExploreRequest r;
+    r.kind = p[1];
+    if (r.kind == "tour")
+    {
+        const int edges = static_cast<int>(tourCircuit().size()) - 1;
+        const size_t dash = p.size() == 3 ? p[2].find('-') : std::string::npos;
+        if (dash == std::string::npos)
+            throw bad("a tour is explore.tour.<from>-<to>");
+        r.from = number(p[2].substr(0, dash), 0, edges - 1);
+        r.to = number(p[2].substr(dash + 1), r.from + 1, edges);
+        if (r.to - r.from > EXPLORE_MAX_STEPS)
+            throw bad("at most " + std::to_string(EXPLORE_MAX_STEPS) + " edges in one test");
+    }
+    else if (r.kind == "soak")
+    {
+        if (p.size() != 4 || (p[2] != "transport" && p[2] != "mode" && p[2] != "sglen"))
+            throw bad("a soak is explore.soak.<transport|mode|sglen>.<reps>");
+        r.soak = p[2];
+        if (r.soak == "transport" && exploreSpace().transports.size() < 2)
+            throw bad("this platform has a single USB transport (librador runs only bulk on macOS)");
+        r.count = number(p[3], 1, 1000);
+    }
+    else if (r.kind == "flash")
+    {
+        if (p.size() != 3)
+            throw bad("a flash soak is explore.flash.<n>");
+        r.count = number(p[2], 1, 200);
+    }
+    else if (r.kind == "edges")
+    {
+        if (p.size() != 2)
+            throw bad("the boundary probes are explore.edges");
+    }
+    else
+        throw bad("unknown kind '" + r.kind + "' (tour, soak, flash or edges)");
+    return r;
+}
+
+// A soak's walk: every ordered pair of one kind of setting, `reps` times over, from the
+// suite's usual state (both inputs at 831 Hz, gain 4). The mode soak moves to the next
+// transport after each round, so it covers each mode change on every transport.
+std::vector<ExploreNode> soakWalk(const ExploreSpace& s, const std::string& kind, int reps)
+{
+    ExploreNode base;
+    base.gain = s.usualGain();
+    std::vector<ExploreNode> walk{base};
+    for (int r = 0; r < reps; r++)
+    {
+        if (kind == "transport")
+        {
+            const std::vector<int> c = completeCircuit(static_cast<int>(s.transports.size()));
+            for (size_t i = 1; i < c.size(); i++)
+            {
+                ExploreNode n = base;
+                n.transport = c[i];
+                walk.push_back(n);
+            }
+        }
+        else if (kind == "mode")
+        {
+            ExploreNode n = base;
+            n.transport = r % static_cast<int>(s.transports.size());
+            if (n.transport != walk.back().transport)
+                walk.push_back(n);
+            const std::vector<int> c = completeCircuit(EXPLORE_MODE_COUNT);
+            for (size_t i = 1; i < c.size(); i++)
+            {
+                n.mode = c[i];
+                walk.push_back(n);
+            }
+        }
+        else if (kind == "sglen")
+        {
+            // Both generators' sample counts, as a product of two complete graphs.
+            const std::vector<int> c = eulerCircuit(4, 2, [](int u, int k) { return k == 0 ? u ^ 1 : u ^ 2; });
+            for (size_t i = 1; i < c.size(); i++)
+            {
+                ExploreNode n = base;
+                n.f1 = c[i] & 1;
+                n.f2 = (c[i] >> 1) & 1;
+                walk.push_back(n);
+            }
+        }
+        else
+            throw std::logic_error("soakWalk: unknown kind " + kind);
+    }
+    return walk;
+}
+
+// What changed between two states, for the step log: "mode", "transport", "gain", "sg1",
+// "sg2", joined with + when more than one did.
+std::string changeKind(const ExploreNode& a, const ExploreNode& b)
+{
+    std::string kind;
+    const auto add = [&kind](bool changed, const char* name) {
+        if (changed)
+            kind += (kind.empty() ? "" : "+") + std::string(name);
+    };
+    add(a.mode != b.mode, "mode");
+    add(a.transport != b.transport, "transport");
+    add(a.gain != b.gain, "gain");
+    add(a.f1 != b.f1, "sg1");
+    add(a.f2 != b.f2, "sg2");
+    return kind.empty() ? "none" : kind;
+}
+
+std::string jsonText(const std::string& s)
+{
+    std::string out = "\"";
+    for (const char ch : s)
+    {
+        if (ch == '"' || ch == '\\')
+            out += std::string("\\") + ch;
+        else if (static_cast<unsigned char>(ch) < 0x20)
+        {
+            char esc[8];
+            std::snprintf(esc, sizeof esc, "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+            out += esc;
+        }
+        else
+            out += ch;
+    }
+    return out + "\"";
+}
+
+std::string jsonNumber(double v)
+{
+    if (!std::isfinite(v))
+        return "null";
+    char text[32];
+    std::snprintf(text, sizeof text, "%.7g", v);
+    return text;
 }
 
 // One Suite serves a whole run (every iteration, both the hardware phase and the firmware
@@ -612,6 +1023,39 @@ class Suite
     void recordSoakWindow(TestContext& ctx, const StreamCheckResult& r, const SignalOutput out[2]);
     void firmwareRoundTrip(TestContext& ctx);
     void ensureBundledFirmware(TestContext& ctx);
+
+    // --- exploration (HwTests.h, explore.*) ------------------------------
+    // The state the board was last brought to, and what the generators output there.
+    struct ExploreLive
+    {
+        bool open = false; // false: the next step sets everything up in a new session
+        ExploreNode node;
+        SignalOutput out[2];
+        double psu_v = 0;
+    };
+    // One look at the stream in a state.
+    struct ExploreCheck
+    {
+        std::vector<std::string> faults;
+        FrameStats frames;
+        bool judged[2] = {false, false};
+        ChannelStats stats[2];
+        double period_deviation[2] = {NAN, NAN};
+        SampleWindow window; // empty in the modes judged by frame counters alone
+        bool ok() const { return faults.empty(); }
+    };
+    void explore(TestContext& ctx, const std::string& id);
+    SignalSpec exploreSignal(int ch, const ExploreNode& n) const;
+    // Brings the board to `to`: everything, in a new session, when `fresh` or when the
+    // transport changes; otherwise only what differs, the way the app's controls do it.
+    void exploreApply(const ExploreNode& to, bool fresh);
+    ExploreCheck exploreCheck(const ExploreNode& n);
+    void exploreWalk(TestContext& ctx, const std::string& id, const std::vector<ExploreNode>& walk);
+    void exploreFlash(TestContext& ctx, const std::string& id, int n);
+    void exploreEdges(TestContext& ctx, const std::string& id);
+
+    ExploreSpace m_space = exploreSpace();
+    ExploreLive m_explore;
 
     Runner& m_runner;
     std::string m_out;
@@ -1432,6 +1876,505 @@ void Suite::ensureBundledFirmware(TestContext& ctx)
                  "before further use");
 }
 
+// --- exploration -------------------------------------------------------------
+void Suite::explore(TestContext& ctx, const std::string& id)
+{
+    const ExploreRequest r = parseExploreId(id);
+    ctx.measureText("machine", machineText());
+    if (r.kind == "tour")
+    {
+        const std::vector<int>& circuit = tourCircuit();
+        ctx.measure("states in this platform's tour", "", m_space.size());
+        ctx.measure("transitions in this platform's tour", "", static_cast<double>(circuit.size() - 1));
+        std::vector<ExploreNode> walk;
+        for (int i = r.from; i <= r.to; i++)
+            walk.push_back(m_space.node(circuit[static_cast<size_t>(i)]));
+        exploreWalk(ctx, id, walk);
+    }
+    else if (r.kind == "soak")
+        exploreWalk(ctx, id, soakWalk(m_space, r.soak, r.count));
+    else if (r.kind == "flash")
+        exploreFlash(ctx, id, r.count);
+    else if (r.kind == "edges")
+        exploreEdges(ctx, id);
+    else
+        throw std::logic_error("explore: unhandled kind " + r.kind);
+}
+
+// SG1 a sine and SG2 a triangle, filling most of the input range at the state's gain.
+SignalSpec Suite::exploreSignal(int ch, const ExploreNode& n) const
+{
+    const SignalSpec g = gainSignal(m_space.gains[n.gain], EXPLORE_FREQS[ch == 1 ? n.f1 : n.f2]);
+    return SignalSpec::periodic(ch == 1 ? Wave::Sine : Wave::Triangle, g.frequency_hz, g.vpp, g.base_v);
+}
+
+void Suite::exploreApply(const ExploreNode& to, bool fresh)
+{
+    const SignalSpec s1 = exploreSignal(1, to), s2 = exploreSignal(2, to);
+    const double psu = psuFor(s1, s2);
+    const double gain = m_space.gains[to.gain];
+    const int mode = EXPLORE_MODES[to.mode].device_mode;
+    const auto setGain = [gain] {
+        if (librador_set_oscilloscope_gain(gain) < 0)
+            throw std::runtime_error("the board rejected gain " + num(gain));
+    };
+    const auto setMode = [mode] {
+        const int rc = librador_set_device_mode(mode);
+        if (rc != 0)
+            throw std::runtime_error("the board rejected device mode " + std::to_string(mode) + " (code " +
+                                     std::to_string(rc) + ")");
+    };
+    if (fresh || !m_explore.open || !m_session || m_explore.node.transport != to.transport)
+    {
+        m_explore.open = false;
+        m_session.reset();
+        m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, m_space.transports[to.transport]);
+        applyPsu(psu);
+        m_explore.out[0] = applySignal(1, s1);
+        m_explore.out[1] = applySignal(2, s2);
+        setGain();
+        setMode();
+    }
+    else
+    {
+        const ExploreNode& from = m_explore.node;
+        const bool sg1 = from.gain != to.gain || from.f1 != to.f1;
+        const bool sg2 = from.gain != to.gain || from.f2 != to.f2;
+        // The output stage runs off the PSU: raise it before a bigger signal, lower it after a smaller one.
+        if (psu > m_explore.psu_v)
+            applyPsu(psu);
+        if (sg1)
+            m_explore.out[0] = applySignal(1, s1);
+        if (sg2)
+            m_explore.out[1] = applySignal(2, s2);
+        if (psu < m_explore.psu_v)
+            applyPsu(psu);
+        if (from.gain != to.gain)
+            setGain(); // within the running stream, as the app's gain control does
+        if (from.mode != to.mode)
+            setMode();
+    }
+    m_explore.node = to;
+    m_explore.psu_v = psu;
+    m_explore.open = true;
+    std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+}
+
+Suite::ExploreCheck Suite::exploreCheck(const ExploreNode& n)
+{
+    ExploreCheck c;
+    const ExploreMode& m = EXPLORE_MODES[n.mode];
+    const double gain = m_space.gains[n.gain];
+    if (m.analog_ch1)
+    {
+        c.window = m_session->acquire(EXPLORE_WINDOW_S);
+        c.frames = c.window.frames;
+        const double lsb = scopeLsbVolts(gain);
+        for (int ch = 1; ch <= 2; ch++)
+        {
+            if (ch == 2 && !m.analog_ch2)
+                continue;
+            const std::string chs = "CH" + std::to_string(ch);
+            const std::vector<double>& y = ch == 1 ? c.window.ch1 : c.window.ch2;
+            if (y.empty())
+            {
+                c.faults.push_back(chs + " delivered no samples in mode " + m.name);
+                continue;
+            }
+            c.judged[ch - 1] = true;
+            const ChannelStats& st = c.stats[ch - 1] = analyseChannel(y, c.window.sample_rate_hz, lsb);
+            const SignalOutput& out = m_explore.out[ch - 1];
+            const double swing = out.v_max - out.v_min;
+            if (!st.periodic)
+            {
+                c.faults.push_back(chs + " carries no periodic signal (" + num(st.vpp) + " Vpp around " +
+                                   num(st.mean_v) + " V) where SG" + std::to_string(ch) + " drives " +
+                                   num(out.frequency_hz) + " Hz");
+                continue;
+            }
+            const double rel = std::fabs(st.frequency_hz - out.frequency_hz) / out.frequency_hz;
+            if (rel > EXPLORE_FREQUENCY_TOL)
+                c.faults.push_back(chs + " reads " + num(st.frequency_hz) + " Hz where SG" + std::to_string(ch) +
+                                   " makes " + num(out.frequency_hz) + " Hz");
+            const double dev = std::max(st.period_max_s * out.frequency_hz - 1, 1 - st.period_min_s * out.frequency_hz);
+            c.period_deviation[ch - 1] = dev;
+            if (dev > EXPLORE_PERIOD_TOL && gain <= EXPLORE_PERIOD_JUDGED_MAX_GAIN)
+                c.faults.push_back("a period on " + chs + " is " + num(std::round(dev * 1000) / 10) +
+                                   "% off (a lost, repeated or misplaced frame)");
+            if (st.vpp < 0.5 * swing || st.vpp > 1.5 * swing + 4 * lsb)
+                c.faults.push_back(chs + " swings " + num(st.vpp) + " Vpp where SG" + std::to_string(ch) + " drives " +
+                                   num(swing) + " Vpp");
+        }
+    }
+    else
+    {
+        const FrameStats before = FrameStats::now();
+        std::this_thread::sleep_for(std::chrono::duration<double>(2 * EXPLORE_WINDOW_S));
+        c.frames = FrameStats::now().since(before);
+        if (c.frames.ok < 50)
+            c.faults.push_back("only " + std::to_string(c.frames.ok) + " intact USB frames arrived in " +
+                               num(2 * EXPLORE_WINDOW_S) + " s in mode " + m.name);
+    }
+    if (c.frames.dropped || c.frames.bad_checksum)
+        c.faults.push_back(std::to_string(c.frames.dropped) + " USB frames lost and " +
+                           std::to_string(c.frames.bad_checksum) + " corrupt in the window");
+    return c;
+}
+
+void Suite::exploreWalk(TestContext& ctx, const std::string& id, const std::vector<ExploreNode>& walk)
+{
+    const auto member = [](const char* key, const std::string& body) { return std::string(",\"") + key + "\":" + body; };
+    const std::string rel = ctx.path("explore", "steps.jsonl");
+    std::ofstream steps(ctx.absolute(rel), std::ios::binary | std::ios::trunc);
+    if (!steps)
+        throw std::runtime_error("cannot create " + rel);
+    ctx.artifact(rel, "jsonl", "every step: the transition, what the stream showed and the verdict");
+    const double t0 = nowSeconds();
+    const uint64_t mem0 = residentBytes();
+    std::map<std::string, int> faults_by_kind;
+    int faults = 0, errors = 0, cleared_recheck = 0, cleared_reopen = 0, stayed = 0;
+    size_t saved = 0, run = 0;
+    std::vector<double> step_s;
+    std::vector<std::string> first_faults;
+    m_explore.open = false;
+    for (size_t i = 0; i < walk.size(); i++)
+    {
+        if (nowSeconds() - t0 > EXPLORE_BUDGET_S)
+        {
+            ctx.note("stopped at step " + std::to_string(i) + " of " + std::to_string(walk.size()) + ": the " +
+                     num(EXPLORE_BUDGET_S / 60) + " min budget ran out");
+            break;
+        }
+        const ExploreNode& to = walk[i];
+        const std::string kind = i == 0 ? "start" : changeKind(walk[i - 1], to);
+        const double s0 = nowSeconds();
+        double apply_s = NAN;
+        ExploreCheck check;
+        std::string error;
+        try
+        {
+            exploreApply(to, i == 0);
+            apply_s = nowSeconds() - s0;
+            check = exploreCheck(to);
+        }
+        catch (const std::runtime_error& e)
+        {
+            // librador refused a setting or the stream stalled: recorded as this step's fault,
+            // and the recovery below starts a new session.
+            error = e.what();
+            errors++;
+        }
+        const bool fault = !error.empty() || !check.ok();
+        std::string recheck = "null", reopen = "null", recheck_faults = "[]";
+        if (fault)
+        {
+            faults++;
+            faults_by_kind[kind]++;
+            if (first_faults.size() < 5)
+                first_faults.push_back("step " + std::to_string(i) + " (" + kind + " to " + m_space.label(to) +
+                                       "): " + (error.empty() ? check.faults.front() : error));
+            if (!check.window.ch1.empty() && saved < EXPLORE_SAVED_WINDOWS)
+            {
+                saved++;
+                const std::string csv = ctx.path("captures", "step" + std::to_string(i) + ".csv");
+                std::ofstream out(ctx.absolute(csv), std::ios::binary | std::ios::trunc);
+                writeSamplesCsv(out, check.window.ch1, check.window.ch2, check.window.sample_rate_hz, 0);
+            }
+            // Does it clear by itself (a disturbance) or stay wrong (a fault of the running stream)?
+            bool cleared = false;
+            if (error.empty())
+            {
+                std::this_thread::sleep_for(std::chrono::duration<double>(EXPLORE_RECHECK_S));
+                try
+                {
+                    const ExploreCheck again = exploreCheck(to);
+                    cleared = again.ok();
+                    std::string list;
+                    for (const std::string& f : again.faults)
+                        list += (list.empty() ? "" : ",") + jsonText(f);
+                    recheck_faults = "[" + list + "]";
+                }
+                catch (const std::runtime_error& e)
+                {
+                    recheck_faults = "[" + jsonText(std::string("error: ") + e.what()) + "]";
+                }
+                recheck = cleared ? "true" : "false";
+                if (cleared)
+                    cleared_recheck++;
+            }
+            if (!cleared)
+            {
+                // A new session in the same state. If even that fails the board is gone, and
+                // the exception ends the test with what the log already holds.
+                exploreApply(to, true);
+                const bool ok = exploreCheck(to).ok();
+                reopen = ok ? "true" : "false";
+                if (ok)
+                    cleared_reopen++;
+                else
+                    stayed++;
+            }
+        }
+        const double total_s = nowSeconds() - s0;
+        step_s.push_back(total_s);
+        run++;
+
+        std::string line = "{\"i\":" + std::to_string(i) + ",\"t\":" + jsonNumber(s0 - t0) +
+                           ",\"kind\":" + jsonText(kind) + ",\"to\":" + jsonText(m_space.label(to)) +
+                           ",\"apply_s\":" + jsonNumber(apply_s) + ",\"step_s\":" + jsonNumber(total_s) +
+                           ",\"active_transport\":" +
+                           (m_session ? jsonText(transportName(m_session->activeTransport())) : "null") +
+                           ",\"frames\":{\"ok\":" + std::to_string(check.frames.ok) +
+                           ",\"bad_checksum\":" + std::to_string(check.frames.bad_checksum) +
+                           ",\"dropped\":" + std::to_string(check.frames.dropped) +
+                           ",\"unvalidated\":" + std::to_string(check.frames.unvalidated) + "}";
+        for (int ch = 1; ch <= 2; ch++)
+        {
+            const char* key = ch == 1 ? "ch1" : "ch2";
+            if (!check.judged[ch - 1])
+            {
+                line += member(key, "null");
+                continue;
+            }
+            const ChannelStats& st = check.stats[ch - 1];
+            const SignalOutput& out = m_explore.out[ch - 1];
+            line += member(key,
+                              "{\"f\":" + jsonNumber(st.periodic ? st.frequency_hz : NAN) +
+                                  ",\"expect_f\":" + jsonNumber(out.frequency_hz) + ",\"vpp\":" + jsonNumber(st.vpp) +
+                                  ",\"expect_vpp\":" + jsonNumber(out.v_max - out.v_min) +
+                                  ",\"mean\":" + jsonNumber(st.mean_v) +
+                                  ",\"period_dev\":" + jsonNumber(check.period_deviation[ch - 1]) + "}");
+        }
+        std::string list;
+        for (const std::string& f : check.faults)
+            list += (list.empty() ? "" : ",") + jsonText(f);
+        line += ",\"faults\":[" + list + "],\"error\":" + (error.empty() ? "null" : jsonText(error)) +
+                ",\"recheck_ok\":" + recheck + ",\"recheck_faults\":" + recheck_faults + ",\"reopen_ok\":" + reopen +
+                "}\n";
+        steps << line;
+        steps.flush();
+        if (fault || i % 10 == 0)
+            m_status(id + ": step " + std::to_string(i + 1) + " of " + std::to_string(walk.size()) + ", " +
+                     std::to_string(faults) + " with a fault");
+    }
+    const uint64_t mem1 = residentBytes();
+    std::vector<double> sorted = step_s;
+    std::sort(sorted.begin(), sorted.end());
+    ctx.measure("steps planned (the first sets up the starting state)", "", static_cast<double>(walk.size()));
+    ctx.measure("steps run", "", static_cast<double>(run), static_cast<double>(walk.size()));
+    ctx.measure("steps with a fault after settling", "", faults, 0, std::nullopt, 0);
+    for (const auto& [kind, n] : faults_by_kind)
+        ctx.measure("faults after a " + kind + " step", "", n);
+    ctx.measure("faults that were an error (a setting refused, or the stream stalled)", "", errors);
+    ctx.measure("faults gone on a second look " + num(EXPLORE_RECHECK_S) + " s later", "", cleared_recheck);
+    ctx.measure("faults cleared by a new session in the same state", "", cleared_reopen);
+    ctx.measure("faults still there in a new session", "", stayed);
+    if (!sorted.empty())
+    {
+        ctx.measure("median step time", "s", sorted[sorted.size() / 2]);
+        ctx.measure("slowest step", "s", sorted.back());
+    }
+    ctx.measure("resident memory at the start", "MB", static_cast<double>(mem0) / 1e6);
+    ctx.measure("resident memory growth over the walk", "MB",
+                (static_cast<double>(mem1) - static_cast<double>(mem0)) / 1e6, std::nullopt, std::nullopt,
+                EXPLORE_MEMORY_GROWTH_MB);
+    for (const std::string& f : first_faults)
+        ctx.note(f);
+}
+
+// Firmware round trips, as firmware.round_trip does one, each recorded and judged; the board
+// goes back to the bundled image after a failed one before the next starts.
+void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
+{
+    if (m_calibration_stored)
+        ctx.skip("the board stores calibration, which the DFU erase in a flash would wipe; the "
+                 "QA never changes a board's calibration");
+    m_session.reset();
+    m_explore.open = false;
+    const std::string rel = ctx.path("explore", "flashes.jsonl");
+    std::ofstream log(ctx.absolute(rel), std::ios::binary | std::ios::trunc);
+    if (!log)
+        throw std::runtime_error("cannot create " + rel);
+    ctx.artifact(rel, "jsonl", "every round trip: each flash's result and time, and the stream afterwards");
+    const std::string old_image = firmwareImage(0x0007, 2);
+    const std::string bundled = firmwareImage(EXPECTED_FIRMWARE_VERSION, DEFINED_EXPECTED_VARIANT);
+    const bool verbose = false;
+    const double t0 = nowSeconds();
+    int faults = 0, run = 0;
+    try
+    {
+        for (int k = 1; k <= n; k++)
+        {
+            if (nowSeconds() - t0 > EXPLORE_BUDGET_S)
+            {
+                ctx.note("stopped after " + std::to_string(run) + " of " + std::to_string(n) +
+                         " round trips: the time budget ran out");
+                break;
+            }
+            m_status(id + ": round trip " + std::to_string(k) + " of " + std::to_string(n));
+            int down_rc = 99, up_connect = 99, up_rc = 99;
+            double down_s = NAN, up_s = NAN;
+            std::string down_fw, up_fw, error;
+            FrameStats frames;
+            const double s0 = nowSeconds();
+            try
+            {
+                {
+                    LibradorScope librador(&verbose, UsbTransport::Auto);
+                    librador_connect();
+                    const double t = nowSeconds();
+                    down_rc = librador_flash_firmware(old_image.c_str());
+                    down_s = nowSeconds() - t;
+                    down_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+                }
+                {
+                    LibradorScope librador(&verbose, UsbTransport::Auto);
+                    up_connect = librador_connect();
+                    const double t = nowSeconds();
+                    up_rc = librador_flash_firmware(bundled.c_str());
+                    up_s = nowSeconds() - t;
+                    up_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+                }
+                DeviceSession s(false, UsbTransport::Auto);
+                s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+                frames = s.acquire(EXPLORE_WINDOW_S).frames;
+            }
+            catch (const std::runtime_error& e)
+            {
+                error = e.what();
+            }
+            const bool fault = !error.empty() || down_rc != 1 || up_connect != 1 || up_rc != 0 || frames.ok == 0 ||
+                               frames.dropped || frames.bad_checksum;
+            if (fault)
+            {
+                faults++;
+                ensureBundledFirmware(ctx);
+            }
+            run++;
+            log << "{\"k\":" << k << ",\"t\":" << jsonNumber(s0 - t0) << ",\"down_rc\":" << down_rc
+                << ",\"down_s\":" << jsonNumber(down_s) << ",\"down_fw\":" << jsonText(down_fw)
+                << ",\"up_connect\":" << up_connect << ",\"up_rc\":" << up_rc << ",\"up_s\":" << jsonNumber(up_s)
+                << ",\"up_fw\":" << jsonText(up_fw) << ",\"frames_ok\":" << frames.ok
+                << ",\"frames_dropped\":" << frames.dropped << ",\"frames_bad\":" << frames.bad_checksum
+                << ",\"error\":" << (error.empty() ? "null" : jsonText(error)) << ",\"fault\":" << (fault ? "true" : "false")
+                << ",\"step_s\":" << jsonNumber(nowSeconds() - s0) << "}\n";
+            log.flush();
+        }
+    }
+    catch (...)
+    {
+        ensureBundledFirmware(ctx);
+        throw;
+    }
+    ensureBundledFirmware(ctx);
+    ctx.measure("round trips run", "", run, n);
+    ctx.measure("round trips with a fault", "", faults, 0, std::nullopt, 0);
+}
+
+// Settings at the edges of what the generators, the PSU and the digital outputs take, each
+// followed by a look at the stream in the walks' usual state, so that a setting that upsets
+// the board or librador shows as a stream that did not survive. What librador returned and
+// what it says it set up are recorded for every probe: the expected behaviour at these edges
+// is for the owner to decide, so only the stream's survival is judged.
+void Suite::exploreEdges(TestContext& ctx, const std::string& id)
+{
+    const std::string rel = ctx.path("explore", "edges.jsonl");
+    std::ofstream log(ctx.absolute(rel), std::ios::binary | std::ios::trunc);
+    if (!log)
+        throw std::runtime_error("cannot create " + rel);
+    ctx.artifact(rel, "jsonl", "every probe: what was asked, what librador returned and set up, and the stream after");
+    struct Probe
+    {
+        std::string name;
+        std::function<int()> apply;
+        double measure_hz; // > 0: capture CH1 long enough to see this frequency
+    };
+    const auto sine = [](double hz, double vpp, double base) {
+        return [hz, vpp, base] { return librador_send_sin_wave(1, hz, vpp, base); };
+    };
+    std::vector<Probe> probes;
+    for (const double hz : {1.0, 1.43, 1.44, 1953.0, 1954.0, 19433.0, 100000.0, 249000.0, 250001.0, 300000.0,
+                            499000.0, 500000.0, 500001.0, 600000.0, 1000000.0})
+        probes.push_back({"sg1 sine " + num(hz) + " Hz, 2 Vpp on 0.5 V", sine(hz, 2, 0.5), hz <= 20000 ? hz : 0});
+    for (const auto& [vpp, base] : std::vector<std::pair<double, double>>{
+             {0.15, 0.0}, {3.0, 0.15}, {3.0, 0.25}, {6.0, 3.6}, {9.0, 0.6}, {9.0, 1.0}, {1.0, 0.03}, {0.0, 0.0}})
+        probes.push_back({"sg1 sine 831 Hz, " + num(vpp) + " Vpp on " + num(base) + " V", sine(ODD_HZ, vpp, base), ODD_HZ});
+    for (const double v : {3.0, 4.5, 11.0, 12.0})
+        probes.push_back({"psu " + num(v) + " V", [v] { return librador_set_power_supply_voltage(v); }, 0});
+    for (const int pattern : {0x0, 0xF, 0x5})
+        probes.push_back({"digital outputs " + std::to_string(pattern), [pattern] {
+                              int rc = 0;
+                              for (int ch = 1; ch <= 4; ch++)
+                                  rc |= librador_set_digital_out(ch, (pattern >> (ch - 1)) & 1);
+                              return rc;
+                          },
+                          0});
+
+    ExploreNode base;
+    base.gain = m_space.usualGain();
+    int lost = 0;
+    for (size_t i = 0; i < probes.size(); i++)
+    {
+        const Probe& p = probes[i];
+        m_status(id + ": " + p.name);
+        exploreApply(base, i == 0 || !m_explore.open);
+        int rc = 99, readback_rc = 99;
+        double f = NAN, v_min = NAN, v_max = NAN;
+        std::string measured = "null", error;
+        try
+        {
+            rc = p.apply();
+            readback_rc = librador_get_signal_gen_output(1, &f, &v_min, &v_max);
+            std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+            if (p.measure_hz > 0)
+            {
+                const SampleWindow w = m_session->acquire(std::min(3.0, std::max(EXPLORE_WINDOW_S, 3 / p.measure_hz)));
+                const ChannelStats st = analyseChannel(w.ch1, w.sample_rate_hz, scopeLsbVolts(4));
+                measured = "{\"periodic\":" + std::string(st.periodic ? "true" : "false") +
+                           ",\"f\":" + jsonNumber(st.periodic ? st.frequency_hz : NAN) + ",\"min\":" + jsonNumber(st.min_v) +
+                           ",\"max\":" + jsonNumber(st.max_v) + ",\"frames_lost\":" +
+                           std::to_string(w.frames.dropped + w.frames.bad_checksum) + "}";
+            }
+        }
+        catch (const std::runtime_error& e)
+        {
+            error = e.what();
+        }
+        // Back to the usual state, and does the stream there come right?
+        std::string after = "null";
+        bool survived = false;
+        try
+        {
+            applyPsu(m_explore.psu_v);
+            m_explore.out[0] = applySignal(1, exploreSignal(1, base));
+            for (int ch = 1; ch <= 4; ch++)
+                librador_set_digital_out(ch, false);
+            std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+            const ExploreCheck c = exploreCheck(base);
+            survived = c.ok();
+            std::string list;
+            for (const std::string& fault : c.faults)
+                list += (list.empty() ? "" : ",") + jsonText(fault);
+            after = "[" + list + "]";
+        }
+        catch (const std::runtime_error& e)
+        {
+            after = "[" + jsonText(std::string("error: ") + e.what()) + "]";
+            m_explore.open = false; // the next probe starts in a new session
+        }
+        if (!survived)
+            lost++;
+        log << "{\"probe\":" << jsonText(p.name) << ",\"rc\":" << rc << ",\"readback_rc\":" << readback_rc
+            << ",\"readback\":{\"f\":" << jsonNumber(f) << ",\"v_min\":" << jsonNumber(v_min)
+            << ",\"v_max\":" << jsonNumber(v_max) << "},\"measured\":" << measured
+            << ",\"error\":" << (error.empty() ? "null" : jsonText(error)) << ",\"stream_after_ok\":"
+            << (survived ? "true" : "false") << ",\"stream_after_faults\":" << after << "}\n";
+        log.flush();
+    }
+    ctx.measure("probes", "", static_cast<double>(probes.size()));
+    ctx.measure("probes after which the stream did not come right", "", lost, 0, std::nullopt, 0);
+}
+
 // Every hardware test and the firmware round trip, in the suite's fixed order, with the
 // parameters of a run at `level`. A test that establishes a condition says so here
 // (provide), because the plan adds a selected test's prerequisites from these declarations
@@ -1593,6 +2536,13 @@ void Suite::run(const std::vector<PlannedTest>& planned)
 {
     for (const PlannedTest& p : planned)
     {
+        if (isExploreId(p.test.id))
+        {
+            m_status(p.test.id);
+            const std::string id = p.test.id;
+            m_runner.run(p.test, [this, id](TestContext& c) { explore(c, id); });
+            continue;
+        }
         const auto it = std::find_if(m_tests.begin(), m_tests.end(),
                                      [&p](const HwTest& t) { return t.spec.id == p.test.id; });
         if (it == m_tests.end())
@@ -1623,6 +2573,28 @@ std::vector<TestSpec> hardwareTestSpecs(Level level)
 std::vector<TestSpec> firmwareTestSpecs(Level level)
 {
     return specsOfGroup(level, "firmware");
+}
+
+bool isExploreId(const std::string& id)
+{
+    return id.rfind("explore.", 0) == 0;
+}
+
+TestSpec exploreSpec(const std::string& id)
+{
+    const ExploreRequest r = parseExploreId(id);
+    std::string title;
+    if (r.kind == "tour")
+        title = "Exploration: transitions " + std::to_string(r.from) + " to " + std::to_string(r.to) + " of " +
+                std::to_string(tourCircuit().size() - 1) +
+                " in this platform's tour of every one-action change of mode, transport, gain and generator sample count";
+    else if (r.kind == "soak")
+        title = "Exploration: every " + r.soak + " change, " + std::to_string(r.count) + " times over";
+    else if (r.kind == "flash")
+        title = "Exploration: " + std::to_string(r.count) + " firmware round trips through the DFU bootloader";
+    else
+        title = "Exploration: generator, PSU and digital-output boundary settings, each followed by a stream check";
+    return TestSpec{id, "hw", title, {"board"}, {}};
 }
 
 struct HardwareTests::Impl
