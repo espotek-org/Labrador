@@ -479,6 +479,19 @@ void InstrumentFrontend::handleShortcuts(App& app)
     if (io.WantTextInput || ImGui::IsAnyItemActive())
         return;
 
+    // Space, Up and Down are this app's shortcuts, so ImGui's keyboard navigation must not
+    // act on them too: Up/Down would move the nav cursor while they step the gain, and a
+    // Space after them would press the nav-focused item as well as toggling Run/Stop (on
+    // the Run/Stop button itself, toggling it straight back). Owning the keys hides them
+    // from navigation from the next frame on; the IsKeyPressed calls below still see them.
+    // Open popups and menus keep the keys for their own navigation.
+    if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    {
+        const ImGuiID owner = ImGui::GetID("##app_shortcuts");
+        for (ImGuiKey key : { ImGuiKey_Space, ImGuiKey_UpArrow, ImGuiKey_DownArrow })
+            ImGui::SetKeyOwner(key, owner);
+    }
+
     const bool ctrl = io.KeyCtrl || io.KeySuper; // Cmd on macOS
 
     // Run/Stop — space (Qt had no direct key; this is the ImGui-native choice)
