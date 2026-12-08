@@ -24,6 +24,25 @@ namespace autoqa
 std::vector<TestSpec> hardwareTestSpecs(Level level);
 std::vector<TestSpec> firmwareTestSpecs(Level level);
 
+// The exploration tests (group hw) map how the board and librador behave across state
+// transitions, for a campaign that gathers data before anything is fixed. They are never
+// part of a level's run: one exists only when a --auto-qa-tests item names it exactly, and
+// its id carries its parameters:
+//   explore.tour.<from>-<to>          edges [from, to) of an Euler circuit through every
+//                                     one-action transition between this platform's
+//                                     stream states (mode x transport x gain x each
+//                                     generator's sample count)
+//   explore.soak.<kind>.<reps>        kind transport | mode | sglen: every ordered pair of
+//                                     that kind's settings, <reps> times over
+//   explore.flash.<n>                 <n> firmware round trips through the DFU bootloader
+//   explore.edges                     generator, PSU and digital-output boundary settings,
+//                                     each followed by a check that the stream survived
+bool isExploreId(const std::string& id);
+// The spec of exploration test `id`. Throws UsageError when `id` is malformed or asks for
+// something this platform can't do (a range past the end of its tour, a transport soak
+// on macOS).
+TestSpec exploreSpec(const std::string& id);
+
 // Runs planned hardware and firmware tests. One object serves the whole run.
 class HardwareTests
 {
