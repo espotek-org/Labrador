@@ -522,6 +522,19 @@ private:
 
     std::atomic<bool> iso_thread_shutdown_requested = false;
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
+    // Held while a callback decides whether to resubmit its transfer (and
+    // while it resubmits), and while stop_streaming() requests the shutdown,
+    // so that no transfer is resubmitted once the request is made: the bulk
+    // reads stop_streaming() goes on to cancel are then all there are.
+    // Callbacks run on the event thread or inside a synchronous control
+    // transfer on the caller's thread, so the flag alone left that moment
+    // open.
+    std::mutex transfer_mutex;
+    // How long a stopping bulk stream's queued reads get to come back by
+    // themselves before the rest are cancelled.  A streaming board fills all
+    // NUM_BULK_CTX of them within that many frames (a millisecond each), so
+    // this is slack for a host that is slow to deliver them.
+    static constexpr int BULK_DRAIN_MS = 250;
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false;
 

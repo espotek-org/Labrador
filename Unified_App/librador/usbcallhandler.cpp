@@ -989,6 +989,7 @@ void usbCallHandler::ingest_thread_function(){
 // ---------------------------------------------------------------------------
 
 void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
+    std::lock_guard<std::mutex> lock(transfer_mutex);
     if(!iso_thread_shutdown_requested && iso6_resync_wanted){
         hold_for_resync();
         return;
@@ -1372,15 +1373,24 @@ int usbCallHandler::setup_usb_iso(){
         return -1;
     }
     int error = start_streaming();
+    // Once transfers are allocated the stream exists, even when submitting
+    // them failed part of the way: the ones submitted are in flight, and only
+    // the polling thread can see them back.  It starts either way, so that
+    // stop_streaming() ends a stream that failed to start the same way as any
+    // other.  (start_streaming() has requested the shutdown in that case.)
+    if(alloc_transport >= 0){
+        ingest_stop = false;
+        ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
+        // Before the thread starts: it clears the flag when it leaves, which
+        // with nothing in flight is at once.
+        iso_thread_active = true;
+        iso_polling_thread = new std::thread(&usbCallHandler::iso_polling_function, this, ctx);
+    }
     if(error) {
         LIBRADOR_LOG(LOG_WARNING, "setup_usb_iso failed (%d)\n", error);
         return error;
     }
     LIBRADOR_LOG(LOG_DEBUG, "streaming started on transport %d", active_transport);
-    ingest_stop = false;
-    ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
-    iso_polling_thread = new std::thread(&usbCallHandler::iso_polling_function, this, ctx);
-    iso_thread_active = true;
     return 0;
 }
 
@@ -1456,7 +1466,13 @@ int usbCallHandler::start_streaming(){
     iso6_resync_wanted = false;
     iso6_resync_held = 0;
     int submitted = 0;
-    return submit_iso_transfers(&submitted);
+    error = submit_iso_transfers(&submitted);
+    if(error){
+        // The ones that never went out will never retire.
+        iso_thread_shutdown_remaining_transfers -= total_inflight_transfers() - submitted;
+        iso_thread_shutdown_requested = true;
+    }
+    return error;
 }
 
 void usbCallHandler::alloc_iso_transfers(){
@@ -1466,7 +1482,7 @@ void usbCallHandler::alloc_iso_transfers(){
             bulkCtx[n] = libusb_alloc_transfer(0);
             // Timeout 0: with a deep queue the tail URBs legitimately wait
             // longer than any finite timeout before data reaches them
-            // (libusb counts from submission).  Teardown cancels explicitly.
+            // (libusb counts from submission).  stop_streaming() cancels them.
             libusb_fill_bulk_transfer(bulkCtx[n], handle, AIO_EP_BULK, bulkBuffer[n], BULK_CTX_SIZE, bulkCallback, this, 0);
         }
         return;
@@ -2465,9 +2481,49 @@ void usbCallHandler::teardown_connection(){
 // teardown_mutex.  Frames still waiting for their gain are dropped with the
 // stream they came from: after a mode change they would be decoded as the
 // new mode, into buffers that have been reset for it.
+//
+// How a transfer ends decides how the stream's transfers are brought back.
+// An isochronous transfer ends by itself once its frames have passed, with
+// data or with an error, so the iso transports' queued transfers are left to
+// run out (about half a second).  They are not cancelled: in the QA rig's VMs
+// cancelling them at every stop crashed the Linux guest's UHCI driver, and
+// Windows aborts the whole pipe for each cancel.  A bulk read ends only when
+// data arrives (its timeout is 0, see alloc_iso_transfers).  From a board
+// that is streaming, the queued reads come back within a few frames; from one
+// that has stopped sending they never do, and after a failed session open on
+// Windows 11 the join below waited for sixteen of them for ever.  So the bulk
+// reads get BULK_DRAIN_MS to come back with the frames already on their way,
+// and the ones still out after that are cancelled, which is the one place a
+// transfer is cancelled.  (Cancelling them at once would end a healthy stream
+// no sooner on Linux and macOS and two seconds later on Windows, where each
+// cancel is a pipe abort.)
 void usbCallHandler::stop_streaming(){
     if(iso_polling_thread) {
-        iso_thread_shutdown_requested = true;
+        {
+            // Under the callbacks' lock, so that one in the middle of
+            // resubmitting its transfer has finished before the flag is set
+            // and none resubmits after it.
+            std::lock_guard<std::mutex> lock(transfer_mutex);
+            iso_thread_shutdown_requested = true;
+        }
+        if(alloc_transport == LABRADOR_TRANSPORT_BULK){
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(BULK_DRAIN_MS);
+            while(iso_thread_shutdown_remaining_transfers != 0 && std::chrono::steady_clock::now() < deadline){
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const int still_out = iso_thread_shutdown_remaining_transfers;
+            if(still_out != 0){
+                LIBRADOR_LOG(LOG_WARNING, "%d bulk reads did not come back within %d ms of the stop (the board is not sending); cancelling them\n",
+                    still_out, BULK_DRAIN_MS);
+                for(libusb_transfer *transfer : bulkCtx){
+                    // NOT_FOUND: already back.
+                    const int error = libusb_cancel_transfer(transfer);
+                    if(error && error != LIBUSB_ERROR_NOT_FOUND){
+                        LIBRADOR_LOG(LOG_WARNING, "cancelling a bulk read FAILED: %s\n", libusb_error_name(error));
+                    }
+                }
+            }
+        }
         if(iso_polling_thread->joinable())
             iso_polling_thread->join();
         delete iso_polling_thread;
@@ -2572,6 +2628,9 @@ void usbCallHandler::respondToStartupOrUsbStateChange(bool is_plugged_in, int fi
             if(connected) {
                 return;
             }
+            // As in desktop_connect(): a session a failed control request
+            // left behind goes before a new one opens.
+            teardown_connection();
             init_libusb();
             int control_setup_success = setup_usb_control(file_descriptor);
             if(control_setup_success==0) {
@@ -2659,6 +2718,12 @@ bool usbCallHandler::desktop_bootloader_openable(){
 int usbCallHandler::desktop_connect(){
     if(connected)
         return 1;
+    // A failed control request clears `connected` but leaves the session's
+    // handle, interfaces and stream in place, and the app then connects
+    // again: a second handle opened over them replaced the first in `handle`,
+    // leaving the old one and its stream with nothing to close them.  So a
+    // session still held is torn down first, through the one teardown path.
+    teardown_connection();
     if(init_libusb() < 0)
         return -1;
     handle = libusb_open_device_with_vid_pid(ctx, VID, PID);
