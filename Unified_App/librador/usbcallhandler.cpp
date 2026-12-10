@@ -2072,6 +2072,28 @@ int usbCallHandler::update_function_gen_settings(int channel, unsigned char *sam
         return -1;  //Invalid channel
     }
 
+    // Everything that can refuse the request is checked before any of the
+    // channel's state changes, so a refused request leaves the stored
+    // settings matching what the board is still playing.
+    if ((numSamples < 1) || (numSamples > FGEN_MAX_SAMPLES)){
+        return -2;  //The board's buffer holds 1 to FGEN_MAX_SAMPLES samples
+    }
+
+    //Calculate timer values: the smallest divider whose period fits the 16-bit timer.
+    const int validClockDivs[7] = {1, 2, 4, 8, 64, 256, 1024};
+    // Written so that NaN, zero and negative intervals are refused too.
+    if (!(usecs_between_samples > 0)){
+        return -3;
+    }
+    int clkSetting;
+    for(clkSetting = 0; clkSetting<7; clkSetting++){
+        if ( ((XMEGA_MAIN_FREQ * usecs_between_samples)/(1000000 * validClockDivs[clkSetting])) < 65535)
+             break;
+    }
+    if (clkSetting == 7){
+        return -3;  //Slower than the timer can count even with the largest divider
+    }
+
     //Update number of samples.
     fGenSelected->numSamples = numSamples;
 
@@ -2116,14 +2138,6 @@ int usbCallHandler::update_function_gen_settings(int channel, unsigned char *sam
         fGenSelected->samples[i] = (uint8_t) tempDouble;
     }
 
-    //Calculate timer values
-    int validClockDivs[7] = {1, 2, 4, 8, 64, 256, 1024};
-
-    int clkSetting;
-    for(clkSetting = 0; clkSetting<7; clkSetting++){
-        if ( ((XMEGA_MAIN_FREQ * usecs_between_samples)/(1000000 * validClockDivs[clkSetting])) < 65535)
-             break;
-    }
     fGenSelected->timerPeriod = (usecs_between_samples * XMEGA_MAIN_FREQ) / (1000000 * validClockDivs[clkSetting]) - 0.5;
     fGenSelected->clockDividerSetting = clkSetting + 1;
 
@@ -2182,6 +2196,13 @@ int usbCallHandler::send_function_gen_settings(int channel){
 }
 
 int usbCallHandler::set_psu_voltage(double voltage){
+    // The range is checked on the requested volts, before any conversion: the
+    // old check on the converted duty let 3 V and 12 V through, and a request
+    // far out of range wrapped in the uint8_t cast to a duty inside it.
+    // Written so that NaN is refused too.
+    if (!(voltage >= LIBRADOR_PSU_MIN_V && voltage <= LIBRADOR_PSU_MAX_V)){
+        return -1;  //Out of range
+    }
     // psu_offset mirrors the Qt app's PSU calibration
     // (Desktop_Interface/genericusbdriver.cpp setPsu: vinp = (voltage - psu_offset)/11).
     double vinp = (voltage - psu_offset)/11;
@@ -2189,10 +2210,6 @@ int usbCallHandler::set_psu_voltage(double voltage){
 
     uint8_t dutyPsu = (uint8_t) ((vinp - vinn)/vref_psu * gain_psu * PSU_ADC_TOP);
 
-
-    if ((dutyPsu>106) || (dutyPsu<21)){
-        return -1;  //Out of range
-    }
     send_control_transfer_with_error_checks(0x40, 0xa3, dutyPsu, 0, 0, nullptr);
     return 0;
 }

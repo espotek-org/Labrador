@@ -4,6 +4,9 @@
 
 #include "librador.h"
 
+static_assert(PSU_MIN_V == LIBRADOR_PSU_MIN_V && PSU_MAX_V == LIBRADOR_PSU_MAX_V,
+              "Signal.h's PSU range must be librador's (see the note in Signal.h)");
+
 #include <sstream>
 #include <stdexcept>
 #include <vector>

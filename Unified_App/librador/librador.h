@@ -64,6 +64,11 @@ LIBRADORSHARED_EXPORT int librador_reset_usb();
 LIBRADORSHARED_EXPORT int librador_avr_debug();
 //a1
 LIBRADORSHARED_EXPORT int librador_update_signal_gen_settings(int channel, unsigned char* sampleBuffer, int numSamples, double usecs_between_samples, double amplitude_v, double offset_v);
+// librador_update_signal_gen_settings refuses a sample count outside
+// 1..FGEN_MAX_SAMPLES with -1002 and a sample interval the Xmega timer cannot
+// count with -1003. The send_*_wave functions refuse with -5 a frequency that
+// is not positive or leaves too few samples a period to draw the shape: above
+// 500 kHz for a square, above 250 kHz for the others.
 LIBRADORSHARED_EXPORT int librador_send_sin_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_square_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_sawtooth_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
@@ -78,6 +83,7 @@ LIBRADORSHARED_EXPORT int librador_get_signal_gen_output(int channel, double* fr
 //a2
 ////As above
 //a3
+// Refuses (-1) a voltage outside LIBRADOR_PSU_MIN_V..LIBRADOR_PSU_MAX_V (usbcallhandler.h).
 LIBRADORSHARED_EXPORT int librador_set_power_supply_voltage(double voltage);
 //a4
 ///As above, a1 and a2

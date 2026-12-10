@@ -41,6 +41,16 @@ if(NOT MSVC)
     add_compile_options(-fsigned-char)
 endif()
 
+# 32-bit x86 GCC does double arithmetic on the x87 unit, which keeps
+# intermediates in 80-bit precision, so a comparison at an exact limit could
+# answer differently from every 64-bit build (6 Vpp on 3.6 V against librador's
+# 9.6 V limit was refused only on i386 and Win32).  SSE2 does it in IEEE double
+# like the other builds; every x86 CPU since the Pentium 4 has it.
+if(NOT MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i.86|x86|X86|AMD64|x86_64)$")
+    add_compile_options(-msse2 -mfpmath=sse)
+endif()
+
 # exprtk's template instantiations overflow the default PE/COFF section limit
 # ("too many sections" from as.exe), so MinGW needs big-obj support
 if(MINGW)
