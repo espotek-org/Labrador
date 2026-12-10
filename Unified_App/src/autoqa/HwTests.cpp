@@ -2127,7 +2127,8 @@ void Suite::exploreWalk(TestContext& ctx, const std::string& id, const std::vect
                            ",\"frames\":{\"ok\":" + std::to_string(check.frames.ok) +
                            ",\"bad_checksum\":" + std::to_string(check.frames.bad_checksum) +
                            ",\"dropped\":" + std::to_string(check.frames.dropped) +
-                           ",\"unvalidated\":" + std::to_string(check.frames.unvalidated) + "}";
+                           ",\"unvalidated\":" + std::to_string(check.frames.unvalidated) + "}" +
+                           ",\"rss_mb\":" + jsonNumber(static_cast<double>(residentBytes()) / (1024.0 * 1024.0));
         for (int ch = 1; ch <= 2; ch++)
         {
             const char* key = ch == 1 ? "ch1" : "ch2";
