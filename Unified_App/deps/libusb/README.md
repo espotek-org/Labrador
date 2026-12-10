@@ -1,7 +1,7 @@
 # Vendored libusb (Windows builds)
 
-This is **libusb 1.0.30**, the Windows subset of its sources, with one patch
-applied. `cmake/BundledLibusb.cmake` compiles it into the Windows exe as the
+This is **libusb 1.0.30**, the Windows subset of its sources, with the three patches
+below applied. `cmake/BundledLibusb.cmake` compiles it into the Windows exe as the
 static target `labrador_libusb`; macOS, Linux, Pi and Android builds don't
 use it (they take libusb from the system or `deps/libusb-android`).
 
@@ -87,6 +87,17 @@ it.
    way. Not submitted upstream: whether a library should pick its threads'
    priority is libusb's call, so this stays a Labrador patch until libusb
    offers an option for it.
+3. `0003-windows-hand-every-failed-isochronous-transfer-back-to-the-application.patch`
+   - `libusb/os/windows_winusb.c`: an isochronous transfer that comes back
+   with an error, a single bad packet included, goes to the application's
+   callback, and only its next submission drops ContinueStream. Released
+   libusb resubmitted it itself instead, for as long as it kept failing. Its
+   frames vanished without librador recording a gap, an endpoint that kept
+   failing was retried out of sight (on Windows 10 an iso1 data endpoint
+   delivered nothing while its meta endpoint ran on), and a transfer whose
+   resubmission failed was never reported; librador waits for every transfer
+   to come back before freeing it, so that could hold a teardown for ever.
+   Not yet submitted upstream (libusb master still resubmits).
 
 ## Updating
 

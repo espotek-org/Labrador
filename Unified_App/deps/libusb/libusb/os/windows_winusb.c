@@ -3504,16 +3504,17 @@ static void WINAPI winusbx_native_iso_transfer_continue_stream_callback(struct l
 			fallback = true;
 	}
 
-	if (!fallback) {
-		// If the transfer was successful, we restore the user callback and call it.
-		if (transfer->callback)
-			transfer->callback(transfer);
-	} else {
-		// If the transfer wasn't successful we reschedule the transfer while forcing it
-		// not to continue the stream. This might results in a 5-ms delay.
+	// If the transfer wasn't successful, its next submission does not continue the
+	// stream (which might leave a 5-ms gap). It goes back to the application either
+	// way, as on every other platform. Resubmitting it from here instead hid it: a
+	// cancelled transfer was submitted again rather than reported, so an application
+	// that cancels its transfers and waits for each one to come back before freeing
+	// them waited for one it could no longer see, and a transfer whose resubmission
+	// failed was never reported at all.
+	if (fallback)
 		transfer_priv->iso_break_stream = TRUE;
-		libusb_submit_transfer(transfer);
-	}
+	if (transfer->callback)
+		transfer->callback(transfer);
 }
 static int winusbx_submit_iso_transfer(int sub_api, struct usbi_transfer *itransfer)
 {

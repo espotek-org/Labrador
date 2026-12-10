@@ -1,0 +1,43 @@
+From: espotek-qa-bot
+Subject: windows: hand every failed isochronous transfer back to the application
+
+A WinUSB isochronous transfer submitted with ContinueStream that came back
+with any error, a single bad packet or a cancellation included, was
+resubmitted by winusbx_native_iso_transfer_continue_stream_callback() instead
+of being reported, for as long as it kept failing. The application never saw
+the frames it had lost, an endpoint that kept failing was retried out of its
+sight, a cancelled transfer was in flight again rather than cancelled, and
+when that resubmission failed its result was ignored and the transfer was
+never reported at all. The transfer now goes back to the application in
+every case, as on the other platforms, and its next submission does not
+continue the stream.
+---
+--- a/libusb/os/windows_winusb.c
++++ b/libusb/os/windows_winusb.c
+@@ -3504,16 +3504,17 @@
+ 			fallback = true;
+ 	}
+ 
+-	if (!fallback) {
+-		// If the transfer was successful, we restore the user callback and call it.
+-		if (transfer->callback)
+-			transfer->callback(transfer);
+-	} else {
+-		// If the transfer wasn't successful we reschedule the transfer while forcing it
+-		// not to continue the stream. This might results in a 5-ms delay.
++	// If the transfer wasn't successful, its next submission does not continue the
++	// stream (which might leave a 5-ms gap). It goes back to the application either
++	// way, as on every other platform. Resubmitting it from here instead hid it: a
++	// cancelled transfer was submitted again rather than reported, so an application
++	// that cancels its transfers and waits for each one to come back before freeing
++	// them waited for one it could no longer see, and a transfer whose resubmission
++	// failed was never reported at all.
++	if (fallback)
+ 		transfer_priv->iso_break_stream = TRUE;
+-		libusb_submit_transfer(transfer);
+-	}
++	if (transfer->callback)
++		transfer->callback(transfer);
+ }
+ static int winusbx_submit_iso_transfer(int sub_api, struct usbi_transfer *itransfer)
+ {

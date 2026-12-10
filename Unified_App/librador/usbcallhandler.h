@@ -522,6 +522,13 @@ private:
 
     std::atomic<bool> iso_thread_shutdown_requested = false;
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
+    // Held while a callback decides whether to resubmit its transfer (and
+    // while it resubmits), and while stop_streaming() requests the shutdown
+    // and cancels the bulk reads in flight, so that no bulk read can be
+    // resubmitted after the cancelling has passed it.  Callbacks run on the
+    // event thread or inside a synchronous control transfer on the caller's
+    // thread, so the flag alone left that moment open.
+    std::mutex transfer_mutex;
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false;
 
