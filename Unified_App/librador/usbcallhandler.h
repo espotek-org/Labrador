@@ -36,6 +36,11 @@ extern "C"
 #define FGEN_SAMPLE_MIN (5.0)
 #define XMEGA_MAIN_FREQ (48000000)
 #define PSU_ADC_TOP (128)
+// The power supply's range, as documented for the board (Documentation/pinout.md).
+// set_psu_voltage refuses anything outside it, and the UIs and the CLI take
+// their limits from here.
+constexpr double LIBRADOR_PSU_MIN_V = 4.5;
+constexpr double LIBRADOR_PSU_MAX_V = 11.0;
 
 // AIO (variant 3) firmware transport layout: three interfaces, each with
 // alt setting 0 = no endpoints and alt setting 1 = the streaming endpoints.

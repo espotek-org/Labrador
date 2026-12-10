@@ -469,11 +469,24 @@ int send_convenience_waveform(int channel, double frequency_Hz, double amplitude
         return -3;
         //Invalid channel
     }
+    // Written so that NaN is refused too.
+    if(!(frequency_Hz > 0)){
+        return -5;
+        //Frequency out of range
+    }
     int num_samples = fmin(1000000.0/frequency_Hz, 512);
     //The maximum number of samples that Labrador's buffer holds is 512.
     //The minimum time between samples is 1us.  Using T=1/f, this gives a maximum sample number of 10^6/f.
     num_samples = 2*(num_samples / 2);
     //Square waves need an even number.  Others don't care.
+    // Two samples a period always play as a two-level square wave (a sine
+    // sampled at 0 and pi is flat), so every other shape needs more than two,
+    // which the even rounding above makes four.
+    const int min_samples = (sample_generator == generator_square) ? 2 : 3;
+    if(num_samples < min_samples){
+        return -5;
+        //Frequency out of range
+    }
     double usecs_between_samples = 1000000.0/((double)num_samples * frequency_Hz);
     //Again, from T=1/f.
     unsigned char* sampleBuffer = (unsigned char*)malloc(num_samples);
