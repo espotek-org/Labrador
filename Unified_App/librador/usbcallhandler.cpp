@@ -2694,8 +2694,19 @@ void usbCallHandler::desktop_disconnect(){
     teardown_connection();
 }
 
+// How long the board gets to come back after each re-enumeration of a flash
+// or a recovery (into the bootloader, or out of it into the application),
+// polled every 100 ms.  Through a VM's USB passthrough one re-enumeration has
+// taken longer than 5 s, and on Windows PnP binds a driver to a device it has
+// not seen before, which takes several seconds.  Every one of these waits
+// uses this bound: the recovery's wait after its launch once had 5 s while
+// the same wait after a flash had 20, so a launch that worked but came back
+// late was taken for a failed one.
+static constexpr int REENUMERATION_POLLS = 200;
+
 int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     LIBRADOR_LOG(LOG_DEBUG, "desktop_flash_firmware: %s\n", hex_path);
+    const bool sent_to_bootloader = connected;
     if(connected){
         set_bootloader_mode_allowed(true);
         reset_device(true);
@@ -2711,14 +2722,24 @@ int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     // this user open it (desktop_bootloader_openable); a bootloader that is
     // listed but never becomes openable still goes on to the erase, which
     // then reports that it could not reach it.
+    bool app_mode = false;
     bool bootloader = false;
-    for(int attempt = 0; attempt < 200; attempt++){
+    bool gobindar = false;
+    for(int attempt = 0; attempt < REENUMERATION_POLLS; attempt++){
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if(desktop_device_present(&bootloader) && bootloader && desktop_bootloader_openable())
+        if(desktop_device_present_ex(&app_mode, &bootloader, &gobindar) && bootloader && desktop_bootloader_openable())
             break;
     }
     if(!bootloader){
-        LIBRADOR_LOG(LOG_ERROR, "Board never appeared in bootloader mode\n");
+        // What is listed at the end tells the causes apart: a board that
+        // stayed in its application firmware was either never asked to leave
+        // it or did not act on the request, and a board that is not listed at
+        // all never came back to this host.
+        const char *seen = !app_mode ? "no Labrador is listed"
+            : sent_to_bootloader ? "the application firmware is still listed, so the board did not act on the request to enter its bootloader"
+            : "the application firmware is listed and was not connected, so nothing asked it to enter its bootloader";
+        LIBRADOR_LOG(LOG_ERROR, "Board never appeared in bootloader mode within %d s: %s\n",
+            REENUMERATION_POLLS / 10, seen);
         return -1;
     }
 
@@ -2761,7 +2782,7 @@ int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     // VM's USB passthrough the re-enumeration took longer than the 5 s this
     // used to allow, and the connect below then read the bootloader's answer
     // to the version request ("0xfe5b variant 91") and failed the update.
-    for(int attempt = 0; attempt < 200; attempt++){
+    for(int attempt = 0; attempt < REENUMERATION_POLLS; attempt++){
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(!desktop_device_present(&bootloader))
             continue;
@@ -2809,27 +2830,32 @@ int usbCallHandler::desktop_bootloader_recover(const char* hex_path){
     // this waits for the application's device itself: stopping at the first
     // Labrador seen sent a board that was launching fine to be reflashed,
     // by when it had left the bootloader, and the recovery then failed
-    // though the board was running its firmware.  5 s, as after a flash.
+    // though the board was running its firmware.  It gets as long as after a
+    // flash (REENUMERATION_POLLS): with less, a launch that came back late
+    // went on to the reflash below, which waited for a bootloader the running
+    // board never entered and reported a failure.
     bool app_mode = false;
     bool bootloader = false;
     bool gobindar = false;
-    for(int attempt = 0; attempt < 50 && !app_mode; attempt++){
+    for(int attempt = 0; attempt < REENUMERATION_POLLS && !app_mode; attempt++){
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         desktop_device_present_ex(&app_mode, &bootloader, &gobindar);
     }
-    if(app_mode){
-        int error = desktop_connect();
-        if(error == 0 || error == 1){
-            // 0 = streaming; 1 = connected but wrong firmware (the
-            // request_firmware_flash hook has fired, the app takes it from here)
-            LIBRADOR_LOG(LOG_DEBUG, "Bootloader recovery via launch succeeded\n");
-            return error;
-        }
+    if(!app_mode){
+        // Launch didn't bring it back (application flash erased or corrupt):
+        // do the full erase + flash + launch cycle.
+        LIBRADOR_LOG(LOG_WARNING, "the application firmware did not appear within %d s of the launch; reflashing\n",
+            REENUMERATION_POLLS / 10);
+        return desktop_flash_firmware(hex_path);
     }
-
-    // Launch didn't bring it back (application flash erased or corrupt):
-    // do the full erase + flash + launch cycle.
-    LIBRADOR_LOG(LOG_DEBUG, "Launch alone insufficient, reflashing\n");
+    int error = desktop_connect();
+    if(error == 0 || error == 1){
+        // 0 = streaming; 1 = connected but wrong firmware (the
+        // request_firmware_flash hook has fired, the app takes it from here)
+        LIBRADOR_LOG(LOG_DEBUG, "Bootloader recovery via launch succeeded\n");
+        return error;
+    }
+    LIBRADOR_LOG(LOG_WARNING, "the launched firmware appeared but connecting to it failed (%d); reflashing\n", error);
     return desktop_flash_firmware(hex_path);
 }
 
