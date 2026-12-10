@@ -19,6 +19,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -2202,6 +2203,17 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     const bool verbose = false;
     const double t0 = nowSeconds();
     int faults = 0, run = 0;
+    // The first window is the one judged. The later ones are data only, taken in the same
+    // session without changing anything, to see whether a stream that comes up corrupt after a
+    // flash clears by itself as the firmware's clock servo re-locks.
+    const std::array<double, 5> look_at_s = {SETTLE_S, 1, 2, 5, 10};
+    struct Look
+    {
+        double t;
+        FrameStats frames;
+    };
+    const auto windowClean = [](const FrameStats& f) { return f.ok != 0 && !f.dropped && !f.bad_checksum; };
+    std::array<int, look_at_s.size()> clean_at{};
     try
     {
         for (int k = 1; k <= n; k++)
@@ -2215,8 +2227,9 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
             m_status(id + ": round trip " + std::to_string(k) + " of " + std::to_string(n));
             int down_rc = 99, up_connect = 99, up_rc = 99;
             double down_s = NAN, up_s = NAN;
-            std::string down_fw, up_fw, error;
+            std::string down_fw, up_fw, error, looks_error;
             FrameStats frames;
+            std::vector<Look> looks;
             const double s0 = nowSeconds();
             try
             {
@@ -2237,15 +2250,46 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                     up_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
                 }
                 DeviceSession s(false, UsbTransport::Auto);
+                const double up0 = nowSeconds();
                 s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
-                frames = s.acquire(EXPLORE_WINDOW_S).frames;
+                looks.push_back({nowSeconds() - up0, s.acquire(EXPLORE_WINDOW_S).frames});
+                frames = looks.front().frames;
+                // An error in a later look is kept apart from `error` so that it cannot change
+                // the verdict, which rests on the first look alone.
+                try
+                {
+                    for (size_t j = 1; j < look_at_s.size(); j++)
+                    {
+                        const double wait = look_at_s[j] - (nowSeconds() - up0);
+                        if (wait > 0)
+                            std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+                        const double t = nowSeconds() - up0;
+                        looks.push_back({t, s.acquire(EXPLORE_WINDOW_S).frames});
+                    }
+                }
+                catch (const std::runtime_error& e)
+                {
+                    looks_error = e.what();
+                }
             }
             catch (const std::runtime_error& e)
             {
                 error = e.what();
             }
-            const bool fault = !error.empty() || down_rc != 1 || up_connect != 1 || up_rc != 0 || frames.ok == 0 ||
-                               frames.dropped || frames.bad_checksum;
+            const bool fault = !error.empty() || down_rc != 1 || up_connect != 1 || up_rc != 0 || !windowClean(frames);
+            std::string looks_json;
+            for (size_t j = 0; j < looks.size(); j++)
+            {
+                const FrameStats& f = looks[j].frames;
+                const bool clean = windowClean(f);
+                if (clean)
+                    clean_at[j]++;
+                looks_json += std::string(j == 0 ? "" : ",") + "{\"t\":" + jsonNumber(looks[j].t) +
+                              ",\"ok\":" + std::to_string(f.ok) + ",\"bad_checksum\":" + std::to_string(f.bad_checksum) +
+                              ",\"dropped\":" + std::to_string(f.dropped) +
+                              ",\"unvalidated\":" + std::to_string(f.unvalidated) +
+                              ",\"clean\":" + (clean ? "true" : "false") + "}";
+            }
             if (fault)
             {
                 faults++;
@@ -2258,6 +2302,8 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                 << ",\"up_fw\":" << jsonText(up_fw) << ",\"frames_ok\":" << frames.ok
                 << ",\"frames_dropped\":" << frames.dropped << ",\"frames_bad\":" << frames.bad_checksum
                 << ",\"error\":" << (error.empty() ? "null" : jsonText(error)) << ",\"fault\":" << (fault ? "true" : "false")
+                << ",\"looks\":[" << looks_json << "],\"looks_error\":"
+                << (looks_error.empty() ? "null" : jsonText(looks_error))
                 << ",\"step_s\":" << jsonNumber(nowSeconds() - s0) << "}\n";
             log.flush();
         }
@@ -2270,6 +2316,9 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     ensureBundledFirmware(ctx);
     ctx.measure("round trips run", "", run, n);
     ctx.measure("round trips with a fault", "", faults, 0, std::nullopt, 0);
+    for (size_t j = 0; j < look_at_s.size(); j++)
+        ctx.measure("round trips clean at " + num(look_at_s[j]) + " s after the stream came up", "", clean_at[j],
+                    run);
 }
 
 // Settings at the edges of what the generators, the PSU and the digital outputs take, each
