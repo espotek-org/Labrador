@@ -6,6 +6,7 @@
  */ 
 
 #include "tiny_timer.h"
+#include "tiny_adc.h"
 #include "globals.h"
 
 #define PSU_PER 2048	
@@ -58,17 +59,8 @@ void tiny_timer_setup(void){
 ISR(TC_PSU_OVF){
 	char tempvar;
 	char err;
-	volatile char nothing;
 	TC_PSU.INTFLAGS = 0xff;
-	if (global_mode == 7){
-		nothing = ADCA.CH1.RESL;
-		tempvar = ADCA.CH1.RESH;
-	}
-	else{
-		tempvar = ADCA.CH1.RESL;
-	}
-	//tempvar = (global_mode == 7 ? (char) ADCA.CH1.RESH : (char) ADCA.CH1.RESL);
-	//test_byte = tempvar;
+	tempvar = tiny_adc_psu_reading();
 
 	err = (char) (PSU_target - tempvar);
 	if ((err > 1) & ((unsigned short) TC_PSU.CCA < PSU_PER - jump) ){
