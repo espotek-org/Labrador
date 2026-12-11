@@ -28,7 +28,16 @@ void logToStderr(void* userdata, const int level, const char* format, va_list ar
     const bool verbose = *static_cast<const bool*>(userdata);
     if (level == LOG_DEBUG && !verbose)
         return;
-    std::vfprintf(stderr, format, args);
+    // QA only: when each line was written and by which thread, to see what a stalled
+    // stream start was waiting on. One buffer and one write, so lines from two threads
+    // don't interleave.
+    static const auto t0 = std::chrono::steady_clock::now();
+    char line[640];
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    const size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xffff;
+    int n = std::snprintf(line, sizeof line, "[%10.4f t%04zx] ", t, tid);
+    std::vsnprintf(line + n, sizeof line - static_cast<size_t>(n), format, args);
+    std::fputs(line, stderr);
 }
 
 int toLibradorTransport(UsbTransport transport)
