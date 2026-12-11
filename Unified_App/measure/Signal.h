@@ -52,6 +52,13 @@ struct SignalOutput
 // this much headroom: a signal's peak may be at most the PSU voltage minus this.
 // Same limit as the app (SGControl's PSU-follows clamp).
 constexpr double SIGGEN_PSU_HEADROOM_V = 1.18;
+// The PSU's range. librador owns it (LIBRADOR_PSU_MIN_V and LIBRADOR_PSU_MAX_V)
+// and refuses anything outside; Signal.cpp checks at compile time that these
+// are the same numbers. They are repeated here because this header cannot
+// include librador's: on Windows, where file names ignore case, the system's
+// own #include <signal.h> (from pthread.h, inside the standard library's
+// threading headers) finds this file, so it must stay free of anything that
+// includes those headers in turn.
 constexpr double PSU_MIN_V = 4.5;
 constexpr double PSU_MAX_V = 11.0;
 // The generators' range (SignalType.hpp: 0.15-9 Vpp and 0-9 V base; librador's
