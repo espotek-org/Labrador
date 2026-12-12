@@ -538,17 +538,23 @@ void usbCallHandler::score_pending_meta(){
 // metas like the start-order candidates; the first one with at most
 // allowed_misses misses is taken (wrong alignments match about 6% of metas).
 // Such an alignment hits every meta of at least one group when
-// allowed_misses < 3, so it is always found.  hist is endpoint-major,
-// hist_len slots each (packet n at n % hist_len, -1 for a short slice);
-// every judged meta's packets index + lo .. index + hi must be in history.
-// Returns the best alignment's hits, its offsets in d_out.
+// allowed_misses < 3, so it is always found, unless max_candidates pairs
+// have been judged first: the search stops there and sets *gave_up.  The
+// keys only narrow the pairs down when the slices' checksums differ; where
+// nearly all of them are alike, nearly every pair is found and judged.  hist
+// is endpoint-major, hist_len slots each (packet n at n % hist_len, -1 for a
+// short slice); every judged meta's packets index + lo .. index + hi must be
+// in history.  Returns the best alignment's hits, its offsets in d_out; the
+// pairs judged are added to *candidates.
 namespace {
 struct Iso6Meta { uint64_t index; unsigned char c0, c1; };
 const int ISO6_KEY_GROUPS = 3;
 const int ISO6_KEY_METAS = 3;   // per group: a 24-bit key
 
 int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso6Meta> &judge,
-                          long lo, long hi, int allowed_misses, long d_out[6], long *candidates){
+                          long lo, long hi, int allowed_misses, long max_candidates, long d_out[6], long *candidates,
+                          bool *gave_up){
+    *gave_up = false;
     const long w = hi - lo + 1;
     const long combos = w * w * w;
     auto at = [&](int k, uint64_t index, long d) -> int {
@@ -575,6 +581,7 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
     }
     for(int g = 0; g < ISO6_KEY_GROUPS; g++) std::sort(table[g].begin(), table[g].end());
     int best = -1;
+    long judged = 0;
     for(long b = 0; b < combos; b++){
         const long d3 = lo + b / (w * w), d4 = lo + (b / w) % w, d5 = lo + b % w;
         for(int g = 0; g < ISO6_KEY_GROUPS; g++){
@@ -595,6 +602,11 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
                 for(; it != table[g].end() && (uint32_t)(*it >> 32) == target; ++it){
                     const long a = (long)(*it & 0xffffffffu);
                     const long d[6] = {lo + a / (w * w), lo + (a / w) % w, lo + a % w, d3, d4, d5};
+                    if(judged == max_candidates){
+                        *gave_up = true;
+                        return best;
+                    }
+                    judged++;
                     (*candidates)++;
                     int hits = 0, misses = 0;
                     for(const Iso6Meta &m : judge){
@@ -705,7 +717,8 @@ void usbCallHandler::realign_iso6(){
     // Nothing in start order: try every order (iso6_search_any_order), over
     // ISO6_ANY_ORDER_SLACK frames more either side, but at most once every
     // ISO6_ANY_ORDER_BACKOFF metas while it keeps failing, since it costs tens
-    // of milliseconds of the ingest thread.
+    // of milliseconds of the ingest thread (ISO6_ANY_ORDER_MAX_CANDIDATES
+    // keeps it to that).
     const char *found_by = "start order";
     if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_any_order_after){
         const long lo = first_needed - ISO6_ANY_ORDER_SLACK;
@@ -721,8 +734,9 @@ void usbCallHandler::realign_iso6(){
         }
         if((int)judge_any.size() == ISO6_JUDGE_METAS){
             long d[6];
+            bool gave_up;
             const int hits = iso6_search_any_order(&iso6_hist[0][0], ISO6_HIST, judge_any, lo, hi, allowed_misses,
-                                                   d, &candidates);
+                                                   ISO6_ANY_ORDER_MAX_CANDIDATES, d, &candidates, &gave_up);
             if(hits >= ISO6_JUDGE_METAS - allowed_misses){
                 best_hits = hits;
                 best_lag = d[0];
@@ -733,8 +747,12 @@ void usbCallHandler::realign_iso6(){
                 // Out of every search's reach: after a long stall (a Linux VM
                 // paused for 3 s) the endpoints carried on up to 32 frames
                 // apart, with the same number of packets each.  Restarting the
-                // transfers starts them together again.
-                LIBRADOR_LOG(LOG_DEBUG, "iso6: no alignment within reach; restarting the transfers together\n");
+                // transfers starts them together again, and it is also what a
+                // search that gave up comes to: a new stream's alignment is
+                // within the start-order search's reach.
+                LIBRADOR_LOG(LOG_DEBUG, gave_up
+                    ? "iso6: the slices' checksums are too alike to search every order; restarting the transfers together\n"
+                    : "iso6: no alignment within reach; restarting the transfers together\n");
                 iso6_resync_wanted = true;
             }
         }
