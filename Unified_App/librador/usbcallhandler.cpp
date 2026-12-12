@@ -1126,6 +1126,11 @@ void usbCallHandler::iso_polling_function(libusb_context *ctx){
                 (unsigned long long)frames_ok.load(), (unsigned long long)frames_bad_checksum.load(),
                 (unsigned long long)frames_dropped.load(), (unsigned long long)frames_unvalidated.load(),
                 active_transport);
+            {   // QA only: how much is waiting for the ingest thread
+                size_t qa_queued;
+                { std::lock_guard<std::mutex> lock(ingest_mutex); qa_queued = ingest_queue.size(); }
+                LIBRADOR_LOG(LOG_DEBUG, "QA: ingest queue %zu items\n", qa_queued);
+            }
             {
                 char req_summary[256];
                 int off = 0;
@@ -2024,11 +2029,23 @@ int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
 }
 
 int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, double *volts_out){
+    const auto qa_t0 = std::chrono::steady_clock::now();   // QA only
     std::vector<int> raw(num > 0 ? num : 0);
+    const auto qa_t1 = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    const double qa_alloc_ms = std::chrono::duration<double, std::milli>(qa_t1 - qa_t0).count();
+    const double qa_wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - qa_t1).count();
     o1buffer *buf = scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750);
     if(!buf) return -1;
-    if(!buf->copyWindow(start, num, raw.data())) return -2;
+    if(qa_wait_ms > 200 || qa_alloc_ms > 200){
+        LIBRADOR_LOG(LOG_WARNING, "QA: copy window CH%d waited %.0f ms for the buffer lock (allocating took %.0f ms): start %llu num %d total %llu\n",
+            channel, qa_wait_ms, qa_alloc_ms, (unsigned long long)start, num, (unsigned long long)buf->total_samples_added);
+    }
+    if(!buf->copyWindow(start, num, raw.data())){
+        LIBRADOR_LOG(LOG_WARNING, "QA: copy window CH%d failed: start %llu num %d total %llu (lock wait %.0f ms, alloc %.0f ms)\n",
+            channel, (unsigned long long)start, num, (unsigned long long)buf->total_samples_added, qa_wait_ms, qa_alloc_ms);
+        return -2;
+    }
     for(int i = 0; i < num; i++){
         volts_out[i] = buf->toVolts(raw[i]);
     }

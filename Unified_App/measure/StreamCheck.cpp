@@ -135,19 +135,49 @@ StreamCheckResult runStreamCheck(const DeviceSession& session, double seconds, c
     auto last_growth = t_start;
     std::vector<double> chunk;
 
+    // QA only: where the reader's time went, for when a copy fails.
+    double qa_prev_iter_ms = 0, qa_max_iter_ms = 0, qa_max_sleep_ms = 0, qa_max_count_ms = 0, qa_max_copy_ms = 0, qa_max_feed_ms = 0;
+    const auto qa_ms = [](clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    auto qa_last_top = clock::now();
     while (true)
     {
+        const auto qa_t0 = clock::now();
+        // the whole previous pass, progress callback included
+        qa_prev_iter_ms = qa_ms(qa_last_top, qa_t0);
+        qa_max_iter_ms = std::max(qa_max_iter_ms, qa_prev_iter_ms);
+        qa_last_top = qa_t0;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         const auto now = clock::now();
         uint64_t count;
         if (librador_get_analog_sample_count(1, &count) != 0 || count < scan)
             throw std::runtime_error("the sample stream restarted during the test");
+        const auto qa_t2 = clock::now();
+        qa_max_sleep_ms = std::max(qa_max_sleep_ms, qa_ms(qa_t0, now));
+        qa_max_count_ms = std::max(qa_max_count_ms, qa_ms(now, qa_t2));
         if (count > scan)
         {
             for (Follower& f : followers)
             {
-                copyChannel(f.channel, scan, count, chunk);
+                const auto qa_c0 = clock::now();
+                try
+                {
+                    copyChannel(f.channel, scan, count, chunk);
+                }
+                catch (const std::runtime_error& e)
+                {
+                    char qa[400];
+                    std::snprintf(qa, sizeof qa,
+                                  " [QA: chunk %.2f s; this iteration slept %.0f ms, count took %.0f ms, copy threw after %.0f ms; "
+                                  "previous iteration %.0f ms; max in this window: iteration %.0f, sleep %.0f, count %.0f, copy %.0f, feed %.0f ms]",
+                                  static_cast<double>(count - scan) / result.sample_rate_hz, qa_ms(qa_t0, now), qa_ms(now, qa_t2),
+                                  qa_ms(qa_c0, clock::now()), qa_prev_iter_ms, qa_max_iter_ms, qa_max_sleep_ms, qa_max_count_ms,
+                                  qa_max_copy_ms, qa_max_feed_ms);
+                    throw std::runtime_error(std::string(e.what()) + qa);
+                }
+                const auto qa_c1 = clock::now();
                 f.feed(scan, chunk);
+                qa_max_copy_ms = std::max(qa_max_copy_ms, qa_ms(qa_c0, qa_c1));
+                qa_max_feed_ms = std::max(qa_max_feed_ms, qa_ms(qa_c1, clock::now()));
             }
             scan = count;
             last_growth = now;
