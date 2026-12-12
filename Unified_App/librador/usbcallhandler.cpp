@@ -794,7 +794,8 @@ void usbCallHandler::realign_iso6(){
     }
     // Nothing in start order within ISO6_MAX_SPREAD: the wide search
     // (iso6_search_wide), but at most once every ISO6_WIDE_BACKOFF metas while
-    // it keeps failing, since it costs tens of milliseconds of the ingest
+    // it keeps failing (once every transfer's worth in a stream's first
+    // ISO6_WIDE_SETTLE), since it costs tens of milliseconds of the ingest
     // thread (ISO6_WIDE_MAX_CANDIDATES keeps it to that).
     const char *found_by = "start order";
     if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_wide_after){
@@ -820,6 +821,12 @@ void usbCallHandler::realign_iso6(){
                 best_lag = d[0];
                 for(int k = 0; k < n_ep; k++) best_shift[k] = (int)(d[k] - d[0]);
                 found_by = "wide";
+            } else if(recent_meta.back().index < ISO6_WIDE_SETTLE){
+                // A stream's first packets do not all follow the alignment it
+                // settles into: the search is tried again once another
+                // transfer of each stream is in.
+                iso6_wide_after = recent_meta.back().index + ISO_PACKETS_PER_CTX;
+                if(iso6_raw_n[0] < ISO6_RAW) iso6_raw_dump_wanted = true;   // QA only
             } else {
                 iso6_wide_after = recent_meta.back().index + ISO6_WIDE_BACKOFF;
                 // Out of every search's reach: after a long stall (a Linux VM

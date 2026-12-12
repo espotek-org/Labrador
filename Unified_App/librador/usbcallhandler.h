@@ -359,6 +359,11 @@ private:
     static const int ISO6_ANY_ORDER_SLACK = 4;
     static const int ISO6_WIDE_SPREAD = 48;      // 37 measured (Windows 10 VM)
     static const int ISO6_WIDE_BACKOFF = 1000;   // metas (about 1 s) after a wide search that failed
+    // Metas a new stream gets before a wide search that fails restarts its
+    // transfers.  Of 8 starts in a Windows 10 VM whose first wide search
+    // failed (99 packets in), 5 had an alignment within reach that held from
+    // 33 to 132 packets later.
+    static const int ISO6_WIDE_SETTLE = 8 * ISO_PACKETS_PER_CTX;
     // Candidates the wide search may judge before it gives up.  Checksums
     // that differ from slice to slice leave it a few thousand to judge; a
     // stream whose slices nearly all share a few checksums (a logic mode's
