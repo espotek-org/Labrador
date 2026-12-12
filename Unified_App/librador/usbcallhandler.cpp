@@ -320,7 +320,7 @@ void usbCallHandler::reset_alignment_state(){
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
-    iso6_any_order_after = 0;
+    iso6_wide_after = 0;
     meta_lag = -1;
 }
 
@@ -581,54 +581,77 @@ void usbCallHandler::score_pending_meta(){
     }
 }
 
-// The any-order search, for when the start-order one in realign_iso6() finds
-// nothing: a stream that loses packets mid-stream leaves each endpoint (and
-// the metas) off by its own number of frames, in no particular order (seen in
-// Windows and Linux VMs, where the start-order search then failed for the rest
-// of the stream).  Endpoint k's packet for meta j is taken as j + d[k], each
-// d[k] anywhere in [lo, hi].  Meet in the middle: for every (d0, d1, d2) the
-// XOR of endpoints 0-2's checksums on nine key metas, in three groups of
-// three, is indexed; for every (d3, d4, d5) the XOR endpoints 0-2 would need
-// on a group's three metas (one of two values each: a meta gives both buffer
-// halves' checksums) is looked up, and every pair found is judged on all the
-// metas like the start-order candidates; the first one with at most
-// allowed_misses misses is taken (wrong alignments match about 6% of metas).
-// Such an alignment hits every meta of at least one group when
-// allowed_misses < 3, so it is always found, unless max_candidates pairs
-// have been judged first: the search stops there and sets *gave_up.  The
-// keys only narrow the pairs down when the slices' checksums differ; where
-// nearly all of them are alike, nearly every pair is found and judged.  hist
-// is endpoint-major, hist_len slots each (packet n at n % hist_len, -1 for a
-// short slice); every judged meta's packets index + lo .. index + hi must be
-// in history.  Returns the best alignment's hits, its offsets in d_out; the
-// pairs judged are added to *candidates.
+// The wide search, for when the start-order one in realign_iso6() finds
+// nothing.  It covers two things that one cannot reach:
+//  - any order, a few frames either way.  A stream that loses packets
+//    mid-stream leaves each endpoint (and the metas) off by its own number of
+//    frames, in no particular order (seen in Windows and Linux VMs, where the
+//    start-order search then failed for the rest of the stream).
+//  - start order over a spread far wider than ISO6_MAX_SPREAD.  On Windows
+//    the seven first transfers are sometimes submitted tens of milliseconds
+//    apart, so the first streams have run that many frames before the last
+//    begins: in a Windows 10 VM, 3% of starts had endpoint 0 from 14 to 36
+//    frames ahead of the metas, with every endpoint in between in order.
+// Endpoint k's packet for meta j is taken as j + d[k].  Meet in the middle:
+// (d0, d1, d2) and (d3, d4, d5) are each taken from `triples`
+// (iso6_wide_triples()); for every first triple the XOR of endpoints 0-2's
+// checksums on nine key metas, in three groups of three, is indexed; for
+// every second triple the XOR endpoints 0-2 would need on a group's three
+// metas (one of two values each: a meta gives both buffer halves' checksums)
+// is looked up, and every pair found is judged on all the metas like the
+// start-order candidates; the first one with at most allowed_misses misses is
+// taken (wrong alignments match about 6% of metas).  Such an alignment hits
+// every meta of at least one group when allowed_misses < 3, so it is always
+// found, unless max_candidates pairs have been judged first: the search stops
+// there and sets *gave_up.  The keys only narrow the pairs down when the
+// slices' checksums differ; where nearly all of them are alike, nearly every
+// pair is found and judged.  hist is endpoint-major, hist_len slots each
+// (packet n at n % hist_len, -1 for a short slice); every judged meta's
+// packets for every offset in `triples` must be in history.  Returns the best
+// alignment's hits, its offsets in d_out; the pairs judged are added to
+// *candidates.
 namespace {
 struct Iso6Meta { uint64_t index; unsigned char c0, c1; };
+struct Iso6Triple { short d[3]; };
 const int ISO6_KEY_GROUPS = 3;
 const int ISO6_KEY_METAS = 3;   // per group: a 24-bit key
 
-int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso6Meta> &judge,
-                          long lo, long hi, int allowed_misses, long max_candidates, long d_out[6], long *candidates,
-                          bool *gave_up){
+// The offsets the wide search tries for three neighbouring endpoints: every
+// order within lo..hi, and start order (never rising from one endpoint to the
+// next) within lo..hi_start_order.
+std::vector<Iso6Triple> iso6_wide_triples(long lo, long hi, long hi_start_order){
+    std::vector<Iso6Triple> triples;
+    for(long a = lo; a <= hi_start_order; a++){
+        for(long b = lo; b <= hi_start_order; b++){
+            for(long c = lo; c <= hi_start_order; c++){
+                const bool any_order = a <= hi && b <= hi && c <= hi;
+                const bool start_order = a >= b && b >= c;
+                if(any_order || start_order) triples.push_back({{(short)a, (short)b, (short)c}});
+            }
+        }
+    }
+    return triples;
+}
+
+int iso6_search_wide(const short *hist, int hist_len, const std::vector<Iso6Meta> &judge,
+                     const std::vector<Iso6Triple> &triples, int allowed_misses, long max_candidates, long d_out[6],
+                     long *candidates, bool *gave_up){
     *gave_up = false;
-    const long w = hi - lo + 1;
-    const long combos = w * w * w;
     auto at = [&](int k, uint64_t index, long d) -> int {
         return hist[k * hist_len + (long)((index + d) % (uint64_t)hist_len)];
     };
     // XOR of three endpoints' packets for meta j, or -1 if any slice is short.
-    auto triple = [&](int k0, long a, long b, long c, const Iso6Meta &m) -> int {
-        const int x = at(k0, m.index, a), y = at(k0 + 1, m.index, b), z = at(k0 + 2, m.index, c);
+    auto triple = [&](int k0, const Iso6Triple &t, const Iso6Meta &m) -> int {
+        const int x = at(k0, m.index, t.d[0]), y = at(k0 + 1, m.index, t.d[1]), z = at(k0 + 2, m.index, t.d[2]);
         return (x < 0 || y < 0 || z < 0) ? -1 : (x ^ y ^ z);
     };
     std::vector<uint64_t> table[ISO6_KEY_GROUPS];
-    for(long a = 0; a < combos; a++){
-        const long d0 = lo + a / (w * w), d1 = lo + (a / w) % w, d2 = lo + a % w;
+    for(size_t a = 0; a < triples.size(); a++){
         for(int g = 0; g < ISO6_KEY_GROUPS; g++){
             uint32_t key = 0;
             bool full = true;
             for(int i = 0; i < ISO6_KEY_METAS && full; i++){
-                const int x = triple(0, d0, d1, d2, judge[g * ISO6_KEY_METAS + i]);
+                const int x = triple(0, triples[a], judge[g * ISO6_KEY_METAS + i]);
                 if(x < 0) full = false;
                 key = (key << 8) | (uint32_t)x;
             }
@@ -638,13 +661,12 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
     for(int g = 0; g < ISO6_KEY_GROUPS; g++) std::sort(table[g].begin(), table[g].end());
     int best = -1;
     long judged = 0;
-    for(long b = 0; b < combos; b++){
-        const long d3 = lo + b / (w * w), d4 = lo + (b / w) % w, d5 = lo + b % w;
+    for(const Iso6Triple &second : triples){
         for(int g = 0; g < ISO6_KEY_GROUPS; g++){
             int xb[ISO6_KEY_METAS];
             bool full = true;
             for(int i = 0; i < ISO6_KEY_METAS && full; i++){
-                xb[i] = triple(3, d3, d4, d5, judge[g * ISO6_KEY_METAS + i]);
+                xb[i] = triple(3, second, judge[g * ISO6_KEY_METAS + i]);
                 if(xb[i] < 0) full = false;
             }
             if(!full) continue;
@@ -656,8 +678,8 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
                 }
                 auto it = std::lower_bound(table[g].begin(), table[g].end(), (uint64_t)target << 32);
                 for(; it != table[g].end() && (uint32_t)(*it >> 32) == target; ++it){
-                    const long a = (long)(*it & 0xffffffffu);
-                    const long d[6] = {lo + a / (w * w), lo + (a / w) % w, lo + a % w, d3, d4, d5};
+                    const Iso6Triple &first = triples[(size_t)(*it & 0xffffffffu)];
+                    const long d[6] = {first.d[0], first.d[1], first.d[2], second.d[0], second.d[1], second.d[2]};
                     if(judged == max_candidates){
                         *gave_up = true;
                         return best;
@@ -770,36 +792,36 @@ void usbCallHandler::realign_iso6(){
             for(int i = k + 1; i < n_ep; i++) shift[i] = shift[k];
         }
     }
-    // Nothing in start order: try every order (iso6_search_any_order), over
-    // ISO6_ANY_ORDER_SLACK frames more either side, but at most once every
-    // ISO6_ANY_ORDER_BACKOFF metas while it keeps failing, since it costs tens
-    // of milliseconds of the ingest thread (ISO6_ANY_ORDER_MAX_CANDIDATES
-    // keeps it to that).
+    // Nothing in start order within ISO6_MAX_SPREAD: the wide search
+    // (iso6_search_wide), but at most once every ISO6_WIDE_BACKOFF metas while
+    // it keeps failing, since it costs tens of milliseconds of the ingest
+    // thread (ISO6_WIDE_MAX_CANDIDATES keeps it to that).
     const char *found_by = "start order";
-    if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_any_order_after){
+    if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_wide_after){
         const long lo = first_needed - ISO6_ANY_ORDER_SLACK;
-        const long hi = last_needed + ISO6_ANY_ORDER_SLACK;
-        std::vector<Iso6Meta> judge_any;
-        for(auto it = recent_meta.rbegin(); it != recent_meta.rend() && (int)judge_any.size() < ISO6_JUDGE_METAS; ++it){
+        const long hi = ISO6_WIDE_SPREAD - 1;
+        static const std::vector<Iso6Triple> triples = iso6_wide_triples(lo, last_needed + ISO6_ANY_ORDER_SLACK, hi);
+        std::vector<Iso6Meta> judge_wide;
+        for(auto it = recent_meta.rbegin(); it != recent_meta.rend() && (int)judge_wide.size() < ISO6_JUDGE_METAS; ++it){
             bool in_history = (long)it->index + lo >= 0;
             for(int k = 0; k < n_ep && in_history; k++){
                 if((long)it->index + lo < (long)iso6_received[k] - ISO6_HIST) in_history = false;
                 if((long)it->index + hi >= (long)iso6_received[k]) in_history = false;
             }
-            if(in_history) judge_any.push_back({it->index, it->c0, it->c1});
+            if(in_history) judge_wide.push_back({it->index, it->c0, it->c1});
         }
-        if((int)judge_any.size() == ISO6_JUDGE_METAS){
+        if((int)judge_wide.size() == ISO6_JUDGE_METAS){
             long d[6];
             bool gave_up;
-            const int hits = iso6_search_any_order(&iso6_hist[0][0], ISO6_HIST, judge_any, lo, hi, allowed_misses,
-                                                   ISO6_ANY_ORDER_MAX_CANDIDATES, d, &candidates, &gave_up);
+            const int hits = iso6_search_wide(&iso6_hist[0][0], ISO6_HIST, judge_wide, triples, allowed_misses,
+                                              ISO6_WIDE_MAX_CANDIDATES, d, &candidates, &gave_up);
             if(hits >= ISO6_JUDGE_METAS - allowed_misses){
                 best_hits = hits;
                 best_lag = d[0];
                 for(int k = 0; k < n_ep; k++) best_shift[k] = (int)(d[k] - d[0]);
-                found_by = "any order";
+                found_by = "wide";
             } else {
-                iso6_any_order_after = recent_meta.back().index + ISO6_ANY_ORDER_BACKOFF;
+                iso6_wide_after = recent_meta.back().index + ISO6_WIDE_BACKOFF;
                 // Out of every search's reach: after a long stall (a Linux VM
                 // paused for 3 s) the endpoints carried on up to 32 frames
                 // apart, with the same number of packets each.  Restarting the
@@ -807,7 +829,7 @@ void usbCallHandler::realign_iso6(){
                 // search that gave up comes to: a new stream's alignment is
                 // within the start-order search's reach.
                 LIBRADOR_LOG(LOG_DEBUG, gave_up
-                    ? "iso6: the slices' checksums are too alike to search every order; restarting the transfers together\n"
+                    ? "iso6: the slices' checksums are too alike for the wide search; restarting the transfers together\n"
                     : "iso6: no alignment within reach; restarting the transfers together\n");
                 iso6_resync_wanted = true;
                 if(iso6_raw_n[0] < ISO6_RAW) iso6_raw_dump_wanted = true;   // QA only
