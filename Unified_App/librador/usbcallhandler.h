@@ -392,7 +392,9 @@ private:
     std::mutex ingest_mutex;
     std::condition_variable ingest_cv;
     std::thread *ingest_thread = nullptr;
-    bool ingest_stop = false;
+    bool ingest_stop = false;               // the connection is ending: leave once the queue is empty
+    bool ingest_busy = false;               // a batch is being worked through (under ingest_mutex)
+    std::condition_variable ingest_idle_cv; // the queue is empty and no batch is being worked through
     void ingest_thread_function();
     void queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned char *data, int length);
 
@@ -446,7 +448,15 @@ private:
     uint64_t last_matched_index = 0;
     void queue_iso_frame(const unsigned char *frame750);  // nullptr: a lost frame
     void flush_iso_frames(bool all);
-    std::thread *iso_polling_thread = nullptr;
+    // Handles libusb's events for the connection (usb_event_function).
+    std::thread *usb_event_thread = nullptr;
+    std::atomic<bool> usb_event_thread_stop = false;
+    void usb_event_function(libusb_context *ctx);
+    void start_stream_threads();
+    void stop_stream_threads();
+    // A stream's transfers are allocated: from setup_usb_iso() until
+    // stop_streaming() has seen them all back and freed them.
+    bool stream_exists = false;
     std::thread *daq_thread = nullptr;
     //Control Vars
     uint8_t fGenTriple = 0;
@@ -517,7 +527,6 @@ private:
     std::atomic<bool> iso6_resync_wanted{false};
     int iso6_resync_held = 0;
     void hold_for_resync();
-    void iso_polling_function(libusb_context *ctx);
 
 
     std::atomic<bool> iso_thread_shutdown_requested = false;
@@ -530,11 +539,17 @@ private:
     // transfer on the caller's thread, so the flag alone left that moment
     // open.
     std::mutex transfer_mutex;
+    // Signalled, under transfer_mutex, when the last of the stream's
+    // transfers has come back (note_if_stream_ended).
+    std::condition_variable transfers_back_cv;
+    void note_if_stream_ended();
     // How long a stopping bulk stream's queued reads get to come back by
     // themselves before the rest are cancelled: twice the time a streaming
     // board takes to fill them all at a frame a millisecond (a read ends
     // only when it is full, since a frame is a whole number of packets).
     static constexpr int BULK_DRAIN_MS = 2 * NUM_BULK_CTX * BULK_CTX_SIZE / AIO_BULK_FRAME_XFER;
+    // A stream's transfers are in flight (isoThreadIsActive): set as they
+    // are submitted, cleared when the last has come back, stopped or failed.
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false;
 

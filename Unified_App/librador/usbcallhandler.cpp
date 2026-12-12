@@ -945,11 +945,19 @@ void usbCallHandler::ingest_thread_function(){
         std::deque<IngestItem> batch;
         {
             std::unique_lock<std::mutex> lock(ingest_mutex);
+            // The last batch is done.  With nothing queued either, a stream
+            // that is stopping has had everything it received worked through
+            // (stop_streaming() waits for this).
+            ingest_busy = false;
+            if(ingest_queue.empty()){
+                ingest_idle_cv.notify_all();
+            }
             ingest_cv.wait(lock, [this]{ return ingest_stop || !ingest_queue.empty(); });
-            if(ingest_stop && ingest_queue.empty()){
-                break;
+            if(ingest_queue.empty()){
+                break;  // ingest_stop, with nothing left
             }
             batch.swap(ingest_queue);
+            ingest_busy = true;
         }
         for(IngestItem &item : batch){
             switch(item.kind){
@@ -992,9 +1000,7 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
     std::lock_guard<std::mutex> lock(transfer_mutex);
     if(!iso_thread_shutdown_requested && iso6_resync_wanted){
         hold_for_resync();
-        return;
-    }
-    if(!iso_thread_shutdown_requested){
+    } else if(!iso_thread_shutdown_requested){
         int error = libusb_submit_transfer(transfer);
         if(error){
             LIBRADOR_LOG(LOG_WARNING, "Error re-arming the endpoint!\n");
@@ -1011,6 +1017,18 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
         iso_thread_shutdown_remaining_transfers--;
         LIBRADOR_LOG(LOG_DEBUG, "Transfer not being rearmed!  %d armed transfers remaining\n", iso_thread_shutdown_remaining_transfers.load());
     }
+    note_if_stream_ended();
+}
+
+// With transfer_mutex held: once none of the stream's transfers is in flight
+// any more, the stream has ended, whether stop_streaming() asked for that or
+// the transfers failed by themselves (the board unplugged), and whoever waits
+// for them in stop_streaming() is told.
+void usbCallHandler::note_if_stream_ended(){
+    if(iso_thread_shutdown_remaining_transfers == 0){
+        iso_thread_active = false;
+        transfers_back_cv.notify_all();
+    }
 }
 
 // Restarting iso6's transfers together: each one is held as it comes back
@@ -1021,16 +1039,16 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
 // endpoints start within a frame or two of each other as they do at a
 // stream's start.
 //
-// A held transfer stays counted as armed.  The polling thread leaves when
+// A held transfer stays counted as armed.  The stream counts as ended when
 // iso_thread_shutdown_remaining_transfers reaches zero, and these callbacks
 // run on whichever thread is handling libusb's events, which is the caller's
 // own thread while it is inside a synchronous control transfer.  When held
 // transfers were counted as retired, the count stood at zero from the last
-// one being held until they had all been submitted again, and a polling
-// thread that looked in that moment left for good: nothing handled events
-// any more, the stream stalled, and the teardown freed transfers that were
-// still in flight (an access violation on 32-bit Windows 10).  If the stream
-// is torn down while transfers are held, rearm_or_retire() retires them.
+// one being held until they had all been submitted again, and a stream that
+// was looked at in that moment was taken for ended: the teardown freed
+// transfers that were still in flight (an access violation on 32-bit
+// Windows 10).  If the stream is torn down while transfers are held,
+// rearm_or_retire() retires them.
 void usbCallHandler::hold_for_resync(){
     if(++iso6_resync_held < total_inflight_transfers()) return;
     iso6_resync_held = 0;
@@ -1105,23 +1123,36 @@ void LIBUSB_CALL bulkCallback(struct libusb_transfer * transfer){
 
 const char* usbCallHandler::daq_unit_labels[] = {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
 
-// it makes sense to call this iso_polling_function because we only use libusb's asynchronous API for isochronous transfers
 std::atomic<uint32_t> g_ctrl_req_counts[256];
 
-void usbCallHandler::iso_polling_function(libusb_context *ctx){
-    LIBRADOR_LOG(LOG_DEBUG, "iso_polling_function thread spawned\n");
+// The two stream threads live as long as the connection: the first stream
+// start creates them (start_stream_threads) and teardown_connection() ends
+// them (stop_stream_threads).  Each stream used to create both and join both
+// when it stopped, so every mode change, which stops the stream and starts it
+// again, created and joined two threads.  On Windows that is where mode
+// changes lost their time: in one Windows 11 soak on the QA rig, 44 of 2,072
+// joins took over a second after the thread's function had returned (up to
+// 6.7 s) and 16 of 1,963 new threads ran their first statement over a second
+// after being created (up to 7.0 s), against none over 0.01 s on Linux and
+// macOS.  A stream whose threads had not started within two seconds delivered
+// no samples, which is the "sample stream stalled" of the December 2026
+// exploration campaign (finding F9).
+void usbCallHandler::usb_event_function(libusb_context *ctx){
+    LIBRADOR_LOG(LOG_DEBUG, "USB event thread spawned\n");
     raise_usb_thread_priority(SDL_THREAD_PRIORITY_TIME_CRITICAL, "USB event");
     struct timeval tv;
     tv.tv_sec = 1;
-    tv.tv_usec = 0;//ISO_PACKETS_PER_CTX*4000;
+    tv.tv_usec = 0;
     auto last_stats = std::chrono::steady_clock::now();
-    while(iso_thread_shutdown_remaining_transfers != 0){
-        //printf("iso_polling_function begin loop\n");
+    while(!usb_event_thread_stop){
         if(libusb_event_handling_ok(ctx)){
             libusb_handle_events_timeout(ctx, &tv);
+        } else {
+            // A device is being closed and wants the event lock.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         auto now = std::chrono::steady_clock::now();
-        if(now - last_stats > std::chrono::seconds(10)){
+        if(iso_thread_active && now - last_stats > std::chrono::seconds(10)){
             last_stats = now;
             LIBRADOR_LOG(LOG_DEBUG, "frame stats: ok=%llu bad_csum=%llu dropped=%llu unvalidated=%llu (transport %d)\n",
                 (unsigned long long)frames_ok.load(), (unsigned long long)frames_bad_checksum.load(),
@@ -1140,8 +1171,40 @@ void usbCallHandler::iso_polling_function(libusb_context *ctx){
             }
         }
     }
-    iso_thread_active = false;
-    LIBRADOR_LOG(LOG_DEBUG, "iso_polling_function thread finished\n");
+    LIBRADOR_LOG(LOG_DEBUG, "USB event thread finished\n");
+}
+
+void usbCallHandler::start_stream_threads(){
+    if(!ingest_thread){
+        ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
+    }
+    if(!usb_event_thread){
+        usb_event_thread = new std::thread(&usbCallHandler::usb_event_function, this, ctx);
+    }
+}
+
+// The caller holds teardown_mutex and has stopped the stream, so nothing is
+// in flight and the ingest queue is empty.
+void usbCallHandler::stop_stream_threads(){
+    if(usb_event_thread){
+        usb_event_thread_stop = true;
+        libusb_interrupt_event_handler(ctx);
+        usb_event_thread->join();
+        delete usb_event_thread;
+        usb_event_thread = nullptr;
+        usb_event_thread_stop = false;
+    }
+    if(ingest_thread){
+        {
+            std::lock_guard<std::mutex> lock(ingest_mutex);
+            ingest_stop = true;
+        }
+        ingest_cv.notify_one();
+        ingest_thread->join();
+        delete ingest_thread;
+        ingest_thread = nullptr;
+        ingest_stop = false;
+    }
 }
 
 usbCallHandler::usbCallHandler(unsigned short VID_in, unsigned short PID_in)
@@ -1161,7 +1224,6 @@ usbCallHandler::usbCallHandler(unsigned short VID_in, unsigned short PID_in)
 
 
 usbCallHandler::~usbCallHandler(){
-    //Kill off iso_polling_thread.  Maybe join then get it to detect its own timeout condition.
     LIBRADOR_LOG(LOG_DEBUG, "Calling destructor for librador USB call handler\n");
 
     // Also stops streaming (alt setting 0); without it the board keeps its ISO
@@ -1178,8 +1240,8 @@ usbCallHandler::~usbCallHandler(){
     }
 
     // The decoder reads the two 375 kS/s buffers, so it goes first. Nothing writes the
-    // buffers any more: teardown_connection() joined the USB and ingest threads, and the
-    // DAQ thread was joined above.
+    // buffers any more: teardown_connection() ended the USB event and ingest threads, and
+    // the DAQ thread was joined above.
     delete m_i2c_decoder;
     delete internal_o1_buffer_375_CHA;
     delete internal_o1_buffer_375_CHB;
@@ -1198,12 +1260,12 @@ void usbCallHandler::initiateFirmwareFlash()
 {
     set_bootloader_mode_allowed(true);
     reset_device(true); // will trigger respondToStartupOrUsbStateChange with the device in bootloader mode.
-    connected = false;
-    libusb_release_interface(handle, 0);
-    libusb_close(handle);
+    // The session ends through the one teardown path, which also ends the
+    // stream threads: the event thread must not be handling this context's
+    // events when it is destroyed.
+    teardown_connection();
     libusb_exit(ctx);
     ctx = nullptr;
-    handle=  nullptr;
 }
 
 //Initialise libusb
@@ -1365,27 +1427,21 @@ int usbCallHandler::configure_transport_endpoints(){
     return 0;
 }
 
-// should only be called if iso_polling_thread is not active.  This means either the thread has never been set up OR it was previously set up but has exited iso_polling_function.
+// Starts a stream.  There must be none: stop_streaming() ends the one before.
 int usbCallHandler::setup_usb_iso(){
     LIBRADOR_LOG(LOG_DEBUG, "usbCallHandler::setup_usb_iso()\n");
-    if(iso_polling_thread) {
-        LIBRADOR_LOG(LOG_DEBUG, "iso polling thead already exists");
+    if(stream_exists) {
+        LIBRADOR_LOG(LOG_DEBUG, "a stream already exists");
         return -1;
     }
+    // Before any transfer is submitted, so its callbacks have a thread.
+    start_stream_threads();
     int error = start_streaming();
     // Once transfers are allocated the stream exists, even when submitting
-    // them failed part of the way: the ones submitted are in flight, and only
-    // the polling thread can see them back.  It starts either way, so that
+    // them failed part of the way: the ones submitted are in flight, and
     // stop_streaming() ends a stream that failed to start the same way as any
     // other.  (start_streaming() has requested the shutdown in that case.)
-    if(alloc_transport >= 0){
-        ingest_stop = false;
-        ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
-        // Before the thread starts: it clears the flag when it leaves, which
-        // with nothing in flight is at once.
-        iso_thread_active = true;
-        iso_polling_thread = new std::thread(&usbCallHandler::iso_polling_function, this, ctx);
-    }
+    stream_exists = alloc_transport >= 0;
     if(error) {
         LIBRADOR_LOG(LOG_WARNING, "setup_usb_iso failed (%d)\n", error);
         return error;
@@ -1466,11 +1522,15 @@ int usbCallHandler::start_streaming(){
     iso6_resync_wanted = false;
     iso6_resync_held = 0;
     int submitted = 0;
+    // From here the transfers' callbacks can run, on the event thread.
+    iso_thread_active = true;
     error = submit_iso_transfers(&submitted);
     if(error){
         // The ones that never went out will never retire.
+        std::lock_guard<std::mutex> lock(transfer_mutex);
         iso_thread_shutdown_remaining_transfers -= total_inflight_transfers() - submitted;
         iso_thread_shutdown_requested = true;
+        note_if_stream_ended();
     }
     return error;
 }
@@ -1873,7 +1933,7 @@ int usbCallHandler::set_device_mode(int mode){
     if((mode < 0) || (mode > MAX_SUPPORTED_DEVICE_MODE)){
         return -1;
     }
-    if(!iso_polling_thread){
+    if(!stream_exists){
         // Not streaming: start_streaming() sends it.
         deviceMode = mode;
         return 0;
@@ -2464,6 +2524,7 @@ void usbCallHandler::teardown_connection(){
             active_transport);
     }
     stop_streaming();
+    stop_stream_threads();
     if(handle){
         if(iface0_claimed){
             libusb_release_interface(handle, 0);
@@ -2476,8 +2537,9 @@ void usbCallHandler::teardown_connection(){
     }
 }
 
-// Stops the stream: the polling thread once every transfer has retired, the
-// ingest thread, then the streaming alt setting.  The caller holds
+// Stops the stream: waits for every transfer to come back and for the ingest
+// thread to have worked through what they delivered, then deselects the
+// streaming alt setting.  The stream threads carry on.  The caller holds
 // teardown_mutex.  Frames still waiting for their gain are dropped with the
 // stream they came from: after a mode change they would be decoded as the
 // new mode, into buffers that have been reset for it.
@@ -2498,23 +2560,20 @@ void usbCallHandler::teardown_connection(){
 // (Cancelling them at once made every stop of a bulk stream on Windows take
 // two seconds, where each cancel is a pipe abort.)
 void usbCallHandler::stop_streaming(){
-    if(iso_polling_thread) {
+    if(stream_exists) {
         {
             // Under the callbacks' lock, so that one in the middle of
             // resubmitting its transfer has finished before the flag is set
-            // and none resubmits after it.
-            std::lock_guard<std::mutex> lock(transfer_mutex);
+            // and none resubmits after it.  The event thread brings the
+            // transfers back; this thread waits for the last of them.
+            std::unique_lock<std::mutex> lock(transfer_mutex);
             iso_thread_shutdown_requested = true;
-        }
-        if(alloc_transport == LABRADOR_TRANSPORT_BULK){
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(BULK_DRAIN_MS);
-            while(iso_thread_shutdown_remaining_transfers != 0 && std::chrono::steady_clock::now() < deadline){
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            const int still_out = iso_thread_shutdown_remaining_transfers;
-            if(still_out != 0){
+            const auto all_back = [this]{ return iso_thread_shutdown_remaining_transfers == 0; };
+            if(alloc_transport == LABRADOR_TRANSPORT_BULK
+                    && !transfers_back_cv.wait_for(lock, std::chrono::milliseconds(BULK_DRAIN_MS), all_back)){
                 LIBRADOR_LOG(LOG_WARNING, "%d bulk reads did not come back within %d ms of the stop (the board is not sending); cancelling them\n",
-                    still_out, BULK_DRAIN_MS);
+                    iso_thread_shutdown_remaining_transfers.load(), BULK_DRAIN_MS);
+                lock.unlock();
                 for(libusb_transfer *transfer : bulkCtx){
                     // NOT_FOUND: already back.
                     const int error = libusb_cancel_transfer(transfer);
@@ -2522,28 +2581,20 @@ void usbCallHandler::stop_streaming(){
                         LIBRADOR_LOG(LOG_WARNING, "cancelling a bulk read FAILED: %s\n", libusb_error_name(error));
                     }
                 }
+                lock.lock();
             }
+            transfers_back_cv.wait(lock, all_back);
         }
-        if(iso_polling_thread->joinable())
-            iso_polling_thread->join();
-        delete iso_polling_thread;
 
         // prepare for possible replug
         iso_thread_shutdown_requested = false;
-        iso_polling_thread = nullptr;
         free_transfers();
-    }
-    if(ingest_thread){
-        {
-            std::lock_guard<std::mutex> lock(ingest_mutex);
-            ingest_stop = true;
-        }
-        ingest_cv.notify_one();
-        if(ingest_thread->joinable())
-            ingest_thread->join();
-        delete ingest_thread;
-        ingest_thread = nullptr;
-        ingest_queue.clear();
+        stream_exists = false;
+
+        // Everything the stream delivered is worked through before its state
+        // is dropped; nothing more is queued now its transfers are back.
+        std::unique_lock<std::mutex> lock(ingest_mutex);
+        ingest_idle_cv.wait(lock, [this]{ return ingest_queue.empty() && !ingest_busy; });
     }
     pending_frames.clear();
     if(handle){
