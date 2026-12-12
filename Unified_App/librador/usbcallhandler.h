@@ -363,6 +363,18 @@ private:
     // found an alignment on the QA machines, 369 judged under 10,000.
     static const long ISO6_ANY_ORDER_MAX_CANDIDATES = 100000;
     uint64_t iso6_any_order_after = 0;           // meta index before which no any-order search runs
+    // QA only: the first ISO6_RAW packets of a stream as they arrived on each
+    // endpoint (checksum, -1 empty, -2 short), empty ones included, written
+    // to the log when the stream's first alignment is out of reach.
+    static const int ISO6_RAW = 256;
+    short iso6_raw[MAX_DATA_ENDPOINTS][ISO6_RAW];
+    int iso6_raw_n[MAX_DATA_ENDPOINTS] = {};
+    int iso6_meta_raw[ISO6_RAW];                 // c0 << 8 | c1, -1 empty, -2 not a meta
+    int iso6_meta_raw_n = 0;
+    bool iso6_raw_dump_wanted = false;
+    bool iso6_raw_lead_logged = false;
+    void dump_iso6_raw();
+    void log_iso6_raw_lead();
     short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // XOR of packet n at [n % ISO6_HIST], -1 if not a full slice
     uint64_t iso6_received[MAX_DATA_ENDPOINTS];      // packets received per endpoint
     uint64_t iso6_skip[MAX_DATA_ENDPOINTS];          // packets to drop on arrival to reach the new alignment

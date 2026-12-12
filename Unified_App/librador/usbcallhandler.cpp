@@ -254,7 +254,48 @@ void usbCallHandler::reset_frame_state(){
 
 // Everything reset_frame_state() resets but the sequence tracking, so the
 // frames a restart of the transfers misses still count as dropped.
+// QA only (see iso6_raw).
+void usbCallHandler::dump_iso6_raw(){
+    iso6_raw_dump_wanted = false;
+    char line[2 * ISO6_RAW + 1];
+    for(int k = 0; k < AIO_EP_ISO6_COUNT; k++){
+        for(int i = 0; i < iso6_raw_n[k]; i++){
+            const short v = iso6_raw[k][i];
+            if(v >= 0) snprintf(&line[2 * i], 3, "%02x", v);
+            else memcpy(&line[2 * i], v == -1 ? ".." : "xx", 3);
+        }
+        line[2 * iso6_raw_n[k]] = 0;
+        LIBRADOR_LOG(LOG_DEBUG, "iso6raw ep%d %s\n", k, line);
+    }
+    for(int part = 0; part < 2; part++){
+        int n = 0;
+        for(int i = part * ISO6_RAW / 2; i < iso6_meta_raw_n && i < (part + 1) * ISO6_RAW / 2; i++, n++){
+            const int v = iso6_meta_raw[i];
+            if(v >= 0) snprintf(&line[4 * n], 5, "%04x", v);
+            else memcpy(&line[4 * n], v == -1 ? "...." : "xxxx", 5);
+        }
+        line[4 * n] = 0;
+        LIBRADOR_LOG(LOG_DEBUG, "iso6raw meta%d %s\n", part, line);
+    }
+}
+
+// QA only: how many empty packets each endpoint and the metas began with.
+void usbCallHandler::log_iso6_raw_lead(){
+    iso6_raw_lead_logged = true;
+    int lead[MAX_DATA_ENDPOINTS + 1] = {0};
+    for(int k = 0; k < AIO_EP_ISO6_COUNT; k++){
+        while(lead[k] < iso6_raw_n[k] && iso6_raw[k][lead[k]] < 0) lead[k]++;
+    }
+    int &m = lead[MAX_DATA_ENDPOINTS];
+    while(m < iso6_meta_raw_n && iso6_meta_raw[m] < 0) m++;
+    LIBRADOR_LOG(LOG_DEBUG, "iso6raw lead %d %d %d %d %d %d meta %d\n", lead[0], lead[1], lead[2], lead[3], lead[4], lead[5], m);
+}
+
 void usbCallHandler::reset_alignment_state(){
+    if(iso6_raw_dump_wanted) dump_iso6_raw();
+    for(int k = 0; k < MAX_DATA_ENDPOINTS; k++) iso6_raw_n[k] = 0;
+    iso6_meta_raw_n = 0;
+    iso6_raw_lead_logged = false;
     // The frame counter restarts, so frames still waiting for their gain go
     // now, with what is known of it.
     flush_iso_frames(true);
@@ -324,6 +365,16 @@ void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
 // row in one session, which never produced a good frame.  The meta stream
 // counts from its first meta in the same way.
 void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int length){
+    if(iso6_raw_n[ep_index] < ISO6_RAW){
+        short v = length == 0 ? -1 : -2;
+        if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
+            unsigned char c = 0;
+            for(int i = 0; i < length; i++) c ^= data[i];
+            v = c;
+        }
+        iso6_raw[ep_index][iso6_raw_n[ep_index]++] = v;
+        if(iso6_raw_dump_wanted && ep_index == AIO_EP_ISO6_COUNT - 1 && iso6_raw_n[ep_index] == ISO6_RAW) dump_iso6_raw();
+    }
     if(!iso6_begun[ep_index]){
         if(length != ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT) return;
         iso6_begun[ep_index] = true;
@@ -410,6 +461,11 @@ void usbCallHandler::drain_iso6_queues(){
 // scoring immediately then mis-reported about 0.6% bad and 12%
 // unvalidated frames on a healthy stream.
 void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
+    if(active_transport == LABRADOR_TRANSPORT_ISO6 && iso6_meta_raw_n < ISO6_RAW){
+        int v = length == 0 ? -1 : -2;
+        if(length == AIO_META_PACKET_SIZE && data[0] == AIO_HDR_MAGIC0 && data[1] == AIO_HDR_MAGIC1_META) v = (data[4] << 8) | data[5];
+        iso6_meta_raw[iso6_meta_raw_n++] = v;
+    }
     if(active_transport == LABRADOR_TRANSPORT_ISO6 && !iso6_meta_begun){
         // As for the data endpoints (handle_iso6_packet): the empty packets a
         // freshly started stream begins with are not counted.
@@ -754,6 +810,7 @@ void usbCallHandler::realign_iso6(){
                     ? "iso6: the slices' checksums are too alike to search every order; restarting the transfers together\n"
                     : "iso6: no alignment within reach; restarting the transfers together\n");
                 iso6_resync_wanted = true;
+                if(iso6_raw_n[0] < ISO6_RAW) iso6_raw_dump_wanted = true;   // QA only
             }
         }
     }
@@ -790,6 +847,7 @@ void usbCallHandler::realign_iso6(){
     LIBRADOR_LOG(LOG_DEBUG, "iso6 realigned (%s): endpoint shifts %d %d %d %d %d, meta lag %ld, %d of %d metas matched (%ld candidates in %ld us)\n",
         found_by, best_shift[1], best_shift[2], best_shift[3], best_shift[4], best_shift[5], best_lag, best_hits,
         ISO6_JUDGE_METAS, candidates, search_us);
+    if(!iso6_raw_lead_logged) log_iso6_raw_lead();   // QA only
 }
 
 // iso1's data and its metas come from two endpoints, and a host that stops
