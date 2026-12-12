@@ -354,6 +354,14 @@ private:
     static const int ISO6_MISSES_TO_REALIGN = 8; // metas in a row that matched no frame
     static const int ISO6_ANY_ORDER_SLACK = 4;   // frames the any-order search reaches beyond the start-order one
     static const int ISO6_ANY_ORDER_BACKOFF = 1000; // metas (about 1 s) after an any-order search that failed
+    // Candidates the any-order search may judge before it gives up.  Checksums
+    // that differ from slice to slice leave it about a hundred to judge; a
+    // stream whose slices nearly all share a few checksums (a logic mode's
+    // square wave, and the bytes its unused channel leaves in the buffer)
+    // left it up to 429 million, with the ingest thread inside the search
+    // for up to 60 s and no frame assembled meanwhile.  Of 382 searches that
+    // found an alignment on the QA machines, 369 judged under 10,000.
+    static const long ISO6_ANY_ORDER_MAX_CANDIDATES = 100000;
     uint64_t iso6_any_order_after = 0;           // meta index before which no any-order search runs
     short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // XOR of packet n at [n % ISO6_HIST], -1 if not a full slice
     uint64_t iso6_received[MAX_DATA_ENDPOINTS];      // packets received per endpoint
