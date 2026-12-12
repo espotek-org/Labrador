@@ -590,8 +590,9 @@ void usbCallHandler::score_pending_meta(){
 //  - start order over a spread far wider than ISO6_MAX_SPREAD.  On Windows
 //    the seven first transfers are sometimes submitted tens of milliseconds
 //    apart, so the first streams have run that many frames before the last
-//    begins: in a Windows 10 VM, 3% of starts had endpoint 0 from 14 to 36
-//    frames ahead of the metas, with every endpoint in between in order.
+//    begins: in Windows 10 and 11 VMs a few starts in a hundred had endpoint
+//    0 from 12 to 44 frames ahead of the metas, with the endpoints in
+//    between in order.
 // Endpoint k's packet for meta j is taken as j + d[k].  Meet in the middle:
 // (d0, d1, d2) and (d3, d4, d5) are each taken from `triples`
 // (iso6_wide_triples()); for every first triple the XOR of endpoints 0-2's

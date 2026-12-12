@@ -357,7 +357,7 @@ private:
     // reach either way, and start order with up to ISO6_WIDE_SPREAD frames
     // between the first and the last stream to start.
     static const int ISO6_ANY_ORDER_SLACK = 4;
-    static const int ISO6_WIDE_SPREAD = 48;      // 37 measured (Windows 10 VM)
+    static const int ISO6_WIDE_SPREAD = 48;      // 45 measured (Windows 10 VM)
     static const int ISO6_WIDE_BACKOFF = 1000;   // metas (about 1 s) after a wide search that failed
     // Metas a new stream gets before a wide search that fails restarts its
     // transfers.  Of 8 starts in a Windows 10 VM whose first wide search
@@ -365,12 +365,13 @@ private:
     // 33 to 132 packets later.
     static const int ISO6_WIDE_SETTLE = 8 * ISO_PACKETS_PER_CTX;
     // Candidates the wide search may judge before it gives up.  Checksums
-    // that differ from slice to slice leave it a few thousand to judge; a
-    // stream whose slices nearly all share a few checksums (a logic mode's
-    // square wave, and the bytes its unused channel leaves in the buffer)
-    // left it up to 429 million, with the ingest thread inside the search
-    // for up to 60 s and no frame assembled meanwhile.
-    static const long ISO6_WIDE_MAX_CANDIDATES = 100000;
+    // that differ from slice to slice leave it from a hundred to judge to,
+    // on a clean 830 Hz sine, 104,000; a stream whose slices nearly all share
+    // a few checksums (a logic mode's square wave, and the bytes its unused
+    // channel leaves in the buffer) left the any-order part alone up to 429
+    // million, with the ingest thread inside the search for up to 60 s and
+    // no frame assembled meanwhile.
+    static const long ISO6_WIDE_MAX_CANDIDATES = 400000;
     uint64_t iso6_wide_after = 0;                // meta index before which no wide search runs
     // QA only: the first ISO6_RAW packets of a stream as they arrived on each
     // endpoint (checksum, -1 empty, -2 short), empty ones included, written
