@@ -34,6 +34,42 @@ std::vector<short> ep[6];           // -1: not a full slice
 std::vector<int> meta;              // c0 << 8 | c1; -1: none
 std::vector<std::string> events;
 unsigned long long lag0 = 0, off = 0, miss = 0, unvalidated = 0, searches = 0, search_us = 0;
+// How the metas of a stream's later life (from its 1000th on, about a second
+// in, and describing frames assembled after the last realignment) failed to
+// match: the longest run not at the expected lag and of outright misses, and
+// the most of either among any 16 or 32 metas in a row.
+int run_not = 0, run_miss = 0, max_run_not = 0, max_run_miss = 0;
+int max_not16 = 0, max_not32 = 0, max_miss16 = 0, max_miss32 = 0;
+unsigned char ring[32];             // bit 0: not at the expected lag; bit 1: a miss
+int ring_n = 0;
+unsigned long long judged = 0;
+void restart_windows(){
+    run_not = run_miss = 0;
+    ring_n = 0;
+}
+void outcome(bool at_expected, bool is_miss){
+    judged++;
+    run_not = at_expected ? 0 : run_not + 1;
+    run_miss = is_miss ? run_miss + 1 : 0;
+    if(run_not > max_run_not) max_run_not = run_not;
+    if(run_miss > max_run_miss) max_run_miss = run_miss;
+    ring[ring_n++ % 32] = (unsigned char)((at_expected ? 0 : 1) | (is_miss ? 2 : 0));
+    int not16 = 0, not32 = 0, miss16 = 0, miss32 = 0;
+    const int have = ring_n < 32 ? ring_n : 32;
+    for(int i = 0; i < have; i++){
+        const unsigned char v = ring[(ring_n - 1 - i) % 32];
+        not32 += v & 1;
+        miss32 += v >> 1;
+        if(i < 16){
+            not16 += v & 1;
+            miss16 += v >> 1;
+        }
+    }
+    if(not16 > max_not16) max_not16 = not16;
+    if(not32 > max_not32) max_not32 = not32;
+    if(miss16 > max_miss16) max_miss16 = miss16;
+    if(miss32 > max_miss32) max_miss32 = miss32;
+}
 void event(const char *format, ...){
     if(prefix.empty() || events.size() > 20000) return;
     char line[200];
@@ -48,6 +84,8 @@ void end_stream(int transport){
     if(metas){
         LIBRADOR_LOG(LOG_DEBUG, "qa stream on transport %d: metas at the expected lag %llu, at another %llu, matched nothing %llu, no candidate %llu; %llu searches, %llu us\n",
             transport, lag0, off, miss, unvalidated, searches, search_us);
+        LIBRADOR_LOG(LOG_DEBUG, "qa stream later life: %llu metas; longest run not at the expected lag %d, of misses %d; most not at the expected lag in 16 %d, in 32 %d; most misses in 16 %d, in 32 %d\n",
+            judged, max_run_not, max_run_miss, max_not16, max_not32, max_miss16, max_miss32);
     }
     if(!prefix.empty() && metas){
         char name[600];
@@ -77,6 +115,10 @@ void end_stream(int transport){
     meta.clear();
     events.clear();
     lag0 = off = miss = unvalidated = searches = search_us = 0;
+    run_not = run_miss = max_run_not = max_run_miss = 0;
+    max_not16 = max_not32 = max_miss16 = max_miss32 = 0;
+    ring_n = 0;
+    judged = 0;
 }
 }
 void usbcallhandler_qa_record_stream(const char *prefix){
@@ -648,6 +690,8 @@ void usbCallHandler::score_pending_meta(){
         else if(matched) qa_rec::off++;
         else if(any_candidate) qa_rec::miss++;
         else qa_rec::unvalidated++;
+        if((matched || any_candidate) && p.index >= 1000 && (long)p.index + meta_lag >= (long)aligned_from_frame)
+            qa_rec::outcome(matched && hit_lag == 0, !matched);
         // DRAFT: the stream is in step while its metas match their frames at
         // the expected lag.
         if(matched && hit_lag == 0){
@@ -966,6 +1010,7 @@ void usbCallHandler::realign_iso6(){
     aligned_from_frame = data_frame_counter + iso6_skip[0];
     qa_rec::searches++;
     qa_rec::search_us += (unsigned long long)search_us;
+    qa_rec::restart_windows();
     qa_rec::event("search %llu found %s shifts %d %d %d %d %d lag %ld hits %d candidates %ld us %ld from_frame %llu", (unsigned long long)recent_meta.back().index,
         found_by, best_shift[1], best_shift[2], best_shift[3], best_shift[4], best_shift[5], best_lag, best_hits, candidates, search_us,
         (unsigned long long)aligned_from_frame);
