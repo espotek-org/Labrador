@@ -8,6 +8,7 @@
 #include "JsonWriter.h"
 #include "librador.h"
 #include "librador_platform.h"
+#include "qa_stallwatch.h" // QA only (F9)
 
 #include <SDL3/SDL.h>
 
@@ -286,6 +287,7 @@ AutoQa::AutoQa(std::string out_dir, std::string exe_path, Plan plan)
     m_progress = std::fopen(progress.c_str(), "w");
     if (!m_progress)
         throw std::runtime_error("cannot create " + progress);
+    qa_stall::start(m_out.c_str()); // QA only (F9)
     log(std::string("labrador --auto-qa ") + m_out + " (" + m_exe + ")");
     std::string selection = "every test";
     if (m_plan.options.selection)
@@ -321,6 +323,7 @@ AutoQa::~AutoQa()
         m_worker.join();
     if (m_progress)
         std::fclose(m_progress);
+    qa_stall::stop(); // QA only (F9)
 }
 
 std::string AutoQa::settingsPath() const
@@ -339,6 +342,7 @@ void AutoQa::log(const std::string& line)
     std::fflush(m_progress);
     std::printf("auto-qa %s%s\n", stamp, line.c_str());
     std::fflush(stdout);
+    qa_stall::note(("progress " + line).c_str()); // QA only (F9)
 }
 
 void AutoQa::setStatus(const std::string& status)
@@ -361,6 +365,10 @@ std::string AutoQa::statusText() const
 
 void AutoQa::frame(App& app)
 {
+    // QA only (F9): from one frame of the app to the next, on the main thread.
+    static int qa_frame_slot = -1;
+    qa_stall::end(qa_frame_slot);
+    qa_frame_slot = qa_stall::begin("main thread: one frame to the next");
     switch (m_phase)
     {
     case Phase::Start: startIteration(app); break;
@@ -425,6 +433,7 @@ void AutoQa::startWorker(std::function<void()> work)
     m_worker_done = false;
     m_worker_error.clear();
     m_worker = std::thread([this, work]() {
+        qa_stall::nameThread("auto-qa-worker"); // QA only (F9)
         try
         {
             work();
@@ -433,6 +442,7 @@ void AutoQa::startWorker(std::function<void()> work)
         {
             m_worker_error = e.what(); // reported as its own failed test by the caller
         }
+        qa_stall::nameThread(nullptr); // QA only (F9)
         m_worker_done = true;
     });
 }

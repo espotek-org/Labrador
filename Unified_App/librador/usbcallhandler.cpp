@@ -15,6 +15,18 @@
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_thread.h>
 #include "librador_platform.h"
+#include "qa_stallwatch.h"   // QA only (F9)
+
+// QA only (F9): what this connection does about thread priorities (qa_stallwatch.h), the
+// pending thread starts, and when each thread's function returned.
+static bool qa_raise_priorities = true;
+static int qa_ingest_start_slot = -1;
+static int qa_event_start_slot = -1;
+static std::atomic<double> qa_ingest_returned{0};
+static std::atomic<double> qa_event_returned{0};
+#ifdef _WIN32
+extern "C" int labrador_qa_raise_iocp_priority;   // deps/libusb, windows_common.c
+#endif
 
 // ---------------------------------------------------------------------------
 // Frame ingestion.  All transports normalise to 750-byte frames dispatched
@@ -1035,6 +1047,7 @@ void usbCallHandler::queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned
 // still outranks normal work but can't take a core from the system.
 static void raise_usb_thread_priority(SDL_ThreadPriority priority, const char *thread){
 #ifdef _WIN32
+    if(!qa_raise_priorities) return;   // QA only (F9): the periods that run without the raise
     if(!SDL_SetCurrentThreadPriority(priority)){
         LIBRADOR_LOG(LOG_WARNING, "couldn't raise the %s thread's priority: %s\n", thread, SDL_GetError());
     }
@@ -1045,6 +1058,8 @@ static void raise_usb_thread_priority(SDL_ThreadPriority priority, const char *t
 }
 
 void usbCallHandler::ingest_thread_function(){
+    qa_stall::end(qa_ingest_start_slot);   // QA only (F9)
+    qa_stall::nameThread("librador-ingest");
     LIBRADOR_LOG(LOG_DEBUG, "ingest thread spawned\n");
     raise_usb_thread_priority(SDL_THREAD_PRIORITY_HIGH, "ingest");
     while(true){
@@ -1096,6 +1111,8 @@ void usbCallHandler::ingest_thread_function(){
         }
     }
     LIBRADOR_LOG(LOG_DEBUG, "ingest thread finished\n");
+    qa_stall::nameThread(nullptr);   // QA only (F9)
+    qa_ingest_returned = qa_stall::seconds();
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,6 +1261,8 @@ std::atomic<uint32_t> g_ctrl_req_counts[256];
 // no samples, which is the "sample stream stalled" of the December 2026
 // exploration campaign (finding F9).
 void usbCallHandler::usb_event_function(libusb_context *ctx){
+    qa_stall::end(qa_event_start_slot);   // QA only (F9)
+    qa_stall::nameThread("librador-usb-event");
     LIBRADOR_LOG(LOG_DEBUG, "USB event thread spawned\n");
     raise_usb_thread_priority(SDL_THREAD_PRIORITY_TIME_CRITICAL, "USB event");
     struct timeval tv;
@@ -1283,13 +1302,17 @@ void usbCallHandler::usb_event_function(libusb_context *ctx){
         }
     }
     LIBRADOR_LOG(LOG_DEBUG, "USB event thread finished\n");
+    qa_stall::nameThread(nullptr);   // QA only (F9)
+    qa_event_returned = qa_stall::seconds();
 }
 
 void usbCallHandler::start_stream_threads(){
     if(!ingest_thread){
+        qa_ingest_start_slot = qa_stall::begin("librador ingest thread: created to first statement");   // QA only (F9)
         ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
     }
     if(!usb_event_thread){
+        qa_event_start_slot = qa_stall::begin("librador USB event thread: created to first statement");   // QA only (F9)
         usb_event_thread = new std::thread(&usbCallHandler::usb_event_function, this, ctx);
     }
 }
@@ -1300,7 +1323,14 @@ void usbCallHandler::stop_stream_threads(){
     if(usb_event_thread){
         usb_event_thread_stop = true;
         libusb_interrupt_event_handler(ctx);
-        usb_event_thread->join();
+        {   // QA only (F9)
+            const qa_stall::Op qa_op("librador USB event thread: stop asked to join returned");
+            usb_event_thread->join();
+        }
+        {
+            const double qa_after_ms = (qa_stall::seconds() - qa_event_returned.load()) * 1000;
+            if(qa_after_ms > 100) LIBRADOR_LOG(LOG_WARNING, "QA: the USB event thread's join returned %.0f ms after its function did\n", qa_after_ms);
+        }
         delete usb_event_thread;
         usb_event_thread = nullptr;
         usb_event_thread_stop = false;
@@ -1311,7 +1341,14 @@ void usbCallHandler::stop_stream_threads(){
             ingest_stop = true;
         }
         ingest_cv.notify_one();
-        ingest_thread->join();
+        {   // QA only (F9)
+            const qa_stall::Op qa_op("librador ingest thread: stop asked to join returned");
+            ingest_thread->join();
+        }
+        {
+            const double qa_after_ms = (qa_stall::seconds() - qa_ingest_returned.load()) * 1000;
+            if(qa_after_ms > 100) LIBRADOR_LOG(LOG_WARNING, "QA: the ingest thread's join returned %.0f ms after its function did\n", qa_after_ms);
+        }
         delete ingest_thread;
         ingest_thread = nullptr;
         ingest_stop = false;
@@ -1347,6 +1384,7 @@ usbCallHandler::~usbCallHandler(){
 
     if(ctx){
         libusb_exit(ctx);
+        qa_stall::setConnectionPriorities(-1);   // QA only (F9)
         LIBRADOR_LOG(LOG_DEBUG, "Libusb exited\n");
     }
 
@@ -1376,6 +1414,7 @@ void usbCallHandler::initiateFirmwareFlash()
     // events when it is destroyed.
     teardown_connection();
     libusb_exit(ctx);
+    qa_stall::setConnectionPriorities(-1);   // QA only (F9)
     ctx = nullptr;
 }
 
@@ -1385,6 +1424,13 @@ int usbCallHandler::init_libusb(){
         // Called every device poll on desktop — stay quiet when already up
         return 1;
     } else LIBRADOR_LOG(LOG_DEBUG, "libusb context is null\n");
+    // QA only (F9): this connection's threads, libusb's completion thread included, keep
+    // the priorities chosen here for as long as it is open.
+    qa_raise_priorities = qa_stall::raisePrioritiesNow();
+#ifdef _WIN32
+    labrador_qa_raise_iocp_priority = qa_raise_priorities ? 1 : 0;
+#endif
+    LIBRADOR_LOG(LOG_WARNING, "QA: this connection's USB threads run at %s priority\n", qa_raise_priorities ? "raised" : "normal");
 #ifdef PLATFORM_ANDROID
     // Android hands us an fd from UsbManager; libusb must not enumerate itself.
     struct libusb_init_option libusb_options[2] = {
@@ -1409,6 +1455,7 @@ int usbCallHandler::init_libusb(){
         LIBRADOR_LOG(LOG_WARNING, "libusb_init FAILED\n");
         return -1;
     } else {
+        qa_stall::setConnectionPriorities(qa_raise_priorities ? 1 : 0);   // QA only (F9)
         LIBRADOR_LOG(LOG_DEBUG, "Libusb context initialised\n");
         return 0;
     }
@@ -2212,7 +2259,9 @@ int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
 
 int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, double *volts_out){
     const auto qa_t0 = std::chrono::steady_clock::now();   // QA only
+    const int qa_alloc_slot = qa_stall::begin("librador copy window: allocating the raw vector");
     std::vector<int> raw(num > 0 ? num : 0);
+    qa_stall::end(qa_alloc_slot);
     const auto qa_t1 = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
     const double qa_alloc_ms = std::chrono::duration<double, std::milli>(qa_t1 - qa_t0).count();

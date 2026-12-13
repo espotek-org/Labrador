@@ -1,5 +1,7 @@
 #include "DeviceSession.h"
 
+#include "qa_stallwatch.h" // QA only (F9)
+
 #include <stdexcept>
 #include "JsonWriter.h"
 
@@ -31,11 +33,10 @@ void logToStderr(void* userdata, const int level, const char* format, va_list ar
     // QA only: when each line was written and by which thread, to see what a stalled
     // stream start was waiting on. One buffer and one write, so lines from two threads
     // don't interleave.
-    static const auto t0 = std::chrono::steady_clock::now();
+    // The clock and the Windows thread id are the stall watch's (qa_stallwatch.h), so
+    // these lines and stallwatch.log line up.
     char line[640];
-    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    const size_t tid = std::hash<std::thread::id>{}(std::this_thread::get_id()) & 0xffff;
-    int n = std::snprintf(line, sizeof line, "[%10.4f t%04zx] ", t, tid);
+    int n = std::snprintf(line, sizeof line, "[%10.4f t%lu] ", qa_stall::seconds(), qa_stall::threadId());
     std::vsnprintf(line + n, sizeof line - static_cast<size_t>(n), format, args);
     std::fputs(line, stderr);
 }

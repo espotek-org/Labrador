@@ -5,6 +5,8 @@
 
 #include "librador.h"
 
+#include "qa_stallwatch.h" // QA only (F9)
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -146,7 +148,10 @@ StreamCheckResult runStreamCheck(const DeviceSession& session, double seconds, c
         qa_prev_iter_ms = qa_ms(qa_last_top, qa_t0);
         qa_max_iter_ms = std::max(qa_max_iter_ms, qa_prev_iter_ms);
         qa_last_top = qa_t0;
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        {
+            const qa_stall::Op qa_op("soak reader: sleep_for 10 ms");   // QA only (F9)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         const auto now = clock::now();
         uint64_t count;
         if (librador_get_analog_sample_count(1, &count) != 0 || count < scan)
@@ -161,6 +166,7 @@ StreamCheckResult runStreamCheck(const DeviceSession& session, double seconds, c
                 const auto qa_c0 = clock::now();
                 try
                 {
+                    const qa_stall::Op qa_op("soak reader: copy of one channel's new samples");   // QA only (F9)
                     copyChannel(f.channel, scan, count, chunk);
                 }
                 catch (const std::runtime_error& e)

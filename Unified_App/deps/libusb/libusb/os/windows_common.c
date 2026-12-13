@@ -474,6 +474,9 @@ static enum windows_version get_windows_version(void)
 	return winver;
 }
 
+// QA only (F9)
+int labrador_qa_raise_iocp_priority = 1;
+
 static unsigned __stdcall windows_iocp_thread(void *arg)
 {
 	struct libusb_context *ctx = arg;
@@ -618,7 +621,9 @@ static int windows_init(struct libusb_context *ctx)
 	// it waits for a CPU no transfer can be resubmitted, and an isochronous
 	// stream loses frames once its queued transfers run out. It does next to
 	// nothing per completion, so run it ahead of normal-priority work.
-	if (!SetThreadPriority(priv->completion_port_thread, THREAD_PRIORITY_TIME_CRITICAL))
+	// QA only (F9): librador clears labrador_qa_raise_iocp_priority for the connections
+	// that run without raised priorities.
+	if (labrador_qa_raise_iocp_priority && !SetThreadPriority(priv->completion_port_thread, THREAD_PRIORITY_TIME_CRITICAL))
 		usbi_warn(ctx, "failed to raise the I/O completion thread's priority: %s", windows_error_str(0));
 
 	r = LIBUSB_SUCCESS;
