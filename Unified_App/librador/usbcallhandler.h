@@ -351,32 +351,31 @@ private:
     static const int ISO6_HIST = 2 * ISO_INFLIGHT_FRAMES;
     static const int ISO6_MAX_SPREAD = 12;       // frames between the first and the last stream to start (5 measured)
     static const int ISO6_JUDGE_METAS = 24;      // metas a candidate alignment is judged on
-    // How many of a stream's last 32 metas must have failed to match their
-    // frame at the expected lag for the alignment to be searched for again
-    // (score_pending_meta).  Measured on 124 recorded stream starts that
-    // were out of step with both generators off, in Linux, Windows 10 and
-    // Windows 11 VMs, each followed by a signal that showed which alignment
-    // was right, and on the same streams once they were in step:
-    //  - in step, 0.04% of metas fail, and no stream's worst 32 held more
-    //    than 2;
+    // Metas in a row that did not match their frame at the expected lag
+    // before the alignment is searched for again (score_pending_meta).
+    // Measured on 124 recorded stream starts that were out of step with both
+    // generators off, in Linux, Windows 10 and Windows 11 VMs, each followed
+    // by a signal that showed which alignment was right, and on the same
+    // streams once they were in step:
+    //  - in step, 0.04% of metas fail, and never two in a row;
     //  - out of step with two bits of noise or more (gain x4 in every analog
     //    mode, the multimeter at any gain), 50 to 97% fail, and the search
-    //    tells the right alignment from the others;
+    //    tells the right alignment from the others.  Replayed on the
+    //    recordings, eight in a row sent 52 of those 53 starts to the
+    //    search, which took the right alignment every time: after 40 to 65
+    //    metas in most modes (40 is the earliest the search has the history
+    //    it needs), and after about 200, at worst 930, in the two where a
+    //    wrong alignment explains half the metas (750 kS/s, and the scope
+    //    with a logic channel);
     //  - out of step with one bit of noise in the two-channel, 750 kS/s and
-    //    logic-and-scope modes (gain x0.5), 18 to 26% fail, and 24 metas no
+    //    scope-with-logic modes (gain x0.5), 18 to 26% fail, and 24 metas no
     //    longer decide: a wrong alignment explains three metas in four, and
-    //    hundreds of candidates pass.
-    // Twenty lies between the last two.  Replayed on those recordings it
-    // sent 52 of the 53 starts of the second kind to the search, within 550
-    // metas (40 to 100 for most; 40 is the earliest the search has the
-    // history it needs), where it took the right alignment every time, and
-    // none of the 27 of the third kind, which stay as they started until a
-    // signal arrives.  (With one bit of noise in a one-channel mode the
-    // search is asked whatever the rule, as it was before: the unused
-    // channel's bytes differ between the two buffer halves, so most metas
-    // of a stream out of step fail.  It took a wrong alignment in 3 of 10
-    // such starts.)
-    static const int ISO6_OUT_OF_STEP_TO_REALIGN = 20;
+    //    hundreds of candidates pass.  Eight in a row came once in those 27
+    //    starts; such a stream stays as it started until a signal arrives.
+    // Eight is also what the count was when only a meta that matched nothing
+    // counted.  On a signal a meta that fails matches nothing, so a stream
+    // with a signal on it is sent to the search when it used to be.
+    static const int ISO6_OUT_OF_STEP_TO_REALIGN = 8;
     // The wide search (iso6_search_wide), for what the start-order one cannot
     // reach: any order within ISO6_ANY_ORDER_SLACK frames beyond that one's
     // reach either way, and start order with up to ISO6_WIDE_SPREAD frames
@@ -419,7 +418,7 @@ private:
     bool iso6_meta_begun = false;
     struct RecentMeta { uint64_t index; unsigned char c0, c1; };
     std::deque<RecentMeta> recent_meta;              // the last ISO6_HIST metas (iso6 and iso1)
-    uint32_t metas_out_of_step = 0;              // one bit per meta scored against this alignment, newest lowest; set: not at the expected lag
+    int metas_out_of_step = 0;                   // metas in a row, scored against this alignment, that were not at the expected lag
     uint64_t aligned_from_frame = 0;             // first frame assembled after the last realignment
     bool iso6_realign_wanted = false;
     bool iso1_realign_wanted = false;

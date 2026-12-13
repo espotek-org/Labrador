@@ -5,7 +5,6 @@
 //#include <stdio.h>
 #include <cstring>
 #include <algorithm>
-#include <bitset>
 
 #include <math.h>
 #include "logging_internal.h"
@@ -665,8 +664,8 @@ void usbCallHandler::score_pending_meta(){
             }
             // The lag the metas keep matching at is the lag: a session can
             // settle one or two off with its frames assembled right.  Three
-            // metas in a row at the same lag move meta_lag there, long before
-            // the stream would be sent to the alignment search (below).
+            // metas in a row at the same lag move meta_lag there, before the
+            // stream would be sent to the alignment search (below).
             if(hit_lag == 0){
                 off_lag_run = 0;
             } else if(off_lag_run > 0 && hit_lag == off_lag_last){
@@ -696,21 +695,22 @@ void usbCallHandler::score_pending_meta(){
             qa_rec::outcome(matched && hit_lag == 0, !matched);
         // A stream is in step while its metas match their frames at the
         // expected lag, and goes back to the alignment search when
-        // ISO6_OUT_OF_STEP_TO_REALIGN of its last 32 did not.  A match at
-        // another lag counts against it as much as no match at all: the
-        // checksum is an 8-bit XOR, which on a quiet input takes few values,
-        // so a stream assembled out of step still matches most of its metas
-        // somewhere in the window by chance.  (The search used to be asked
-        // for after eight metas in a row that matched nothing.  With both
-        // generators off, as after a firmware update, a stream out of step
-        // at gain x4 matched three metas in four that way, never missed
-        // eight in a row, and stayed out of step until a signal arrived,
-        // with 15 to 35% of its frames counted corrupt.)  Metas describing
-        // frames assembled before the last realignment say nothing about
-        // this one and are left out, as are those with no frame to compare.
+        // ISO6_OUT_OF_STEP_TO_REALIGN in a row did not.  A match at another
+        // lag counts against it as much as no match at all: the checksum is
+        // an 8-bit XOR, which on a quiet input takes few values, so a stream
+        // assembled out of step still matches most of its metas somewhere in
+        // the window by chance.  (Only a meta that matched nothing used to
+        // count.  With both generators off, as after a firmware update, a
+        // stream out of step at gain x4 matched three metas in four that
+        // way, never missed eight in a row, and stayed out of step until a
+        // signal arrived, with 15 to 35% of its frames counted corrupt.)
+        // Metas describing frames assembled before the last realignment say
+        // nothing about this one and are left out, as are those with no
+        // frame to compare.
         if(any_candidate && (long)p.index + meta_lag >= (long)aligned_from_frame){
-            metas_out_of_step = (metas_out_of_step << 1) | ((matched && hit_lag == 0) ? 0u : 1u);
-            if((int)std::bitset<32>(metas_out_of_step).count() >= ISO6_OUT_OF_STEP_TO_REALIGN){
+            if(matched && hit_lag == 0){
+                metas_out_of_step = 0;
+            } else if(++metas_out_of_step >= ISO6_OUT_OF_STEP_TO_REALIGN){
                 // Ask the ingest loop for realign_iso6() rather than calling
                 // it here: it drops packets, which notes frames, which
                 // re-enters this function.
