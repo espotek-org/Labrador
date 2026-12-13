@@ -2214,6 +2214,7 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     };
     const auto windowClean = [](const FrameStats& f) { return f.ok != 0 && !f.dropped && !f.bad_checksum; };
     std::array<int, look_at_s.size()> clean_at{};
+    int signal_looks = 0, clean_with_signal = 0, clean_quiet_again = 0;
     try
     {
         for (int k = 1; k <= n; k++)
@@ -2230,6 +2231,11 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
             std::string down_fw, up_fw, error, looks_error;
             FrameStats frames;
             std::vector<Look> looks;
+            // QA only (finding F6): the same session with a signal on the scope's inputs,
+            // and with the inputs quiet again.
+            FrameStats with_signal, quiet_again;
+            bool signal_looked = false;
+            std::string signal_error;
             const double s0 = nowSeconds();
             try
             {
@@ -2249,7 +2255,8 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                     up_s = nowSeconds() - t;
                     up_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
                 }
-                DeviceSession s(false, UsbTransport::Auto);
+                // QA only (finding F6): librador's own lines for this session go to the log.
+                DeviceSession s(LIBRADOR_DEBUG_LOG, UsbTransport::Auto);
                 const double up0 = nowSeconds();
                 s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
                 looks.push_back({nowSeconds() - up0, s.acquire(EXPLORE_WINDOW_S).frames});
@@ -2270,6 +2277,26 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                 catch (const std::runtime_error& e)
                 {
                     looks_error = e.what();
+                }
+                // QA only (finding F6): after a firmware update the generators are silent
+                // and the scope's inputs are quiet. The stream is left as it is; the
+                // generators are started, looked at, and stopped again, so that the next
+                // round trip starts as quiet as this one did.
+                try
+                {
+                    applySignal(1, SignalSpec::periodic(Wave::Sine, 831.0, 2, 0.5));
+                    applySignal(2, SignalSpec::periodic(Wave::Sine, 2237.0, 2, 0.5));
+                    std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+                    with_signal = s.acquire(EXPLORE_WINDOW_S).frames;
+                    applySignal(1, SignalSpec::off());
+                    applySignal(2, SignalSpec::off());
+                    std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+                    quiet_again = s.acquire(EXPLORE_WINDOW_S).frames;
+                    signal_looked = true;
+                }
+                catch (const std::runtime_error& e)
+                {
+                    signal_error = e.what();
                 }
             }
             catch (const std::runtime_error& e)
@@ -2296,6 +2323,17 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                 ensureBundledFirmware(ctx);
             }
             run++;
+            const auto statsJson = [&](const FrameStats& f) {
+                return "{\"ok\":" + std::to_string(f.ok) + ",\"bad_checksum\":" + std::to_string(f.bad_checksum) +
+                       ",\"dropped\":" + std::to_string(f.dropped) + ",\"clean\":" +
+                       (windowClean(f) ? "true" : "false") + "}";
+            };
+            if (signal_looked)
+            {
+                clean_with_signal += windowClean(with_signal);
+                clean_quiet_again += windowClean(quiet_again);
+                signal_looks++;
+            }
             log << "{\"k\":" << k << ",\"t\":" << jsonNumber(s0 - t0) << ",\"down_rc\":" << down_rc
                 << ",\"down_s\":" << jsonNumber(down_s) << ",\"down_fw\":" << jsonText(down_fw)
                 << ",\"up_connect\":" << up_connect << ",\"up_rc\":" << up_rc << ",\"up_s\":" << jsonNumber(up_s)
@@ -2304,6 +2342,9 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                 << ",\"error\":" << (error.empty() ? "null" : jsonText(error)) << ",\"fault\":" << (fault ? "true" : "false")
                 << ",\"looks\":[" << looks_json << "],\"looks_error\":"
                 << (looks_error.empty() ? "null" : jsonText(looks_error))
+                << ",\"with_signal\":" << (signal_looked ? statsJson(with_signal) : "null")
+                << ",\"quiet_again\":" << (signal_looked ? statsJson(quiet_again) : "null")
+                << ",\"signal_error\":" << (signal_error.empty() ? "null" : jsonText(signal_error))
                 << ",\"step_s\":" << jsonNumber(nowSeconds() - s0) << "}\n";
             log.flush();
         }
@@ -2319,6 +2360,10 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     for (size_t j = 0; j < look_at_s.size(); j++)
         ctx.measure("round trips clean at " + num(look_at_s[j]) + " s after the stream came up", "", clean_at[j],
                     run);
+    ctx.measure("round trips clean in the same session with the generators running", "", clean_with_signal,
+                signal_looks);
+    ctx.measure("round trips clean in the same session with the generators stopped again", "", clean_quiet_again,
+                signal_looks);
 }
 
 // Settings at the edges of what the generators, the PSU and the digital outputs take, each
