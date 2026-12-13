@@ -474,6 +474,21 @@ static enum windows_version get_windows_version(void)
 	return winver;
 }
 
+// QA only (qa/prio-noraise): the priorities the USB threads really have, for
+// librador's log. GetThreadPriority returns THREAD_PRIORITY_ERROR_RETURN
+// (0x7fffffff) for a handle that is not a thread.
+static HANDLE labrador_qa_iocp_thread;
+int labrador_qa_current_thread_priority(void);
+int labrador_qa_iocp_thread_priority(void);
+int labrador_qa_current_thread_priority(void)
+{
+	return GetThreadPriority(GetCurrentThread());
+}
+int labrador_qa_iocp_thread_priority(void)
+{
+	return GetThreadPriority(labrador_qa_iocp_thread);
+}
+
 static unsigned __stdcall windows_iocp_thread(void *arg)
 {
 	struct libusb_context *ctx = arg;
@@ -614,12 +629,10 @@ static int windows_init(struct libusb_context *ctx)
 		goto init_exit;
 	}
 
-	// Every completion reaches the event thread through this one, so while
-	// it waits for a CPU no transfer can be resubmitted, and an isochronous
-	// stream loses frames once its queued transfers run out. It does next to
-	// nothing per completion, so run it ahead of normal-priority work.
-	if (!SetThreadPriority(priv->completion_port_thread, THREAD_PRIORITY_TIME_CRITICAL))
-		usbi_warn(ctx, "failed to raise the I/O completion thread's priority: %s", windows_error_str(0));
+	// QA only (qa/prio-noraise): patch 0002's raise of this thread to
+	// THREAD_PRIORITY_TIME_CRITICAL is switched off in this build, so it keeps
+	// the priority it was created with. librador logs what that is.
+	labrador_qa_iocp_thread = priv->completion_port_thread;
 
 	r = LIBUSB_SUCCESS;
 

@@ -1033,13 +1033,24 @@ void usbCallHandler::queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned
 // time-critical, as does libusb's I/O completion thread (deps/libusb patch
 // 0002); the ingest thread, which does the per-frame work, to high, where it
 // still outranks normal work but can't take a core from the system.
-static void raise_usb_thread_priority(SDL_ThreadPriority priority, const char *thread){
+//
+// QA only (qa/prio-noraise): this build does not raise anything, to measure
+// whether the raise is still needed now that the QA tester launches the app
+// at Normal priority.  The ingest and USB event threads keep the priority
+// they were created with, and deps/libusb's windows_common.c no longer raises
+// its I/O completion thread.  Each of the two threads logs the Windows thread
+// priority it and libusb's completion thread really have (0 is normal, 2 is
+// highest, 15 is time-critical).
 #ifdef _WIN32
-    if(!SDL_SetCurrentThreadPriority(priority)){
-        LIBRADOR_LOG(LOG_WARNING, "couldn't raise the %s thread's priority: %s\n", thread, SDL_GetError());
-    }
-#else
+extern "C" int labrador_qa_current_thread_priority(void);   // deps/libusb, windows_common.c
+extern "C" int labrador_qa_iocp_thread_priority(void);
+#endif
+static void raise_usb_thread_priority(SDL_ThreadPriority priority, const char *thread){
     (void)priority;
+#ifdef _WIN32
+    LIBRADOR_LOG(LOG_WARNING, "QA: no priority raise in this build: the %s thread runs at Windows thread priority %d and libusb's completion thread at %d\n",
+        thread, labrador_qa_current_thread_priority(), labrador_qa_iocp_thread_priority());
+#else
     (void)thread;
 #endif
 }
