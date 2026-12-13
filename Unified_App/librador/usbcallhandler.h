@@ -351,7 +351,7 @@ private:
     static const int ISO6_HIST = 2 * ISO_INFLIGHT_FRAMES;
     static const int ISO6_MAX_SPREAD = 12;       // frames between the first and the last stream to start (5 measured)
     static const int ISO6_JUDGE_METAS = 24;      // metas a candidate alignment is judged on
-    static const int ISO6_MISSES_TO_REALIGN = 8; // metas in a row that matched no frame
+    static const int ISO6_OUT_OF_STEP_TO_REALIGN = 8; // DRAFT: metas in a row that did not match their frame at the expected lag
     // The wide search (iso6_search_wide), for what the start-order one cannot
     // reach: any order within ISO6_ANY_ORDER_SLACK frames beyond that one's
     // reach either way, and start order with up to ISO6_WIDE_SPREAD frames
@@ -394,7 +394,7 @@ private:
     bool iso6_meta_begun = false;
     struct RecentMeta { uint64_t index; unsigned char c0, c1; };
     std::deque<RecentMeta> recent_meta;              // the last ISO6_HIST metas (iso6 and iso1)
-    int meta_misses = 0;
+    int metas_out_of_step = 0;
     uint64_t aligned_from_frame = 0;             // first frame assembled after the last realignment
     bool iso6_realign_wanted = false;
     bool iso1_realign_wanted = false;

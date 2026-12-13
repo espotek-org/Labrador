@@ -316,7 +316,7 @@ void usbCallHandler::reset_alignment_state(){
     }
     iso6_meta_begun = false;
     recent_meta.clear();
-    meta_misses = 0;
+    metas_out_of_step = 0;
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
@@ -562,20 +562,25 @@ void usbCallHandler::score_pending_meta(){
         }
         if(matched){
             frames_ok++;
-            meta_misses = 0;
         } else if(any_candidate){
             frames_bad_checksum++;
+        } else {
+            frames_unvalidated++;
+        }
+        // DRAFT: the stream is in step while its metas match their frames at
+        // the expected lag.
+        if(matched && hit_lag == 0){
+            metas_out_of_step = 0;
+        } else if(any_candidate){
             // Ask the ingest loop for realign_iso6() rather than calling it
             // here: it drops packets, which notes frames, which re-enters
             // this function.  Metas describing frames assembled before the
             // last realignment don't count.
             if((long)p.index + meta_lag >= (long)aligned_from_frame &&
-               ++meta_misses >= ISO6_MISSES_TO_REALIGN){
+               ++metas_out_of_step >= ISO6_OUT_OF_STEP_TO_REALIGN){
                 if(active_transport == LABRADOR_TRANSPORT_ISO6) iso6_realign_wanted = true;
                 else if(active_transport == LABRADOR_TRANSPORT_ISO1) iso1_realign_wanted = true;
             }
-        } else {
-            frames_unvalidated++;
         }
         pending_meta.pop_front();
     }
@@ -731,7 +736,7 @@ int iso6_search_wide(const short *hist, int hist_len, const std::vector<Iso6Meta
 // about 6% of metas, the right one 99%.
 void usbCallHandler::realign_iso6(){
     iso6_realign_wanted = false;
-    meta_misses = 0;
+    metas_out_of_step = 0;
     const auto search_start = std::chrono::steady_clock::now();
     const int n_ep = AIO_EP_ISO6_COUNT;
     // A meta with index j is checked against packet j + lag + shift[k] of
@@ -889,7 +894,7 @@ void usbCallHandler::realign_iso6(){
 // ring match it.
 void usbCallHandler::realign_iso1(){
     iso1_realign_wanted = false;
-    meta_misses = 0;
+    metas_out_of_step = 0;
     const int allowed_misses = ISO6_JUDGE_METAS / 10;
     int best_hits = -1;
     long best_lag = meta_lag;
