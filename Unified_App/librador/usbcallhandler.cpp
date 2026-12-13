@@ -5,6 +5,7 @@
 //#include <stdio.h>
 #include <cstring>
 #include <algorithm>
+#include <bitset>
 
 #include <math.h>
 #include "logging_internal.h"
@@ -663,8 +664,9 @@ void usbCallHandler::score_pending_meta(){
                 s = {(uint64_t)hit_idx, true, g, p.counts, false};
             }
             // The lag the metas keep matching at is the lag: a session can
-            // settle one off, and the metas then never miss, so realign_iso1/6
-            // never runs.
+            // settle one or two off with its frames assembled right.  Three
+            // metas in a row at the same lag move meta_lag there, long before
+            // the stream would be sent to the alignment search (below).
             if(hit_lag == 0){
                 off_lag_run = 0;
             } else if(off_lag_run > 0 && hit_lag == off_lag_last){
@@ -692,17 +694,26 @@ void usbCallHandler::score_pending_meta(){
         else qa_rec::unvalidated++;
         if((matched || any_candidate) && p.index >= 1000 && (long)p.index + meta_lag >= (long)aligned_from_frame)
             qa_rec::outcome(matched && hit_lag == 0, !matched);
-        // DRAFT: the stream is in step while its metas match their frames at
-        // the expected lag.
-        if(matched && hit_lag == 0){
-            metas_out_of_step = 0;
-        } else if(any_candidate){
-            // Ask the ingest loop for realign_iso6() rather than calling it
-            // here: it drops packets, which notes frames, which re-enters
-            // this function.  Metas describing frames assembled before the
-            // last realignment don't count.
-            if((long)p.index + meta_lag >= (long)aligned_from_frame &&
-               ++metas_out_of_step >= ISO6_OUT_OF_STEP_TO_REALIGN){
+        // A stream is in step while its metas match their frames at the
+        // expected lag, and goes back to the alignment search when
+        // ISO6_OUT_OF_STEP_TO_REALIGN of its last 32 did not.  A match at
+        // another lag counts against it as much as no match at all: the
+        // checksum is an 8-bit XOR, which on a quiet input takes few values,
+        // so a stream assembled out of step still matches most of its metas
+        // somewhere in the window by chance.  (The search used to be asked
+        // for after eight metas in a row that matched nothing.  With both
+        // generators off, as after a firmware update, a stream out of step
+        // at gain x4 matched three metas in four that way, never missed
+        // eight in a row, and stayed out of step until a signal arrived,
+        // with 15 to 35% of its frames counted corrupt.)  Metas describing
+        // frames assembled before the last realignment say nothing about
+        // this one and are left out, as are those with no frame to compare.
+        if(any_candidate && (long)p.index + meta_lag >= (long)aligned_from_frame){
+            metas_out_of_step = (metas_out_of_step << 1) | ((matched && hit_lag == 0) ? 0u : 1u);
+            if((int)std::bitset<32>(metas_out_of_step).count() >= ISO6_OUT_OF_STEP_TO_REALIGN){
+                // Ask the ingest loop for realign_iso6() rather than calling
+                // it here: it drops packets, which notes frames, which
+                // re-enters this function.
                 if(active_transport == LABRADOR_TRANSPORT_ISO6) iso6_realign_wanted = true;
                 else if(active_transport == LABRADOR_TRANSPORT_ISO1) iso1_realign_wanted = true;
                 qa_rec::event("trigger %llu", (unsigned long long)p.index);
@@ -882,7 +893,7 @@ void usbCallHandler::realign_iso6(){
         }
         if(in_history) judge.push_back(*it);
     }
-    if((int)judge.size() < ISO6_JUDGE_METAS) return;   // too early; tried again after more misses
+    if((int)judge.size() < ISO6_JUDGE_METAS) return;   // too early; tried again when the trigger next fires
     const int allowed_misses = ISO6_JUDGE_METAS / 10;
     int best_hits = -1;
     long best_lag = 0;
