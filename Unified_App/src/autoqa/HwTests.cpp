@@ -2211,7 +2211,13 @@ void saveWindowsUsbEvidence(TestContext& ctx, const std::string& label, const st
     const std::vector<std::vector<const char*>> commands = {
         {"wevtutil.exe", "qe", "System", "/c:300", "/rd:true", "/f:text", nullptr},
         {"wevtutil.exe", "qe", "Microsoft-Windows-Kernel-PnP/Configuration", "/c:150", "/rd:true", "/f:text", nullptr},
+        {"wevtutil.exe", "qe", "Microsoft-Windows-Kernel-PnP/Driver Watchdog", "/c:50", "/rd:true", "/f:text", nullptr},
+        // Windows 11 has these two channels and Windows 10 does not, where wevtutil says so.
+        {"wevtutil.exe", "qe", "Microsoft-Windows-USB-USBXHCI-Operational", "/c:150", "/rd:true", "/f:text", nullptr},
+        {"wevtutil.exe", "qe", "Microsoft-Windows-Kernel-PnP/Device Management", "/c:150", "/rd:true", "/f:text", nullptr},
         {"pnputil.exe", "/enum-devices", "/class", "USB", nullptr},
+        // Every connected device of any class: the board's own node is not in class USB.
+        {"pnputil.exe", "/enum-devices", "/connected", nullptr},
         {"pnputil.exe", "/enum-devices", "/problem", nullptr},
         // Every property of every USB device (problem status, last arrival and removal). Older
         // builds of pnputil do not know /properties and print their usage, which is recorded.
