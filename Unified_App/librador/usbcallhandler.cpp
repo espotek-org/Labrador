@@ -15,6 +15,74 @@
 #include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_thread.h>
 #include "librador_platform.h"
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+// QA only (finding F6): a record of an iso stream as it arrived, for trying
+// alignment rules against it afterwards.  Per endpoint the checksum of every
+// slice by packet number, the metas' two checksums by meta index, and what
+// librador made of them (lag adoptions, the realignment trigger, every
+// search's result), written as text to <prefix>_<n>.txt when the stream
+// ends.  Every stream also logs how its metas matched.
+namespace qa_rec {
+const size_t MAX = 30000;
+std::string prefix;                 // empty: no files
+int file_n = 0;
+std::vector<short> ep[6];           // -1: not a full slice
+std::vector<int> meta;              // c0 << 8 | c1; -1: none
+std::vector<std::string> events;
+unsigned long long lag0 = 0, off = 0, miss = 0, unvalidated = 0, searches = 0, search_us = 0;
+void event(const char *format, ...){
+    if(prefix.empty() || events.size() > 20000) return;
+    char line[200];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof line, format, args);
+    va_end(args);
+    events.push_back(line);
+}
+void end_stream(int transport){
+    const unsigned long long metas = lag0 + off + miss + unvalidated;
+    if(metas){
+        LIBRADOR_LOG(LOG_DEBUG, "qa stream on transport %d: metas at the expected lag %llu, at another %llu, matched nothing %llu, no candidate %llu; %llu searches, %llu us\n",
+            transport, lag0, off, miss, unvalidated, searches, search_us);
+    }
+    if(!prefix.empty() && metas){
+        char name[600];
+        snprintf(name, sizeof name, "%s_%d.txt", prefix.c_str(), file_n++);
+        if(FILE *f = fopen(name, "w")){
+            fprintf(f, "transport %d\n", transport);
+            for(int k = 0; k < 6; k++){
+                fprintf(f, "ep%d ", k);
+                for(short v : ep[k]){
+                    if(v >= 0) fprintf(f, "%02x", v);
+                    else fputs("..", f);
+                }
+                fputc('\n', f);
+            }
+            fputs("meta ", f);
+            for(int v : meta){
+                if(v >= 0) fprintf(f, "%04x", v);
+                else fputs("....", f);
+            }
+            fputc('\n', f);
+            for(const std::string &e : events) fprintf(f, "ev %s\n", e.c_str());
+            fprintf(f, "tally %llu %llu %llu %llu %llu %llu\n", lag0, off, miss, unvalidated, searches, search_us);
+            fclose(f);
+        }
+    }
+    for(int k = 0; k < 6; k++) ep[k].clear();
+    meta.clear();
+    events.clear();
+    lag0 = off = miss = unvalidated = searches = search_us = 0;
+}
+}
+void usbcallhandler_qa_record_stream(const char *prefix){
+    qa_rec::prefix = prefix;
+    qa_rec::file_n = 0;
+}
 
 // ---------------------------------------------------------------------------
 // Frame ingestion.  All transports normalise to 750-byte frames dispatched
@@ -292,6 +360,7 @@ void usbCallHandler::log_iso6_raw_lead(){
 }
 
 void usbCallHandler::reset_alignment_state(){
+    qa_rec::end_stream(active_transport);
     if(iso6_raw_dump_wanted) dump_iso6_raw();
     for(int k = 0; k < MAX_DATA_ENDPOINTS; k++) iso6_raw_n[k] = 0;
     iso6_meta_raw_n = 0;
@@ -384,8 +453,10 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
         unsigned char c = 0;
         for(int i = 0; i < length; i++) c ^= data[i];
         iso6_hist[ep_index][n % ISO6_HIST] = c;
+        if(!qa_rec::prefix.empty() && qa_rec::ep[ep_index].size() < qa_rec::MAX) qa_rec::ep[ep_index].push_back(c);
     } else {
         iso6_hist[ep_index][n % ISO6_HIST] = -1;
+        if(!qa_rec::prefix.empty() && qa_rec::ep[ep_index].size() < qa_rec::MAX) qa_rec::ep[ep_index].push_back(-1);
     }
     if(iso6_skip[ep_index]){
         // realign_iso6() moved this endpoint on past this packet.
@@ -473,6 +544,11 @@ void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
         iso6_meta_begun = true;
     }
     meta_frame_counter++;
+    if(!qa_rec::prefix.empty() && meta_frame_counter <= qa_rec::MAX){
+        const bool is_meta = length == AIO_META_PACKET_SIZE && data[0] == AIO_HDR_MAGIC0 && data[1] == AIO_HDR_MAGIC1_META;
+        qa_rec::meta.resize(meta_frame_counter, -1);
+        qa_rec::meta[meta_frame_counter - 1] = is_meta ? ((data[4] << 8) | data[5]) : -1;
+    }
     if(length == 0) return;   // device had no meta armed that frame
     if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || data[1] != AIO_HDR_MAGIC1_META){
         frames_bad_checksum++;  // corrupt meta counts against validity
@@ -552,6 +628,7 @@ void usbCallHandler::score_pending_meta(){
             } else if(off_lag_run > 0 && hit_lag == off_lag_last){
                 if(++off_lag_run >= 3){
                     LIBRADOR_LOG(LOG_DEBUG, "meta lag %ld -> %ld: three metas in a row matched there\n", meta_lag, meta_lag + hit_lag);
+                    qa_rec::event("adopt %llu %ld %ld", (unsigned long long)p.index, meta_lag, meta_lag + hit_lag);
                     meta_lag += hit_lag;
                     off_lag_run = 0;
                 }
@@ -567,6 +644,10 @@ void usbCallHandler::score_pending_meta(){
         } else {
             frames_unvalidated++;
         }
+        if(matched && hit_lag == 0) qa_rec::lag0++;
+        else if(matched) qa_rec::off++;
+        else if(any_candidate) qa_rec::miss++;
+        else qa_rec::unvalidated++;
         // DRAFT: the stream is in step while its metas match their frames at
         // the expected lag.
         if(matched && hit_lag == 0){
@@ -580,6 +661,7 @@ void usbCallHandler::score_pending_meta(){
                ++metas_out_of_step >= ISO6_OUT_OF_STEP_TO_REALIGN){
                 if(active_transport == LABRADOR_TRANSPORT_ISO6) iso6_realign_wanted = true;
                 else if(active_transport == LABRADOR_TRANSPORT_ISO1) iso1_realign_wanted = true;
+                qa_rec::event("trigger %llu", (unsigned long long)p.index);
             }
         }
         pending_meta.pop_front();
@@ -852,6 +934,9 @@ void usbCallHandler::realign_iso6(){
     const long search_us = (long)std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - search_start).count();
     if(best_hits < ISO6_JUDGE_METAS - allowed_misses){
+        qa_rec::searches++;
+        qa_rec::search_us += (unsigned long long)search_us;
+        qa_rec::event("search %llu none best %d candidates %ld us %ld", (unsigned long long)recent_meta.back().index, best_hits, candidates, search_us);
         LIBRADOR_LOG(LOG_DEBUG, "iso6: no alignment explains the metas (best %d of %d; %ld candidates in %ld us)\n",
             best_hits, ISO6_JUDGE_METAS, candidates, search_us);
         return;
@@ -879,6 +964,11 @@ void usbCallHandler::realign_iso6(){
         iso6_skip[k] += move;
     }
     aligned_from_frame = data_frame_counter + iso6_skip[0];
+    qa_rec::searches++;
+    qa_rec::search_us += (unsigned long long)search_us;
+    qa_rec::event("search %llu found %s shifts %d %d %d %d %d lag %ld hits %d candidates %ld us %ld from_frame %llu", (unsigned long long)recent_meta.back().index,
+        found_by, best_shift[1], best_shift[2], best_shift[3], best_shift[4], best_shift[5], best_lag, best_hits, candidates, search_us,
+        (unsigned long long)aligned_from_frame);
     LIBRADOR_LOG(LOG_DEBUG, "iso6 realigned (%s): endpoint shifts %d %d %d %d %d, meta lag %ld, %d of %d metas matched (%ld candidates in %ld us)\n",
         found_by, best_shift[1], best_shift[2], best_shift[3], best_shift[4], best_shift[5], best_lag, best_hits,
         ISO6_JUDGE_METAS, candidates, search_us);
@@ -2724,6 +2814,7 @@ void usbCallHandler::stop_streaming(){
         std::unique_lock<std::mutex> lock(ingest_mutex);
         ingest_idle_cv.wait(lock, [this]{ return ingest_queue.empty() && !ingest_busy; });
     }
+    qa_rec::end_stream(active_transport);
     pending_frames.clear();
     if(handle){
         if(claimed_iface >= 0){

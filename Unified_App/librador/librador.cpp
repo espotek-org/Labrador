@@ -712,4 +712,8 @@ bool librador_poll_daq_status()
     return internal_librador_object->usb_driver->poll_daq_status();
 }
 
-
+// QA only (finding F6): see qa_rec in usbcallhandler.cpp.  An empty prefix stops the files.
+void usbcallhandler_qa_record_stream(const char *prefix);
+void librador_qa_record_stream(const char *prefix){
+    usbcallhandler_qa_record_stream(prefix);
+}

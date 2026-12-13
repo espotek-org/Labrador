@@ -48,6 +48,8 @@ LIBRADORSHARED_EXPORT int librador_get_active_transport();
 LIBRADORSHARED_EXPORT int librador_get_frame_stats(uint64_t* frames_ok,
     uint64_t* frames_bad_checksum, uint64_t* frames_dropped, uint64_t* frames_unvalidated);
 LIBRADORSHARED_EXPORT int librador_reset_frame_stats();
+// QA only (finding F6): records every iso stream from now on to <prefix>_<n>.txt; "" stops it.
+LIBRADORSHARED_EXPORT void librador_qa_record_stream(const char *prefix);
 // On-device calibration storage (EEPROM; firmware >= 0x000A).  Values use
 // the same semantics as librador_set_channel_calibration /
 // librador_set_psu_calibration_offset.  A DFU chip erase wipes EEPROM, so

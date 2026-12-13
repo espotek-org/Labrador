@@ -2255,7 +2255,10 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                     up_s = nowSeconds() - t;
                     up_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
                 }
-                // QA only (finding F6): librador's own lines for this session go to the log.
+                // QA only (finding F6): librador's own lines for this session go to the log,
+                // and its streams are recorded packet by packet.
+                const std::string raw_rel = ctx.path("explore", "raw" + std::to_string(k));
+                librador_qa_record_stream(ctx.absolute(raw_rel).c_str());
                 DeviceSession s(LIBRADOR_DEBUG_LOG, UsbTransport::Auto);
                 const double up0 = nowSeconds();
                 s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
@@ -2303,6 +2306,7 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
             {
                 error = e.what();
             }
+            librador_qa_record_stream("");
             const bool fault = !error.empty() || down_rc != 1 || up_connect != 1 || up_rc != 0 || !windowClean(frames);
             std::string looks_json;
             for (size_t j = 0; j < looks.size(); j++)
