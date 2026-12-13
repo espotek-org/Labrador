@@ -616,6 +616,13 @@ ExploreRequest parseExploreId(const std::string& id)
         if (p.size() != 2)
             throw bad("the boundary probes are explore.edges");
     }
+    else if (r.kind == "quiet")
+    {
+        // QA only (finding F6).
+        if (p.size() != 3)
+            throw bad("the quiet starts are explore.quiet.<rounds>");
+        r.count = number(p[2], 1, 20);
+    }
     else
         throw bad("unknown kind '" + r.kind + "' (tour, soak, flash or edges)");
     return r;
@@ -1054,6 +1061,7 @@ class Suite
     void exploreWalk(TestContext& ctx, const std::string& id, const std::vector<ExploreNode>& walk);
     void exploreFlash(TestContext& ctx, const std::string& id, int n);
     void exploreEdges(TestContext& ctx, const std::string& id);
+    void exploreQuiet(TestContext& ctx, const std::string& id, int rounds);
 
     ExploreSpace m_space = exploreSpace();
     ExploreLive m_explore;
@@ -1898,6 +1906,8 @@ void Suite::explore(TestContext& ctx, const std::string& id)
         exploreFlash(ctx, id, r.count);
     else if (r.kind == "edges")
         exploreEdges(ctx, id);
+    else if (r.kind == "quiet")
+        exploreQuiet(ctx, id, r.count);
     else
         throw std::logic_error("explore: unhandled kind " + r.kind);
 }
@@ -2368,6 +2378,95 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                 signal_looks);
     ctx.measure("round trips clean in the same session with the generators stopped again", "", clean_quiet_again,
                 signal_looks);
+}
+
+// QA only (finding F6): stream starts with both generators off, in every device mode at three
+// gains, each recorded packet by packet (librador_qa_record_stream). Every stream is looked at
+// three times without being touched: while its inputs are quiet, with both generators running,
+// and with them off again. Nothing is judged; the looks and the records are the result.
+void Suite::exploreQuiet(TestContext& ctx, const std::string& id, int rounds)
+{
+    m_session.reset();
+    m_explore.open = false;
+    const std::string rel = ctx.path("explore", "quiet.jsonl");
+    std::ofstream log(ctx.absolute(rel), std::ios::binary | std::ios::trunc);
+    if (!log)
+        throw std::runtime_error("cannot create " + rel);
+    ctx.artifact(rel, "jsonl", "every quiet stream start: its mode and gain, its record's name and the three looks");
+    static const int MODES[] = {0, 1, 2, 3, 4, 6, 7};
+    static const double GAINS[] = {0.5, 4, 64};
+    const auto windowClean = [](const FrameStats& f) { return f.ok != 0 && !f.dropped && !f.bad_checksum; };
+    const auto look = [](double seconds) {
+        const FrameStats before = FrameStats::now();
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        return FrameStats::now().since(before);
+    };
+    const auto statsJson = [&](const FrameStats& f) {
+        return "{\"ok\":" + std::to_string(f.ok) + ",\"bad_checksum\":" + std::to_string(f.bad_checksum) +
+               ",\"dropped\":" + std::to_string(f.dropped) + ",\"unvalidated\":" + std::to_string(f.unvalidated) +
+               ",\"clean\":" + (windowClean(f) ? "true" : "false") + "}";
+    };
+    int streams = 0, clean_quiet = 0, clean_signal = 0, clean_after = 0;
+    librador_qa_record_stream(ctx.absolute(ctx.path("explore", "quiet_before")).c_str());
+    try
+    {
+        DeviceSession s(LIBRADOR_DEBUG_LOG, UsbTransport::Auto);
+        applySignal(1, SignalSpec::off());
+        applySignal(2, SignalSpec::off());
+        // The first stream of the walk is in mode 0, so the one before it must not be.
+        if (librador_set_device_mode(7) != 0)
+            throw std::runtime_error("the board rejected mode 7");
+        for (int round = 1; round <= rounds; round++)
+        {
+            for (size_t g = 0; g < std::size(GAINS); g++)
+            {
+                for (const int mode : MODES)
+                {
+                    m_status(id + ": round " + std::to_string(round) + " of " + std::to_string(rounds) + ", gain " +
+                             num(GAINS[g]) + ", mode " + std::to_string(mode));
+                    if (librador_set_oscilloscope_gain(GAINS[g]) < 0)
+                        throw std::runtime_error("the board rejected gain " + num(GAINS[g]));
+                    // The stream before this one ends here, and its record is written under
+                    // its own name; this one's packets are recorded from its first.
+                    const int rc = librador_set_device_mode(mode);
+                    if (rc != 0)
+                        throw std::runtime_error("the board rejected mode " + std::to_string(mode));
+                    const std::string raw_rel = ctx.path(
+                        "explore", "quiet_r" + std::to_string(round) + "_g" + std::to_string(g) + "_m" + std::to_string(mode));
+                    librador_qa_record_stream(ctx.absolute(raw_rel).c_str());
+                    std::this_thread::sleep_for(std::chrono::duration<double>(1.0));
+                    const FrameStats quiet = look(0.5);
+                    applySignal(1, SignalSpec::periodic(Wave::Sine, 831.0, 2, 0.5));
+                    applySignal(2, SignalSpec::periodic(Wave::Sine, 2237.0, 2, 0.5));
+                    std::this_thread::sleep_for(std::chrono::duration<double>(0.3));
+                    const FrameStats with_signal = look(0.4);
+                    applySignal(1, SignalSpec::off());
+                    applySignal(2, SignalSpec::off());
+                    std::this_thread::sleep_for(std::chrono::duration<double>(0.3));
+                    const FrameStats after = look(0.4);
+                    streams++;
+                    clean_quiet += windowClean(quiet);
+                    clean_signal += windowClean(with_signal);
+                    clean_after += windowClean(after);
+                    log << "{\"round\":" << round << ",\"gain\":" << jsonNumber(GAINS[g]) << ",\"mode\":" << mode
+                        << ",\"record\":" << jsonText(raw_rel) << ",\"quiet\":" << statsJson(quiet)
+                        << ",\"with_signal\":" << statsJson(with_signal) << ",\"quiet_again\":" << statsJson(after)
+                        << "}\n";
+                    log.flush();
+                }
+            }
+        }
+    }
+    catch (...)
+    {
+        librador_qa_record_stream("");
+        throw;
+    }
+    librador_qa_record_stream("");
+    ctx.measure("quiet stream starts", "", streams);
+    ctx.measure("clean 1 s after a quiet start", "", clean_quiet, streams);
+    ctx.measure("clean with the generators running", "", clean_signal, streams);
+    ctx.measure("clean with the generators off again", "", clean_after, streams);
 }
 
 // Settings at the edges of what the generators, the PSU and the digital outputs take, each
