@@ -46,10 +46,11 @@ double seconds();
 // The calling thread's Windows thread id (0 elsewhere).
 unsigned long threadId();
 
-// The experiment: connections opened in even two-minute periods of the run raise the USB
-// threads' priorities as the product does, those opened in odd periods leave every thread
-// at normal priority. Always true before start() and off Windows.
+// The first build's experiment switched the USB threads' raised priorities off for the
+// connections opened in odd two-minute periods; it showed no difference in the stalls and
+// is over, so this is always true. The experiment now is the process's own priority: in
+// the odd two-minute periods the watch gives the process Normal priority (class, I/O and
+// memory), and in the even ones what it was launched with.
 bool raisePrioritiesNow();
-// Tells the watch what the connection now open does (1 raised, 0 normal, -1 none open).
 void setConnectionPriorities(int raised);
 } // namespace qa_stall

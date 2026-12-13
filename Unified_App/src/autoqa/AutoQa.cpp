@@ -365,10 +365,6 @@ std::string AutoQa::statusText() const
 
 void AutoQa::frame(App& app)
 {
-    // QA only (F9): from one frame of the app to the next, on the main thread.
-    static int qa_frame_slot = -1;
-    qa_stall::end(qa_frame_slot);
-    qa_frame_slot = qa_stall::begin("main thread: one frame to the next");
     switch (m_phase)
     {
     case Phase::Start: startIteration(app); break;

@@ -169,9 +169,11 @@ struct Buf
 
 std::atomic<HANDLE> g_file{INVALID_HANDLE_VALUE};
 std::atomic<bool> g_running{false};
-std::atomic<int> g_conn_prio{-1};
+// The experiment's state: 0 while the process has the priority it was launched with, 1
+// while the watch has set it to Normal (class, I/O priority and memory priority).
+std::atomic<int> g_mode{0};
 
-const char* connName(int v) { return v == 1 ? "raised" : v == 0 ? "normal" : "none"; }
+const char* modeName(int v) { return v == 1 ? "normal" : "launched"; }
 
 // "[  123.4567 t1234] "
 void stamp(Buf& b)
@@ -225,11 +227,11 @@ struct Slot
 constexpr int SLOTS = 64;
 Slot g_slots[SLOTS];
 
-// Per label and per state of the open connection's priorities (none, normal, raised).
+// Per label and per priority the process had when the operation ended (launched, normal).
 struct Stat
 {
     std::atomic<const char*> what{nullptr};
-    std::atomic<unsigned long long> n[3], sum_us[3], max_us[3], over10[3], over100[3], over400[3], over1000[3];
+    std::atomic<unsigned long long> n[2], sum_us[2], max_us[2], over10[2], over100[2], over400[2], over1000[2];
     std::atomic<int> snapshots{0};
 };
 // A label that is slow all the time must not fill the log: its later stalls are still
@@ -357,8 +359,19 @@ struct ThreadBasic // ThreadBasicInformation, class 0
 using NtQuerySystemInformationFn = LONG(NTAPI*)(ULONG, PVOID, ULONG, PULONG);
 using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
 using NtQueryTimerResolutionFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
+using NtProcessInformationFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+using NtSetProcessInformationFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG);
 NtQuerySystemInformationFn g_query_system = nullptr;
 NtQueryInformationThreadFn g_query_thread = nullptr;
+NtProcessInformationFn g_query_process = nullptr;
+NtSetProcessInformationFn g_set_process = nullptr;
+constexpr ULONG PROCESS_IO_PRIORITY = 33;   // 0 very low, 1 low, 2 normal
+constexpr ULONG PROCESS_PAGE_PRIORITY = 39; // 1 to 5, 5 normal
+DWORD g_launched_class = 0;
+ULONG g_launched_io = 0, g_launched_page = 0;
+// Whether the launch values could be read: a property that couldn't is left alone by the
+// experiment, and the "launched with" line shows the status the read returned.
+bool g_io_known = false, g_page_known = false;
 
 const char* stateName(ULONG s)
 {
@@ -387,7 +400,9 @@ constexpr int MAX_THR = 160;
 
 struct ProcRow
 {
-    DWORD pid;
+    DWORD pid, parent;
+    LONG base_priority;
+    ULONG threads;
     char name[24];
     ULONGLONG cpu; // kernel + user, 100 ns
     ULONG page_faults, hard_faults;
@@ -400,9 +415,23 @@ struct ThreadRow
     ULONG switches, state, reason;
     LONG priority, base;
 };
+// A thread of any process: who has the CPU when ours don't.
+struct AnyThread
+{
+    DWORD tid;
+    int proc; // index into Sample::proc
+    ULONGLONG cpu;
+    LONG priority, base;
+    ULONG state;
+    ULONG_PTR start;
+};
+constexpr int MAX_ALL = 4096;
 struct Sample
 {
     LONGLONG t = 0;
+    int nall = 0;
+    AnyThread all[MAX_ALL];
+    ULONGLONG idle_cpu = 0; // the Idle process's time, all CPUs together
     LONG perf_status = 0, cpu_status = 0, proc_status = 0;
     SystemPerformance perf;
     ProcessorPerformance cpu[MAX_CPU];
@@ -437,6 +466,8 @@ void collect(Sample& s)
     s.cpu_status = g_query_system(8, s.cpu, static_cast<ULONG>(sizeof(ProcessorPerformance) * g_ncpu), nullptr);
     s.nproc = 0;
     s.nthr = 0;
+    s.nall = 0;
+    s.idle_cpu = 0;
     s.proc_status = g_query_system(5, g_big, BIG, nullptr);
     if (s.proc_status < 0)
         return;
@@ -449,6 +480,9 @@ void collect(Sample& s)
         {
             ProcRow& r = s.proc[s.nproc++];
             r.pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(sp->UniqueProcessId));
+            r.parent = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(sp->InheritedFromUniqueProcessId));
+            r.base_priority = sp->BasePriority;
+            r.threads = sp->NumberOfThreads;
             int n = 0;
             if (sp->ImageName.Buffer)
                 for (; n < static_cast<int>(sp->ImageName.Length / 2) && n < 23; n++)
@@ -466,6 +500,21 @@ void collect(Sample& s)
             r.reads = static_cast<ULONGLONG>(sp->ReadOperationCount.QuadPart);
             r.writes = static_cast<ULONGLONG>(sp->WriteOperationCount.QuadPart);
             r.others = static_cast<ULONGLONG>(sp->OtherOperationCount.QuadPart);
+            if (r.pid == 0)
+                s.idle_cpu = r.cpu;
+            else
+                for (ULONG i = 0; i < sp->NumberOfThreads && s.nall < MAX_ALL; i++)
+                {
+                    const SystemThread& st = sp->Threads[i];
+                    AnyThread& a = s.all[s.nall++];
+                    a.tid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(st.ClientId.UniqueThread));
+                    a.proc = s.nproc - 1;
+                    a.cpu = static_cast<ULONGLONG>(st.KernelTime.QuadPart + st.UserTime.QuadPart);
+                    a.priority = st.Priority;
+                    a.base = st.BasePriority;
+                    a.state = st.ThreadState;
+                    a.start = reinterpret_cast<ULONG_PTR>(st.StartAddress);
+                }
             if (r.pid == own)
                 for (ULONG i = 0; i < sp->NumberOfThreads && s.nthr < MAX_THR; i++)
                 {
@@ -540,6 +589,8 @@ void systemLine(Buf& b, const Sample& base, const Sample& now)
     b.kv("io_writes", z.IoWriteOperationCount - a.IoWriteOperationCount);
     b.kv("switches", z.ContextSwitches - a.ContextSwitches);
     b.kv("syscalls", z.SystemCalls - a.SystemCalls);
+    b.s(" idle_process%=");
+    b.fixed(permille(now.idle_cpu - base.idle_cpu, dt), 1);
     for (int c = 0; c < g_ncpu; c++)
     {
         const ProcessorPerformance& pa = base.cpu[c];
@@ -603,6 +654,91 @@ void topProcesses(Buf& b, const Sample& base, const Sample& now, int count)
         b.kv("io", (r.reads + r.writes + r.others) - (was ? was->reads + was->writes + was->others : 0));
         b.ch(';');
     }
+}
+
+constexpr size_t SNAP_CAP = 256 * 1024;
+char* g_snap = nullptr;
+
+const AnyThread* findAny(const Sample& s, DWORD tid, int hint)
+{
+    for (int d = 0; d < 48; d++)
+    {
+        if (hint + d < s.nall && s.all[hint + d].tid == tid)
+            return &s.all[hint + d];
+        if (hint - d >= 0 && hint - d < s.nall && s.all[hint - d].tid == tid)
+            return &s.all[hint - d];
+    }
+    for (int i = 0; i < s.nall; i++)
+        if (s.all[i].tid == tid)
+            return &s.all[i];
+    return nullptr;
+}
+
+// The `count` threads of the whole system that used the most CPU between the two samples,
+// with their priorities: a thread of ours that is Ready waits behind the ones above it.
+void topThreads(Buf& b, const Sample& base, const Sample& now, int count)
+{
+    const LONGLONG dt = now.t - base.t;
+    static ULONGLONG delta[MAX_ALL];
+    for (int i = 0; i < now.nall; i++)
+    {
+        const AnyThread* was = findAny(base, now.all[i].tid, i);
+        delta[i] = was && now.all[i].cpu >= was->cpu ? now.all[i].cpu - was->cpu : 0;
+    }
+    for (int k = 0; k < count; k++)
+    {
+        int best = -1;
+        for (int i = 0; i < now.nall; i++)
+            if (delta[i] && (best < 0 || delta[i] > delta[best]))
+                best = i;
+        if (best < 0)
+            break;
+        const AnyThread& a = now.all[best];
+        b.ch(' ');
+        b.s(now.proc[a.proc].name);
+        b.ch('(');
+        b.u(now.proc[a.proc].pid);
+        b.s(") t");
+        b.u(a.tid);
+        b.s(" priority=");
+        b.i(a.priority);
+        b.s(" base=");
+        b.i(a.base);
+        b.ch(' ');
+        b.s(stateName(a.state));
+        b.s(" start=0x");
+        b.x(a.start);
+        b.s(" cpu%=");
+        b.fixed(permille(delta[best], dt), 1);
+        b.ch(';');
+        delta[best] = 0;
+    }
+}
+
+// Every process: its parent, base priority and CPU time so far. Shows what started what.
+void processTable(const Sample& s)
+{
+    Buf b(g_snap, SNAP_CAP);
+    stamp(b);
+    b.s("process table (pid parent base_priority threads cpu_ms name):\n");
+    for (int i = 0; i < s.nproc; i++)
+    {
+        const ProcRow& r = s.proc[i];
+        b.s("  proc ");
+        b.u(r.pid);
+        b.ch(' ');
+        b.u(r.parent);
+        b.ch(' ');
+        b.i(r.base_priority);
+        b.ch(' ');
+        b.u(r.threads);
+        b.ch(' ');
+        b.u(r.cpu / 10000);
+        b.ch(' ');
+        b.s(r.name);
+        b.ch('\n');
+    }
+    out(b);
 }
 
 // ---- modules and stacks -------------------------------------------------------------
@@ -896,9 +1032,6 @@ void appendLoaderLock(Buf& b)
     b.ch('\n');
 }
 
-constexpr size_t SNAP_CAP = 160 * 1024;
-char* g_snap = nullptr;
-
 // The newest ring sample taken at or before `t` (the oldest when all are newer).
 const Sample* baseFor(LONGLONG t)
 {
@@ -930,8 +1063,8 @@ void snapshot(const char* what, DWORD tid, LONGLONG t0, int look)
     b.u(tid);
     b.s(" pending_ms=");
     b.ms(begun - t0);
-    b.s(" usb_priorities=");
-    b.s(connName(g_conn_prio.load()));
+    b.s(" process_priority=");
+    b.s(modeName(g_mode.load()));
     utc(b);
     b.ch('\n');
     if (g_now.proc_status < 0)
@@ -946,6 +1079,8 @@ void snapshot(const char* what, DWORD tid, LONGLONG t0, int look)
         systemLine(b, *base, g_now);
         b.s("\n  processes:");
         topProcesses(b, *base, g_now, 8);
+        b.s("\n  busiest threads:");
+        topThreads(b, *base, g_now, 10);
         b.ch('\n');
     }
     appendLoaderLock(b);
@@ -1001,6 +1136,16 @@ void snapshot(const char* what, DWORD tid, LONGLONG t0, int look)
                 watchdog = watchdog || g_watchdog_tids[c].load() == t;
             if (watchdog)
                 continue;
+            // A thread that is Ready has to be given a CPU before it can be suspended, and
+            // when ours are starved that takes seconds each (19 s for one snapshot of the
+            // first build). What it waits for is the CPU, so its stack says nothing more.
+            if (g_now.thr[i].state == 1 || g_now.thr[i].state == 7)
+            {
+                b.s("  stack t");
+                b.u(t);
+                b.s(": not captured, the thread is waiting for a CPU\n");
+                continue;
+            }
             appendStack(b, t);
         }
     const LONGLONG done = qpcNow();
@@ -1020,20 +1165,79 @@ void tick()
     g_ring_count++;
     if (!prev)
         return;
-    char storage[2048];
+    char storage[3072];
     Buf b(storage, sizeof storage);
     stamp(b);
-    b.s("tick usb_priorities=");
-    b.s(connName(g_conn_prio.load()));
+    b.s("tick process_priority=");
+    b.s(modeName(g_mode.load()));
     utc(b);
     systemLine(b, *prev, s);
     b.s(" | top:");
     topProcesses(b, *prev, s, 4);
+    b.s(" | threads:");
+    topThreads(b, *prev, s, 3);
+    b.ch('\n');
+    out(b);
+    if (g_ring_count % 120 == 2)
+        processTable(s);
+}
+
+std::atomic<LONGLONG> g_next_tick{0};
+
+// What the process's priorities are now, read back from the system.
+void priorityLine(const char* lead)
+{
+    ULONG io = 0, page = 0;
+    const LONG io_status = g_query_process(GetCurrentProcess(), PROCESS_IO_PRIORITY, &io, sizeof io, nullptr);
+    const LONG page_status = g_query_process(GetCurrentProcess(), PROCESS_PAGE_PRIORITY, &page, sizeof page, nullptr);
+    char storage[400];
+    Buf b(storage, sizeof storage);
+    stamp(b);
+    b.s(lead);
+    b.s(" priority_class=0x");
+    b.x(GetPriorityClass(GetCurrentProcess()));
+    b.s(" io_priority=");
+    b.u(io);
+    b.s(" (status 0x");
+    b.x(static_cast<ULONG>(io_status));
+    b.s(") memory_priority=");
+    b.u(page);
+    b.s(" (status 0x");
+    b.x(static_cast<ULONG>(page_status));
+    b.s(")");
+    utc(b);
     b.ch('\n');
     out(b);
 }
 
-std::atomic<LONGLONG> g_next_tick{0};
+// The experiment: in the odd two-minute periods of the run the process has Normal
+// priority (class, I/O and memory), which is what a user who starts the app gets; in the
+// even ones it has what it was launched with.
+void applyMode(int mode)
+{
+    const DWORD cls = mode ? NORMAL_PRIORITY_CLASS : g_launched_class;
+    ULONG io = mode ? 2 : g_launched_io;
+    ULONG page = mode ? 5 : g_launched_page;
+    const BOOL class_ok = SetPriorityClass(GetCurrentProcess(), cls);
+    const DWORD class_error = class_ok ? 0 : GetLastError();
+    const LONG io_status = g_io_known ? g_set_process(GetCurrentProcess(), PROCESS_IO_PRIORITY, &io, sizeof io) : 1;
+    const LONG page_status = g_page_known ? g_set_process(GetCurrentProcess(), PROCESS_PAGE_PRIORITY, &page, sizeof page) : 1;
+    g_mode = mode;
+    char storage[300];
+    Buf b(storage, sizeof storage);
+    stamp(b);
+    b.s("priority set for the period that starts now: ");
+    b.s(modeName(mode));
+    b.s(" (SetPriorityClass error ");
+    b.u(class_error);
+    b.s(", I/O status 0x");
+    b.x(static_cast<ULONG>(io_status));
+    b.s(", memory status 0x");
+    b.x(static_cast<ULONG>(page_status));
+    b.s("; status 1 means not set because the launch value could not be read)\n");
+    out(b);
+    priorityLine("priority now:");
+}
 
 DWORD WINAPI watchdogMain(LPVOID arg)
 {
@@ -1056,8 +1260,8 @@ DWORD WINAPI watchdogMain(LPVOID arg)
             b.u(static_cast<unsigned>(cpu));
             b.s(" watchdog: a 20 ms sleep took ms=");
             b.ms(now - before);
-            b.s(" usb_priorities=");
-            b.s(connName(g_conn_prio.load()));
+            b.s(" process_priority=");
+            b.s(modeName(g_mode.load()));
             utc(b);
             b.ch('\n');
             out(b);
@@ -1065,6 +1269,9 @@ DWORD WINAPI watchdogMain(LPVOID arg)
         bool expected = false;
         if (!g_busy.compare_exchange_strong(expected, true))
             continue;
+        const int want_mode = static_cast<int>((now - clock0().t0) / (freq * 120) % 2);
+        if (want_mode != g_mode.load())
+            applyMode(want_mode);
         if (now >= g_next_tick.load())
         {
             g_next_tick = now + freq;
@@ -1230,7 +1437,7 @@ void statsLines()
         const char* what = s.what.load();
         if (!what)
             continue;
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 2; k++)
         {
             const unsigned long long n = s.n[k].load();
             if (!n)
@@ -1240,8 +1447,8 @@ void statsLines()
             stamp(b);
             b.s("stats what=\"");
             b.s(what);
-            b.s("\" usb_priorities=");
-            b.s(connName(k - 1));
+            b.s("\" process_priority=");
+            b.s(modeName(k));
             b.kv("n", n);
             b.kv("mean_us", s.sum_us[k].load() / n);
             b.kv("max_us", s.max_us[k].load());
@@ -1312,13 +1519,10 @@ void nameThread(const char* name)
     }
 }
 
-bool raisePrioritiesNow()
-{
-    if (!g_running.load())
-        return true;
-    return static_cast<long long>(seconds() / 120.0) % 2 == 0;
-}
-void setConnectionPriorities(int raised) { g_conn_prio = raised; }
+// The first build's experiment (USB thread priorities on and off) is over: the product's
+// priorities are always on.
+bool raisePrioritiesNow() { return true; }
+void setConnectionPriorities(int) {}
 
 int begin(const char* what)
 {
@@ -1353,7 +1557,7 @@ void end(int slot)
     const int looks = s.looks.load();
     s.state = 0;
     const unsigned long long took_us = static_cast<unsigned long long>(us(now - t0));
-    const int k = g_conn_prio.load() + 1;
+    const int k = g_mode.load();
     Stat* st = statFor(what);
     if (st)
     {
@@ -1385,8 +1589,8 @@ void end(int slot)
     b.ms(now - t0);
     b.s(" snapshots=");
     b.i(looks);
-    b.s(" usb_priorities=");
-    b.s(connName(k - 1));
+    b.s(" process_priority=");
+    b.s(modeName(k));
     utc(b);
     b.ch('\n');
     out(b);
@@ -1402,7 +1606,9 @@ void start(const char* out_dir)
     g_query_thread = reinterpret_cast<NtQueryInformationThreadFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
     const NtQueryTimerResolutionFn timer_resolution =
         reinterpret_cast<NtQueryTimerResolutionFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryTimerResolution")));
-    if (!g_query_system || !g_query_thread || !timer_resolution)
+    g_query_process = reinterpret_cast<NtProcessInformationFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationProcess")));
+    g_set_process = reinterpret_cast<NtSetProcessInformationFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtSetInformationProcess")));
+    if (!g_query_system || !g_query_thread || !timer_resolution || !g_query_process || !g_set_process)
         throw std::runtime_error("the stall watch cannot find ntdll's query functions");
 
     const std::string path = std::string(out_dir) + "/stallwatch.log";
@@ -1435,6 +1641,9 @@ void start(const char* out_dir)
     ULONG timer_max = 0, timer_min = 0, timer_now = 0;
     timer_resolution(&timer_max, &timer_min, &timer_now);
 
+    g_launched_class = GetPriorityClass(GetCurrentProcess());
+    g_io_known = g_query_process(GetCurrentProcess(), PROCESS_IO_PRIORITY, &g_launched_io, sizeof g_launched_io, nullptr) >= 0;
+    g_page_known = g_query_process(GetCurrentProcess(), PROCESS_PAGE_PRIORITY, &g_launched_page, sizeof g_launched_page, nullptr) >= 0;
     g_running = true;
     nameThread("main");
     {
@@ -1456,6 +1665,7 @@ void start(const char* out_dir)
         b.ch('\n');
         out(b);
     }
+    priorityLine("launched with:");
     refreshModules();
     for (int c = 0; c < g_ncpu; c++)
         g_threads.push_back(CreateThread(nullptr, 0, watchdogMain, reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(c)), 0, nullptr));
