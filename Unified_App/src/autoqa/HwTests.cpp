@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -2184,6 +2185,82 @@ void Suite::exploreWalk(TestContext& ctx, const std::string& id, const std::vect
         ctx.note(f);
 }
 
+// QA only (finding F7): what Windows itself says about its USB devices, saved next to the
+// flash records. In three flash soaks a Windows guest stopped its USB controller a few seconds
+// after the board re-enumerated as its bootloader, and from then on the app saw no Labrador at
+// all; the app's log cannot say why, the guest's event log and device tree can. Taken whenever a
+// flash ends with no Labrador listed, and at the end of every run for a healthy comparison.
+// The tools are Windows' own (wevtutil, pnputil), run through SDL's process API, and none
+// needs elevation. A tool that cannot be started is an error; one that exits non-zero has its
+// exit code and output recorded, which is evidence too (a log this user may not read).
+#ifdef _WIN32
+std::string utcNow()
+{
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t secs = std::chrono::system_clock::to_time_t(now);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+    const std::tm tm = *std::gmtime(&secs);
+    char text[40];
+    std::snprintf(text, sizeof text, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1,
+                  tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms));
+    return text;
+}
+
+void saveWindowsUsbEvidence(TestContext& ctx, const std::string& label, const std::string& why)
+{
+    const std::vector<std::vector<const char*>> commands = {
+        {"wevtutil.exe", "qe", "System", "/c:300", "/rd:true", "/f:text", nullptr},
+        {"wevtutil.exe", "qe", "Microsoft-Windows-Kernel-PnP/Configuration", "/c:150", "/rd:true", "/f:text", nullptr},
+        {"pnputil.exe", "/enum-devices", "/class", "USB", nullptr},
+        {"pnputil.exe", "/enum-devices", "/problem", nullptr},
+        // Every property of every USB device (problem status, last arrival and removal). Older
+        // builds of pnputil do not know /properties and print their usage, which is recorded.
+        {"pnputil.exe", "/enum-devices", "/class", "USB", "/properties", nullptr},
+        {"wevtutil.exe", "el", nullptr},
+    };
+    const std::string rel = ctx.path("explore", "usb_evidence_" + label + ".txt");
+    std::ofstream out(ctx.absolute(rel), std::ios::binary | std::ios::trunc);
+    if (!out)
+        throw std::runtime_error("cannot create " + rel);
+    out << "USB evidence '" << label << "' (" << why << "), taken at " << utcNow() << " guest time\r\n";
+    for (const std::vector<const char*>& argv : commands)
+    {
+        std::string line;
+        for (const char* a : argv)
+            if (a)
+                line += std::string(line.empty() ? "" : " ") + a;
+        const std::string started = utcNow();
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(argv.data()));
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+        SDL_Process* process = SDL_CreateProcessWithProperties(props);
+        SDL_DestroyProperties(props);
+        if (!process)
+            throw std::runtime_error("cannot start '" + line + "': " + SDL_GetError());
+        size_t size = 0;
+        int exit_code = -1;
+        void* data = SDL_ReadProcess(process, &size, &exit_code);
+        if (!data)
+        {
+            const std::string reason = SDL_GetError();
+            SDL_DestroyProcess(process);
+            throw std::runtime_error("cannot read the output of '" + line + "': " + reason);
+        }
+        out << "\r\n======== " << line << "\r\n======== started " << started << ", finished " << utcNow()
+            << ", exit code " << exit_code << ", " << size << " bytes\r\n";
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        SDL_free(data);
+        SDL_DestroyProcess(process);
+    }
+    out.flush();
+    if (!out)
+        throw std::runtime_error("cannot write " + rel);
+    ctx.artifact(rel, "txt", "Windows' System and PnP event logs and its USB device tree, " + why);
+}
+#endif
+
 // Firmware round trips, as firmware.round_trip does one, each recorded and judged; the board
 // goes back to the bundled image after a failed one before the next starts.
 void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
@@ -2214,6 +2291,18 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     };
     const auto windowClean = [](const FrameStats& f) { return f.ok != 0 && !f.dropped && !f.bad_checksum; };
     std::array<int, look_at_s.size()> clean_at{};
+    // QA only (F7): called with librador open, straight after a flash returned.
+    const auto evidenceIfNoBoard = [&ctx](int k, const std::string& flash) {
+#ifdef _WIN32
+        bool bootloader = false, gobindar = false;
+        if (!librador_device_present_ex(&bootloader, &gobindar))
+            saveWindowsUsbEvidence(ctx, "k" + std::to_string(k) + "_" + flash + "_no_board",
+                                   "after round trip " + std::to_string(k) + "'s " + flash +
+                                       " flash ended with no Labrador listed");
+#else
+        (void)ctx, (void)k, (void)flash;
+#endif
+    };
     try
     {
         for (int k = 1; k <= n; k++)
@@ -2240,6 +2329,7 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                     down_rc = librador_flash_firmware(old_image.c_str());
                     down_s = nowSeconds() - t;
                     down_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+                    evidenceIfNoBoard(k, "downgrade");
                 }
                 {
                     LibradorScope librador(&verbose, UsbTransport::Auto);
@@ -2248,6 +2338,7 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
                     up_rc = librador_flash_firmware(bundled.c_str());
                     up_s = nowSeconds() - t;
                     up_fw = version(librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+                    evidenceIfNoBoard(k, "update");
                 }
                 DeviceSession s(false, UsbTransport::Auto);
                 const double up0 = nowSeconds();
@@ -2310,9 +2401,15 @@ void Suite::exploreFlash(TestContext& ctx, const std::string& id, int n)
     }
     catch (...)
     {
+#ifdef _WIN32
+        saveWindowsUsbEvidence(ctx, "at_stop", "when the run stopped on an error");
+#endif
         ensureBundledFirmware(ctx);
         throw;
     }
+#ifdef _WIN32
+    saveWindowsUsbEvidence(ctx, "at_end", "at the end of a run that completed, for comparison");
+#endif
     ensureBundledFirmware(ctx);
     ctx.measure("round trips run", "", run, n);
     ctx.measure("round trips with a fault", "", faults, 0, std::nullopt, 0);
