@@ -2920,6 +2920,18 @@ int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     LIBRADOR_LOG(LOG_DEBUG, "desktop_flash_firmware: %s\n", hex_path);
     if(connected){
         set_bootloader_mode_allowed(true);
+        // QA experiment (finding F7): the stream is stopped before the board
+        // is asked to reset into its bootloader, so the board leaves with no
+        // transfer in flight and its streaming alt setting deselected.  The
+        // order used to be the request first, with the stream still running
+        // (about half a second of isochronous transfers queued on a board
+        // that was about to vanish).  All four times a Windows guest's USB
+        // controller failed (problem code 43) it was a few seconds after a
+        // board left that way.
+        {
+            std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+            stop_streaming();
+        }
         reset_device(true);
         teardown_connection();
     }
