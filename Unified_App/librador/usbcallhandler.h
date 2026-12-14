@@ -352,6 +352,30 @@ private:
     static const int ISO6_MAX_SPREAD = 12;       // frames between the first and the last stream to start (5 measured)
     static const int ISO6_JUDGE_METAS = 24;      // metas a candidate alignment is judged on
     static const int ISO6_MISSES_TO_REALIGN = 8; // metas in a row that matched no frame
+    // Metas in a row that must match their frame at the expected lag for a
+    // stream to count as in step; until then a match at another lag is a
+    // miss (score_pending_meta).  Measured on 124 recorded stream starts
+    // that were out of step with both generators off, in Linux, Windows 10
+    // and Windows 11 VMs, each followed by a signal that showed which
+    // alignment was right, and on the same streams once they were in step:
+    //  - in step, 0.04% of metas fail to match at the expected lag, and
+    //    never two in a row, so a stream in step is proven 32 metas in;
+    //  - out of step with two bits of noise or more (gain x4 in every analog
+    //    mode, the multimeter at any gain), 50 to 97% fail, so 32 in a row
+    //    do not come, and eight failures in a row do: replayed on the
+    //    recordings, 52 of those 53 starts were sent to the search, which
+    //    took the right alignment every time, after 40 to 65 metas in most
+    //    modes (40 is the earliest the search has the history it needs) and
+    //    after about 200, at worst 930, in the two where a wrong alignment
+    //    explains half the metas (750 kS/s, and the scope with a logic
+    //    channel);
+    //  - out of step with one bit of noise in the two-channel, 750 kS/s and
+    //    scope-with-logic modes (gain x0.5), 18 to 26% fail, a wrong
+    //    alignment explains three metas in four, and the 24 metas a search
+    //    judges no longer decide.  Eight failures in a row came once in
+    //    those 27 starts; such a stream stays as it started until a signal
+    //    arrives, as it always did.
+    static const int ISO6_IN_STEP_TO_PROVE = 32;
     // The wide search (iso6_search_wide), for what the start-order one cannot
     // reach: any order within ISO6_ANY_ORDER_SLACK frames beyond that one's
     // reach either way, and start order with up to ISO6_WIDE_SPREAD frames
@@ -383,6 +407,8 @@ private:
     struct RecentMeta { uint64_t index; unsigned char c0, c1; };
     std::deque<RecentMeta> recent_meta;              // the last ISO6_HIST metas (iso6 and iso1)
     int meta_misses = 0;
+    int metas_in_step = 0;                       // in a row at the expected lag, while the stream is not yet proven
+    bool alignment_proven = false;               // the stream has been in step since it started (ISO6_IN_STEP_TO_PROVE)
     uint64_t aligned_from_frame = 0;             // first frame assembled after the last realignment
     bool iso6_realign_wanted = false;
     bool iso1_realign_wanted = false;

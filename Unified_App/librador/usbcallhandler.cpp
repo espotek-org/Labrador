@@ -276,6 +276,8 @@ void usbCallHandler::reset_alignment_state(){
     iso6_meta_begun = false;
     recent_meta.clear();
     meta_misses = 0;
+    metas_in_step = 0;
+    alignment_proven = false;
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
@@ -506,20 +508,43 @@ void usbCallHandler::score_pending_meta(){
         }
         if(matched){
             frames_ok++;
-            meta_misses = 0;
         } else if(any_candidate){
             frames_bad_checksum++;
+        } else {
+            frames_unvalidated++;
+        }
+        // Until a stream has shown it is in step, a match away from the
+        // expected lag is as much a miss as no match at all.  The checksum is
+        // an 8-bit XOR, which on a quiet input takes few values, so a stream
+        // assembled out of step still matches most of its metas somewhere in
+        // the window by chance.  (Every match used to count from the start.
+        // With both generators off, as after a firmware update, a stream that
+        // started out of step at gain x4 matched three metas in four that
+        // way, never missed eight in a row, and stayed out of step until a
+        // signal arrived, with 15 to 35% of its frames counted corrupt.)  A
+        // stream in step matches every meta at the expected lag, and
+        // ISO6_IN_STEP_TO_PROVE of them in a row prove it.  From then on its
+        // frames are known to be assembled right, a match at another lag
+        // means only that the pairing with the metas has slipped, which lag
+        // adoption (above) follows, and the stream is treated exactly as it
+        // always was.
+        const bool of_this_alignment = (long)p.index + meta_lag >= (long)aligned_from_frame;
+        if(!alignment_proven && any_candidate && of_this_alignment){
+            metas_in_step = (matched && hit_lag == 0) ? metas_in_step + 1 : 0;
+            if(metas_in_step >= ISO6_IN_STEP_TO_PROVE) alignment_proven = true;
+        }
+        const bool missed = any_candidate && (!matched || (hit_lag != 0 && !alignment_proven));
+        if(matched && !missed){
+            meta_misses = 0;
+        } else if(missed){
             // Ask the ingest loop for realign_iso6() rather than calling it
             // here: it drops packets, which notes frames, which re-enters
             // this function.  Metas describing frames assembled before the
             // last realignment don't count.
-            if((long)p.index + meta_lag >= (long)aligned_from_frame &&
-               ++meta_misses >= ISO6_MISSES_TO_REALIGN){
+            if(of_this_alignment && ++meta_misses >= ISO6_MISSES_TO_REALIGN){
                 if(active_transport == LABRADOR_TRANSPORT_ISO6) iso6_realign_wanted = true;
                 else if(active_transport == LABRADOR_TRANSPORT_ISO1) iso1_realign_wanted = true;
             }
-        } else {
-            frames_unvalidated++;
         }
         pending_meta.pop_front();
     }
