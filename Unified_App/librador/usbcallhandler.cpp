@@ -43,6 +43,7 @@ int max_not16 = 0, max_not32 = 0, max_miss16 = 0, max_miss32 = 0;
 unsigned char ring[32];             // bit 0: not at the expected lag; bit 1: a miss
 int ring_n = 0;
 unsigned long long judged = 0;
+long proven_at = -1;                // the meta at which the stream was proven in step
 void restart_windows(){
     run_not = run_miss = 0;
     ring_n = 0;
@@ -84,6 +85,7 @@ void end_stream(int transport){
     if(metas){
         LIBRADOR_LOG(LOG_DEBUG, "qa stream on transport %d: metas at the expected lag %llu, at another %llu, matched nothing %llu, no candidate %llu; %llu searches, %llu us\n",
             transport, lag0, off, miss, unvalidated, searches, search_us);
+        LIBRADOR_LOG(LOG_DEBUG, "qa stream proven in step at meta %ld\n", proven_at);
         LIBRADOR_LOG(LOG_DEBUG, "qa stream later life: %llu metas; longest run not at the expected lag %d, of misses %d; most not at the expected lag in 16 %d, in 32 %d; most misses in 16 %d, in 32 %d\n",
             judged, max_run_not, max_run_miss, max_not16, max_not32, max_miss16, max_miss32);
     }
@@ -119,6 +121,7 @@ void end_stream(int transport){
     max_not16 = max_not32 = max_miss16 = max_miss32 = 0;
     ring_n = 0;
     judged = 0;
+    proven_at = -1;
 }
 }
 void usbcallhandler_qa_record_stream(const char *prefix){
@@ -427,7 +430,9 @@ void usbCallHandler::reset_alignment_state(){
     }
     iso6_meta_begun = false;
     recent_meta.clear();
-    metas_out_of_step = 0;
+    meta_misses = 0;
+    metas_in_step = 0;
+    alignment_proven = false;
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
@@ -663,9 +668,8 @@ void usbCallHandler::score_pending_meta(){
                 s = {(uint64_t)hit_idx, true, g, p.counts, false};
             }
             // The lag the metas keep matching at is the lag: a session can
-            // settle one or two off with its frames assembled right.  Three
-            // metas in a row at the same lag move meta_lag there, before the
-            // stream would be sent to the alignment search (below).
+            // settle one off, and the metas then never miss, so realign_iso1/6
+            // never runs.
             if(hit_lag == 0){
                 off_lag_run = 0;
             } else if(off_lag_run > 0 && hit_lag == off_lag_last){
@@ -693,27 +697,36 @@ void usbCallHandler::score_pending_meta(){
         else qa_rec::unvalidated++;
         if((matched || any_candidate) && p.index >= 1000 && (long)p.index + meta_lag >= (long)aligned_from_frame)
             qa_rec::outcome(matched && hit_lag == 0, !matched);
-        // A stream is in step while its metas match their frames at the
-        // expected lag, and goes back to the alignment search when
-        // ISO6_OUT_OF_STEP_TO_REALIGN in a row did not.  A match at another
-        // lag counts against it as much as no match at all: the checksum is
+        // Until a stream has shown it is in step, a match away from the
+        // expected lag is as much a miss as no match at all.  The checksum is
         // an 8-bit XOR, which on a quiet input takes few values, so a stream
         // assembled out of step still matches most of its metas somewhere in
-        // the window by chance.  (Only a meta that matched nothing used to
-        // count.  With both generators off, as after a firmware update, a
-        // stream out of step at gain x4 matched three metas in four that
+        // the window by chance.  (Every match used to count from the start.
+        // With both generators off, as after a firmware update, a stream that
+        // started out of step at gain x4 matched three metas in four that
         // way, never missed eight in a row, and stayed out of step until a
-        // signal arrived, with 15 to 35% of its frames counted corrupt.)
-        // Metas describing frames assembled before the last realignment say
-        // nothing about this one and are left out, as are those with no
-        // frame to compare.
-        if(any_candidate && (long)p.index + meta_lag >= (long)aligned_from_frame){
-            if(matched && hit_lag == 0){
-                metas_out_of_step = 0;
-            } else if(++metas_out_of_step >= ISO6_OUT_OF_STEP_TO_REALIGN){
-                // Ask the ingest loop for realign_iso6() rather than calling
-                // it here: it drops packets, which notes frames, which
-                // re-enters this function.
+        // signal arrived, with 15 to 35% of its frames counted corrupt.)  A
+        // stream in step matches every meta at the expected lag, and
+        // ISO6_IN_STEP_TO_PROVE of them in a row prove it.  From then on its
+        // frames are known to be assembled right, a match at another lag
+        // means only that the pairing with the metas has slipped, which lag
+        // adoption (above) follows, and the stream is treated exactly as it
+        // always was.
+        const bool of_this_alignment = (long)p.index + meta_lag >= (long)aligned_from_frame;
+        if(!alignment_proven && any_candidate && of_this_alignment){
+            metas_in_step = (matched && hit_lag == 0) ? metas_in_step + 1 : 0;
+            if(metas_in_step >= ISO6_IN_STEP_TO_PROVE) alignment_proven = true;
+        }
+        if(alignment_proven && qa_rec::proven_at < 0) qa_rec::proven_at = (long)p.index;   // QA only
+        const bool missed = any_candidate && (!matched || (hit_lag != 0 && !alignment_proven));
+        if(matched && !missed){
+            meta_misses = 0;
+        } else if(missed){
+            // Ask the ingest loop for realign_iso6() rather than calling it
+            // here: it drops packets, which notes frames, which re-enters
+            // this function.  Metas describing frames assembled before the
+            // last realignment don't count.
+            if(of_this_alignment && ++meta_misses >= ISO6_MISSES_TO_REALIGN){
                 if(active_transport == LABRADOR_TRANSPORT_ISO6) iso6_realign_wanted = true;
                 else if(active_transport == LABRADOR_TRANSPORT_ISO1) iso1_realign_wanted = true;
                 qa_rec::event("trigger %llu", (unsigned long long)p.index);
@@ -873,7 +886,7 @@ int iso6_search_wide(const short *hist, int hist_len, const std::vector<Iso6Meta
 // about 6% of metas, the right one 99%.
 void usbCallHandler::realign_iso6(){
     iso6_realign_wanted = false;
-    metas_out_of_step = 0;
+    meta_misses = 0;
     const auto search_start = std::chrono::steady_clock::now();
     const int n_ep = AIO_EP_ISO6_COUNT;
     // A meta with index j is checked against packet j + lag + shift[k] of
@@ -893,7 +906,7 @@ void usbCallHandler::realign_iso6(){
         }
         if(in_history) judge.push_back(*it);
     }
-    if((int)judge.size() < ISO6_JUDGE_METAS) return;   // too early; tried again when the trigger next fires
+    if((int)judge.size() < ISO6_JUDGE_METAS) return;   // too early; tried again after more misses
     const int allowed_misses = ISO6_JUDGE_METAS / 10;
     int best_hits = -1;
     long best_lag = 0;
@@ -1040,7 +1053,7 @@ void usbCallHandler::realign_iso6(){
 // ring match it.
 void usbCallHandler::realign_iso1(){
     iso1_realign_wanted = false;
-    metas_out_of_step = 0;
+    meta_misses = 0;
     const int allowed_misses = ISO6_JUDGE_METAS / 10;
     int best_hits = -1;
     long best_lag = meta_lag;
