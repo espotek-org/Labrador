@@ -1176,14 +1176,19 @@ std::atomic<uint32_t> g_ctrl_req_counts[256];
 // start creates them (start_stream_threads) and teardown_connection() ends
 // them (stop_stream_threads).  Each stream used to create both and join both
 // when it stopped, so every mode change, which stops the stream and starts it
-// again, created and joined two threads.  On Windows that is where mode
-// changes lost their time: in one Windows 11 soak on the QA rig, 44 of 2,072
-// joins took over a second after the thread's function had returned (up to
-// 6.7 s) and 16 of 1,963 new threads ran their first statement over a second
-// after being created (up to 7.0 s), against none over 0.01 s on Linux and
-// macOS.  A stream whose threads had not started within two seconds delivered
-// no samples, which is the "sample stream stalled" of the December 2026
-// exploration campaign (finding F9).
+// again, created and joined two threads.  That is where mode changes lose
+// their time when the app's threads are short of CPU.  The QA rig's Windows
+// guests showed it while the rig launched the app at Below Normal priority
+// (its scheduled task's default) on two virtual CPUs that are never idle: in
+// one Windows 11 soak, 44 of 2,072 joins took over a second after the
+// thread's function had returned (up to 6.7 s) and 16 of 1,963 new threads
+// ran their first statement over a second after being created (up to 7.0 s),
+// against none over 0.01 s on Linux and macOS.  A stream whose threads had not
+// started within two seconds delivered no samples, which is the "sample
+// stream stalled" of the December 2026 exploration campaign (finding F9).
+// With the process switched to Normal priority inside the same session,
+// thread starts and exits of over 0.4 s fell from 78 to 1 on that guest, so
+// this is about a machine whose CPU is the bottleneck, not about Windows.
 void usbCallHandler::usb_event_function(libusb_context *ctx){
     LIBRADOR_LOG(LOG_DEBUG, "USB event thread spawned\n");
     raise_usb_thread_priority(SDL_THREAD_PRIORITY_TIME_CRITICAL, "USB event");
