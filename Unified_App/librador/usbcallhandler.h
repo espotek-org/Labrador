@@ -96,7 +96,7 @@ extern "C"
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0010
+#define EXPECTED_FIRMWARE_VERSION 0x0011
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
