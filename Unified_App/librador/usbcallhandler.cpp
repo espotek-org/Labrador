@@ -715,7 +715,8 @@ void usbCallHandler::score_pending_meta(){
             if(metas_in_step >= ISO6_IN_STEP_TO_PROVE) alignment_proven = true;
         }
         if(alignment_proven && qa_rec::proven_at < 0) qa_rec::proven_at = (long)p.index;   // QA only
-        const bool missed = any_candidate && (!matched || (hit_lag != 0 && !alignment_proven));
+        // QA comparison build: the trigger as before PR #515 (a miss is a meta that matched nothing); the proof is still tracked for the log line.
+        const bool missed = any_candidate && !matched;
         if(matched && !missed){
             meta_misses = 0;
         } else if(missed){
