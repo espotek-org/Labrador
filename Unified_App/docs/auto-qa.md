@@ -239,6 +239,7 @@ after the target repairs that.
 | `ui.keys.gain_up_down` | the down key, eight times, takes the board's scope gain to 0.5x; the up key, eight times, to 64x; four downs to 4x; then both inputs as above |
 | `ui.firmware.update_dialog_from_0x0007` | with the app's USB off, the board is flashed to firmware 0x0007 as in the round trip (skipped when the board stores calibration); USB on, as when the board is plugged in; the app's "Flash Firmware" dialog opens, stays open 3 s, and Yes is pressed; librador must still be connected to the board then (#507: a stalled request to the old firmware had dropped it), the update must return 0, and the app must stream from the bundled firmware within 20 s |
 | `ui.firmware.generators_after_update` | the same update, then both inputs as in `ui.keys.esc_reconnects`: the generators the app shows as on are on |
+| `ui.firmware.reflash_after_cancel` | the board is flashed to firmware 0x0007 and met the same way, and Cancel is pressed in the dialog; 5 s later the app must show the board as needing a firmware update and not as connected, librador must still hold it, and Device > Reflash firmware must be offered (a screenshot of the window is saved); the reflash is then started as the menu item starts it, Yes is pressed, the update must return 0, the app must stream from the bundled firmware within 20 s, and both inputs are measured as in `ui.keys.esc_reconnects` |
 
 Their frequency and swing limits are wide on purpose: they check that what the
 user did reached the board, and the hardware tests judge the generators'

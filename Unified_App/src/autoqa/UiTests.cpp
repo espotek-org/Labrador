@@ -2,6 +2,7 @@
 
 #include "app/App.h"
 #include "autoqa/HwTests.h"
+#include "autoqa/Png.h"
 
 #include "SignalStats.h"
 #include "librador.h"
@@ -369,6 +370,111 @@ UiTest firmwareUpdateDialog(bool generators)
     return t;
 }
 
+// The window as the app draws it, saved with the test's results: one step asks for the
+// capture and the next takes it, since a frame is captured after it has been rendered.
+std::vector<UiStep> screenshot(const std::string& name, const std::string& caption)
+{
+    return {
+        once("ask for a capture of the window", [](App& app, TestContext&) { app.requestFrameCapture(); }),
+        frameStep("the capture of the window", 5,
+                  [name, caption](App& app, TestContext& ctx) {
+                      int w = 0, h = 0;
+                      std::vector<unsigned char> rgb;
+                      if (!app.takeFrameCapture(&w, &h, &rgb))
+                          return false;
+                      const std::string png = ctx.file("screenshots", name + ".png");
+                      writePngRgb(ctx.absolute(png), w, h, rgb);
+                      ctx.artifact(png, "png", caption);
+                      return true;
+                  }),
+    };
+}
+
+// #507: the user cancels the update dialog of a board on old firmware. The app must go on
+// showing that board as one that needs an update, leave it alone, and still offer Device >
+// Reflash firmware, which then updates it. (With the app connected only to boards on the
+// bundled firmware, such a board was shown as absent and the menu item was disabled.)
+UiTest firmwareReflashAfterCancel()
+{
+    UiTest t;
+    t.steps = concat(desktopStreaming(), {
+        once("switch the app's USB off", [](App& app, TestContext&) { app.disableUsb(); }),
+        holdFor("the app drawing without a board", 0.5),
+        workerStep("take the board down to firmware 0x0007", [](TestContext& ctx) { flashFirmware0007(ctx); }),
+        once("switch the app's USB on, as when the board is plugged in", [](App& app, TestContext&) { app.enableUsb(); }),
+        waitFor("the app's firmware dialog for the board on 0x0007", 20,
+                [](App&) { return dialogOpen(FIRMWARE_DIALOG); }),
+        holdFor("the dialog open while the user reads it", 1),
+        once("press Cancel", [](App&, TestContext&) { pressButton(FIRMWARE_DIALOG, " Cancel "); }),
+        waitFor("the dialog closed", 5, [](App&) { return !dialogOpen(FIRMWARE_DIALOG); }),
+        // Long enough for a request the board's old firmware would stall to have dropped
+        // librador's connection, which is how #507 lost the board.
+        holdFor("the app left with the board it was told not to update", 5),
+        once("read what the app makes of the board",
+             [](App& app, TestContext& ctx) {
+                 ctx.measure("the app shows the board as needing a firmware update (1: yes)", "",
+                             app.boardNeedsFirmware() ? 1 : 0, 1, 1, 1);
+                 ctx.measure("the instruments are connected to the board (0: no)", "", app.isConnected() ? 1 : 0, 0, 0, 0);
+                 ctx.measure("librador still holds the board 5 s after Cancel (1: yes)", "",
+                             librador_is_connected() ? 1 : 0, 1, 1, 1);
+                 ctx.measureText("firmware the app reads from the board",
+                                 version(librador_get_device_firmware_version(), librador_get_device_firmware_variant()),
+                                 version(7, 2));
+                 ctx.measure("Device > Reflash firmware is offered (1: yes)", "", app.canReflashFirmware() ? 1 : 0, 1, 1,
+                             1);
+             }),
+    });
+    t.steps = concat(t.steps, screenshot("ui.firmware.reflash_after_cancel.needs_update",
+                                         "The desktop layout with a board on firmware 0x0007 whose update was cancelled"));
+    t.steps = concat(t.steps, {
+        // What Device > Reflash firmware does when it is chosen (it is drawn enabled by
+        // App::canReflashFirmware(), measured above).
+        once("choose Device > Reflash firmware",
+             [](App& app, TestContext& ctx) {
+                 if (!app.canReflashFirmware())
+                     ctx.fail("Device > Reflash firmware is disabled for the board on 0x0007");
+                 app.requestFirmwareReflash();
+             }),
+        waitFor("the firmware dialog opened from the menu", 5, [](App&) { return dialogOpen(FIRMWARE_DIALOG); }),
+        holdFor("the dialog open while the user reads it", 1),
+        once("press Yes", [](App&, TestContext&) { pressButton(FIRMWARE_DIALOG, " Yes "); }),
+        waitFor("the flash starting", 5, [](App& app) { return app.isFlashing(); }),
+        waitFor("the flash finishing", 150, [](App& app) { return !app.isFlashing() && app.flashFinished(); }),
+        once("read the dialog's result and press OK",
+             [](App& app, TestContext& ctx) {
+                 ctx.measure("update result in the dialog (0: updated and connected)", "", app.flashResult(), 0, 0, 0);
+                 if (app.flashResult() != 0)
+                     ctx.fail("the firmware dialog's update failed with code " + std::to_string(app.flashResult()));
+                 pressButton(FIRMWARE_DIALOG, " OK ");
+             }),
+        waitFor("the dialog closed", 5, [](App&) { return !dialogOpen(FIRMWARE_DIALOG); }),
+        waitFor("the app connected and streaming again", 20, streaming),
+        once("read the board's firmware",
+             [](App& app, TestContext& ctx) {
+                 ctx.measureText("firmware after the update",
+                                 version(librador_get_device_firmware_version(), librador_get_device_firmware_variant()),
+                                 version(EXPECTED_FIRMWARE_VERSION, DEFINED_EXPECTED_VARIANT));
+                 ctx.measure("the app still shows the board as needing an update (0: no)", "",
+                             app.boardNeedsFirmware() ? 1 : 0, 0, 0, 0);
+             }),
+        holdFor("the stream settling", 1.5),
+    });
+    t.steps = concat(t.steps, measureGenerators("after the reflash"));
+    t.cleanup = {
+        once("switch the app's USB on", [](App& app, TestContext&) { app.enableUsb(); }),
+        waitFor("any flash the dialog started to finish", 180, [](App& app) { return !app.isFlashing(); }),
+        frameStep("the firmware dialog closed", 5,
+                  [](App& app, TestContext&) {
+                      if (!dialogOpen(FIRMWARE_DIALOG))
+                          return true;
+                      pressButton(FIRMWARE_DIALOG, app.flashFinished() ? " OK " : " Cancel ");
+                      return false;
+                  }),
+        workerStep("leave the board on the bundled firmware", [](TestContext& ctx) { leaveBoardOnBundledFirmware(ctx); }),
+    };
+    return t;
+}
+
 struct UiTestDef
 {
     TestSpec spec;
@@ -400,6 +506,11 @@ std::vector<UiTestDef> definitions()
           "shows them making",
           board, {}},
          [] { return firmwareUpdateDialog(true); }},
+        {{"ui.firmware.reflash_after_cancel", "ui",
+          "A board on firmware 0x0007 whose update dialog was cancelled is shown as needing an update, is left "
+          "alone, and is updated by Device > Reflash firmware (#507)",
+          board, {}},
+         firmwareReflashAfterCancel},
     };
 }
 } // namespace
