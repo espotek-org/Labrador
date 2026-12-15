@@ -132,34 +132,34 @@ static volatile unsigned char meta_prev_tags;
 static volatile unsigned char meta_prev_valid = 0;
 volatile unsigned char aio_dbg[8];
 
-//EXPERIMENT (firmware 0x0012, not for release): the iso frame checksum is a
-//rotating XOR, c = rol(c, 1) ^ byte over the frame's bytes in the order the
-//host receives them.  The plain XOR took two values on a quiet input (an
-//even number of equal bytes cancels), which left the host one bit a frame to
-//align the six iso6 streams by.  Five bytes a pass: each byte is one bus
-//read and three free cycles, and the pass ends in three more, so no run of
-//bus cycles comes near what a generator's DMA channel can wait out (see
-//BUS_GAP in globals.h).
-//The loop is written out in assembly so that its timing is the same in
-//every build: 5 cycles a byte (rotate 2, read 2, XOR 1) and 3 to close the
-//pass, 28 cycles for five bytes.
-static unsigned char aio_csum_run(volatile unsigned char *p, unsigned char passes, unsigned char c)
+//EXPERIMENT (firmware 0x0013, not for release): the iso frame checksum is
+//the low byte of the CRC-16 (polynomial 0x1021, start 0) of the frame's bytes
+//in the order the host receives them, computed by the XMEGA's CRC unit
+//through its I/O interface.  The plain XOR took two values on a quiet input
+//(an even number of equal bytes cancels), which left the host one bit a
+//frame to align the six iso6 streams by.
+//
+//The loop is written out in assembly so that its timing is the same in every
+//build: 4 cycles a byte (read 2, write to the CRC unit 2) and 3 to close the
+//pass, 23 cycles for five bytes.  Those five bytes are 20 bus cycles in a
+//row, which is why a pass is not longer: a generator's DMA channel can wait
+//out about 24 (see BUS_GAP in globals.h).
+static void aio_crc_run(volatile unsigned char *p, unsigned char passes)
 {
 	unsigned char t;
 	__asm__ __volatile__ (
 		"1:\n\t"
-		"lsl %[c]\n\t" "adc %[c], __zero_reg__\n\t" "ld %[t], %a[p]+\n\t" "eor %[c], %[t]\n\t"
-		"lsl %[c]\n\t" "adc %[c], __zero_reg__\n\t" "ld %[t], %a[p]+\n\t" "eor %[c], %[t]\n\t"
-		"lsl %[c]\n\t" "adc %[c], __zero_reg__\n\t" "ld %[t], %a[p]+\n\t" "eor %[c], %[t]\n\t"
-		"lsl %[c]\n\t" "adc %[c], __zero_reg__\n\t" "ld %[t], %a[p]+\n\t" "eor %[c], %[t]\n\t"
-		"lsl %[c]\n\t" "adc %[c], __zero_reg__\n\t" "ld %[t], %a[p]+\n\t" "eor %[c], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
 		"dec %[n]\n\t"
 		"brne 1b\n\t"
-		: [c] "+r" (c), [p] "+e" (p), [n] "+r" (passes), [t] "=&r" (t)
-		:
+		: [p] "+e" (p), [n] "+r" (passes), [t] "=&r" (t)
+		: [din] "i" (&CRC.DATAIN)
 		: "memory"
 	);
-	return c;
 }
 
 static unsigned char aio_frame_csum(unsigned char state)
@@ -173,13 +173,17 @@ static unsigned char aio_frame_csum(unsigned char state)
 	//frame was armed from, the host can match it, and a frame overwritten
 	//mid-flight by the ADC/DMA loop matches neither.
 	unsigned char c;
+	CRC.CTRL = CRC_RESET_RESET0_gc;
+	CRC.CTRL = CRC_SOURCE_IO_gc;
 	if((active_transport == TRANSPORT_ISO6) && (global_mode < 5)){
-		c = aio_csum_run(&isoBuf[state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5, 0);
-		c = aio_csum_run(&isoBuf[PACKET_SIZE + state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5, c);
+		aio_crc_run(&isoBuf[state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5);
+		aio_crc_run(&isoBuf[PACKET_SIZE + state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5);
 	}
 	else{
-		c = aio_csum_run(&isoBuf[state * PACKET_SIZE], PACKET_SIZE / 5, 0);
+		aio_crc_run(&isoBuf[state * PACKET_SIZE], PACKET_SIZE / 5);
 	}
+	c = CRC.CHECKSUM0;
+	CRC.STATUS = CRC_BUSY_bm;
 	return c;
 }
 #endif
