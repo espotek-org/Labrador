@@ -496,6 +496,11 @@ void LowResFrontend::renderRail(App& app, float width)
             col = ImVec4(0.1f, 0.9f, 0.2f, 1.0f);
             txt = "USB OK";
         }
+        else if (app.boardNeedsFirmware())
+        {
+            col = ImVec4(1.0f, 0.6f, 0.1f, 1.0f);
+            txt = "UPDATE";
+        }
         else if (app.bootloaderSeen())
         {
             col = ImVec4(1.0f, 0.6f, 0.1f, 1.0f);
@@ -1114,6 +1119,9 @@ void LowResFrontend::renderMenuScreen(App& app)
                 librador_get_device_firmware_version(), librador_get_device_firmware_variant());
         else if (app.isFlashing())
             snprintf(status, sizeof status, "Firmware update in progress");
+        else if (app.boardNeedsFirmware())
+            snprintf(status, sizeof status, "Firmware %hu.%hhu needs updating",
+                librador_get_device_firmware_version(), librador_get_device_firmware_variant());
         else
             snprintf(status, sizeof status, "No Labrador board detected");
         PushTouchFont(0.75f);
@@ -1241,7 +1249,7 @@ void LowResFrontend::renderMenuScreen(App& app)
         // "Reflash"/"Quit" in the ids keeps these on the QA fuzz blacklist.
         TouchOpts reflash;
         reflash.sub = "stock 7.2";
-        reflash.enabled = app.isConnected() && !app.isFlashing();
+        reflash.enabled = app.canReflashFirmware();
         if (TouchButton("Reflash firmware", "REFLASH FIRMWARE", ImVec2(cw, row_h), reflash))
             app.requestFirmwareReflash();
         ImGui::SameLine();
