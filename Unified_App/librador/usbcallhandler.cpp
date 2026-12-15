@@ -1758,7 +1758,10 @@ std::vector<double> * usbCallHandler::getMany_singleBit(int channel, int numToGe
         if(channel == 2) 
         {
             int delay_including_trigger;
-            if(internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
+            // A paused CH2 is read as it was frozen, without CH1's trigger delay, as a paused
+            // channel is in the two-channel mode: that delay changes every frame, and with it
+            // the frozen record was drawn at an offset that kept moving.
+            if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && !internal_o1_buffer_375_CHB->getPaused()) {
                 bool single_shot_reached = false;
                 int trigger_delay = 0;
                 delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
