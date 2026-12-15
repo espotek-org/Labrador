@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 
@@ -160,9 +161,26 @@ std::vector<UiStep> measureGenerators(const std::string& when)
         holdFor("a fresh window of samples", CAPTURE_S + 0.15),
         once("measure both inputs " + when,
              [lost_before, when](App&, TestContext& ctx) {
-                 const double lsb = scopeLsbVolts(librador_get_oscilloscope_gain());
-                 const ChannelStats ch1 = analyseChannel(appSamples(1, CAPTURE_S), SAMPLE_RATE_HZ, lsb);
-                 const ChannelStats ch2 = analyseChannel(appSamples(2, CAPTURE_S), SAMPLE_RATE_HZ, lsb);
+                 const double gain = librador_get_oscilloscope_gain();
+                 const double lsb = scopeLsbVolts(gain);
+                 const std::vector<double> v1 = appSamples(1, CAPTURE_S), v2 = appSamples(2, CAPTURE_S);
+                 // Kept with the results: a failed swing or frequency can only be explained
+                 // from the samples it was judged on.
+                 std::string name = when;
+                 std::replace(name.begin(), name.end(), ' ', '_');
+                 const std::string csv = ctx.file("captures", "ui_" + name + ".csv");
+                 {
+                     std::ofstream out(ctx.absolute(csv), std::ios::binary | std::ios::trunc);
+                     out << "sample,ch1_V,ch2_V\n";
+                     for (size_t i = 0; i < std::min(v1.size(), v2.size()); i++)
+                         out << i << ',' << v1[i] << ',' << v2[i] << '\n';
+                     if (!out)
+                         throw std::runtime_error("writing " + csv + " failed");
+                 }
+                 ctx.artifact(csv, "csv", when + ": both inputs, newest sample first as librador returns them, gain " +
+                                              text(gain) + "x");
+                 const ChannelStats ch1 = analyseChannel(v1, SAMPLE_RATE_HZ, lsb);
+                 const ChannelStats ch2 = analyseChannel(v2, SAMPLE_RATE_HZ, lsb);
                  ctx.measure(when + ": USB frames lost or corrupt while the samples arrived", "",
                              static_cast<double>(framesLostOrCorrupt() - *lost_before), 0, std::nullopt, 0);
                  const struct
