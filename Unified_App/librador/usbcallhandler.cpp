@@ -2355,10 +2355,11 @@ int usbCallHandler::set_digital_state(uint8_t digState){
 // (Windows error 170) and a 31-round-trip run 108,000, where a run with the
 // stream stopped first logged at most two.
 int usbCallHandler::reset_device(bool goToBootloader){
-    {
-        std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
-        stop_streaming();
-    }
+    // The lock is held until the request has gone out: a mode change waiting
+    // for it (set_device_mode) would otherwise take it between the stop and
+    // the request and start the stream again.
+    std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+    stop_streaming();
     LIBRADOR_LOG(LOG_DEBUG, "resetting device: unimportant error LIBUSB_ERROR_NO_DEVICE for send_control_transfer expected"); // only if goToBootloader?
     send_control_transfer_with_error_checks(0x40, 0xa7, (goToBootloader ? 1 : 0), 0, 0, nullptr);
     return 0;
