@@ -2355,7 +2355,41 @@ int usbCallHandler::set_digital_state(uint8_t digState){
     return 0;
 }
 
+// The reset request (0xa7): the board restarts at once, into its firmware or
+// into its bootloader, and leaves the bus without answering.  This is the one
+// place that sends it, for the firmware flash on desktop and on Android and
+// for the two API calls, and the rule lives here: a board is never asked to
+// reset while its stream is running.  The stream is stopped first, as at a
+// mode change, so its transfers are back and its alt setting is deselected
+// when the board vanishes, and the connection stays open for the caller to
+// end.
+//
+// A streaming board that vanished upset the Windows guests of the QA rig.
+// Windows 11's xHCI driver logged, for each of an iso6 stream's seven
+// endpoints, event 50 of Microsoft-Windows-USB-USBXHCI ("The xHCI stop
+// endpoint command returned an unhandled completion code", recovery action
+// Reset) and reset the whole controller: in 25 of 25 flash round trips with
+// the request sent to a running stream, and in none of 59 with the stream
+// stopped first.  That reset mostly recovers in a second or two.  On a busy
+// guest it took over 20 s, longer than a flash waits for the bootloader, and
+// in 5 of 229 round trips on Windows 10 and 11 it never recovered: the
+// controller was left with problem code 43 and the guest listed no USB device
+// until it was powered off, with the board in its bootloader (4 of 207 with
+// the app at Below Normal priority, 1 of 22 at Normal; 0 of 118 with the
+// stream stopped first, at Normal).  All of this is VMware's virtual xHCI
+// controller under Microsoft's driver; a real controller was not tested.
+//
+// The request used to go out with the stream still running.  The transfers
+// still queued then failed as the board left and were resubmitted as they
+// failed: single round trips logged 13,000 to 87,000 failed transfers
+// (Windows error 170) and a 31-round-trip run 108,000, where a run with the
+// stream stopped first logged at most two.
 int usbCallHandler::reset_device(bool goToBootloader){
+    // The lock is held until the request has gone out: a mode change waiting
+    // for it (set_device_mode) would otherwise take it between the stop and
+    // the request and start the stream again.
+    std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+    stop_streaming();
     LIBRADOR_LOG(LOG_DEBUG, "resetting device: unimportant error LIBUSB_ERROR_NO_DEVICE for send_control_transfer expected"); // only if goToBootloader?
     send_control_transfer_with_error_checks(0x40, 0xa7, (goToBootloader ? 1 : 0), 0, 0, nullptr);
     return 0;
