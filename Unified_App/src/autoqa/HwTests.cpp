@@ -1411,9 +1411,23 @@ void Suite::pauseScopeLogic(TestContext& ctx, double hz)
     setViewTrigger(1, false);
     viewFrames(ctx, 10, {1, 2}, true, last);
     setPauseBox(2, true);
+    last[1].clear(); // from here on CH2's samples are its frozen record
     held = viewFrames(ctx, PAUSE_FRAMES, {2}, true, last);
     measureCount(ctx, "trigger on CH1, CH2 read: frames after which CH2 was still paused" + of, held.paused[1],
                  PAUSE_FRAMES);
+    // The frozen record must also be drawn in the same place every frame: CH1's trigger delay,
+    // which changes from frame to frame, is not applied to a paused CH2. A record with no edge
+    // in it looks the same wherever it is drawn, so on a rig with nothing wired to the logic
+    // input there is nothing to judge, and the measurement says so.
+    const bool has_edges = *std::min_element(last[1].begin(), last[1].end()) !=
+                           *std::max_element(last[1].begin(), last[1].end());
+    const std::string moved = "trigger on CH1, CH2 read: frames in which CH2's frozen samples moved (of " +
+                              std::to_string(PAUSE_FRAMES - 1) + ")";
+    if (has_edges)
+        measureCount(ctx, moved, held.changed[1], 0);
+    else
+        ctx.measure(moved + ", not judged: the logic input shows no edges, so nothing could be seen to move", "",
+                    held.changed[1]);
 
     // a single shot on CH1
     resetView();
