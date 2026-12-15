@@ -1,4 +1,5 @@
 #include "usbcallhandler.h"
+#include "frame_csum.h"
 #if defined(_WIN32) && (!defined(LIBUSB_API_VERSION) || LIBUSB_API_VERSION < 0x0100010C)
 #error "Windows builds need libusb_endpoint_set_raw_io(), from libusb 1.0.30 or later (the bundled copy)"
 #endif
@@ -458,7 +459,7 @@ void usbCallHandler::get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint6
 void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
     if(length == ISO_PACKET_SIZE){
         queue_iso_frame(data);
-        note_frame_csum(xor_csum_750(data), true);
+        note_frame_csum(frame_csum::iso_frame_csum(data), true);
     } else {
         // Device skipped this frame (or partial) - hole in the stream.
         queue_iso_frame(nullptr);
@@ -484,9 +485,7 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
     if(iso6_raw_n[ep_index] < ISO6_RAW){
         short v = length == 0 ? -1 : -2;
         if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
-            unsigned char c = 0;
-            for(int i = 0; i < length; i++) c ^= data[i];
-            v = c;
+            v = frame_csum::iso_slice_csum(data, ep_index);
         }
         iso6_raw[ep_index][iso6_raw_n[ep_index]++] = v;
         if(iso6_raw_dump_wanted && ep_index == AIO_EP_ISO6_COUNT - 1 && iso6_raw_n[ep_index] == ISO6_RAW) dump_iso6_raw();
@@ -497,8 +496,9 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
     }
     const uint64_t n = iso6_received[ep_index]++;
     if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
-        unsigned char c = 0;
-        for(int i = 0; i < length; i++) c ^= data[i];
+        // This slice's share of its frame's checksum (frame_csum.h): the XOR
+        // of a frame's six is what its meta carries.
+        const unsigned char c = frame_csum::iso_slice_csum(data, ep_index);
         iso6_hist[ep_index][n % ISO6_HIST] = c;
         if(!qa_rec::prefix.empty() && qa_rec::ep[ep_index].size() < qa_rec::MAX) qa_rec::ep[ep_index].push_back(c);
     } else {
@@ -560,7 +560,7 @@ void usbCallHandler::drain_iso6_queues(){
         }
         if(complete){
             queue_iso_frame(frame);
-            note_frame_csum(xor_csum_750(frame), true);
+            note_frame_csum(frame_csum::iso_frame_csum(frame), true);
         } else {
             queue_iso_frame(nullptr);
             note_frame_csum(0, false);
