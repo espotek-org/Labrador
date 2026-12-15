@@ -11,7 +11,7 @@ public:
 
 	PSUControl(std::string label, ImVec2 size, const float* borderColor)
 	    : ControlWidget(label, size, borderColor)
-	    , voltage(4.5f) // Default voltage: the supply's minimum (safe default)
+	    , voltage(static_cast<float>(LIBRADOR_PSU_MIN_V)) // Default voltage: the supply's minimum (safe default)
 	{}
 
 	/// <summary>
@@ -22,7 +22,8 @@ public:
 		ImGui::Dummy(ImVec2(0.0f, 5.0f));
 		ImGui::Text("Voltage");
 		ImGui::SameLine();
-		ImGui::SliderFloat("##voltage", &voltage, 4.5f, 11.0f, "%.1f V");
+		ImGui::SliderFloat("##voltage", &voltage, static_cast<float>(LIBRADOR_PSU_MIN_V),
+		    static_cast<float>(LIBRADOR_PSU_MAX_V), "%.1f V");
 	}
 
 	/// <summary>
