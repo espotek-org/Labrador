@@ -101,7 +101,7 @@ constexpr double LIBRADOR_PSU_MAX_V = 11.0;
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0010
+#define EXPECTED_FIRMWARE_VERSION 0x0012
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
@@ -323,7 +323,8 @@ private:
     // checksum history and the checksum ring below are sized from it.
     static const int ISO_INFLIGHT_FRAMES = NUM_FUTURE_CTX * ISO_PACKETS_PER_CTX;
     // Recent reassembled-frame checksums for meta (lag-1) pairing:
-    // ring indexed by frame counter, holds the XOR of each 750-byte frame.
+    // ring indexed by frame counter, holds each 750-byte frame's checksum
+    // (frame_csum.h).
     // Must exceed the largest frame backlog between a data URB completion
     // and the matching meta URB completion, either way round (metas are
     // scored early once half the ring's worth are waiting): 128 frames
@@ -361,10 +362,28 @@ private:
     static const int ISO6_MAX_SPREAD = 12;       // frames between the first and the last stream to start (5 measured)
     static const int ISO6_JUDGE_METAS = 24;      // metas a candidate alignment is judged on
     static const int ISO6_MISSES_TO_REALIGN = 8; // metas in a row that matched no frame
-    static const int ISO6_ANY_ORDER_SLACK = 4;   // frames the any-order search reaches beyond the start-order one
-    static const int ISO6_ANY_ORDER_BACKOFF = 1000; // metas (about 1 s) after an any-order search that failed
-    uint64_t iso6_any_order_after = 0;           // meta index before which no any-order search runs
-    short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // XOR of packet n at [n % ISO6_HIST], -1 if not a full slice
+    // The wide search (iso6_search_wide), for what the start-order one cannot
+    // reach: any order within ISO6_ANY_ORDER_SLACK frames beyond that one's
+    // reach either way, and start order with up to ISO6_WIDE_SPREAD frames
+    // between the first and the last stream to start.
+    static const int ISO6_ANY_ORDER_SLACK = 4;
+    static const int ISO6_WIDE_SPREAD = 48;      // 45 measured (Windows 10 VM)
+    static const int ISO6_WIDE_BACKOFF = 1000;   // metas (about 1 s) after a wide search that failed
+    // Metas a new stream gets before a wide search that fails restarts its
+    // transfers.  Of 8 starts in a Windows 10 VM whose first wide search
+    // failed (99 packets in), 5 had an alignment within reach that held from
+    // 33 to 132 packets later.
+    static const int ISO6_WIDE_SETTLE = 8 * ISO_PACKETS_PER_CTX;
+    // Candidates the wide search may judge before it gives up.  Checksums
+    // that differ from slice to slice leave it from a hundred to judge to,
+    // on a clean 830 Hz sine, 104,000; a stream whose slices nearly all share
+    // a few checksums (a logic mode's square wave, and the bytes its unused
+    // channel leaves in the buffer) left the any-order part alone up to 429
+    // million, with the ingest thread inside the search for up to 60 s and
+    // no frame assembled meanwhile.
+    static const long ISO6_WIDE_MAX_CANDIDATES = 400000;
+    uint64_t iso6_wide_after = 0;                // meta index before which no wide search runs
+    short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // checksum share of packet n (frame_csum.h) at [n % ISO6_HIST], -1 if not a full slice
     uint64_t iso6_received[MAX_DATA_ENDPOINTS];      // packets received per endpoint
     uint64_t iso6_skip[MAX_DATA_ENDPOINTS];          // packets to drop on arrival to reach the new alignment
     // Whether each stream has delivered a packet with something in it since
@@ -401,7 +420,9 @@ private:
     std::mutex ingest_mutex;
     std::condition_variable ingest_cv;
     std::thread *ingest_thread = nullptr;
-    bool ingest_stop = false;
+    bool ingest_stop = false;               // the connection is ending: leave once the queue is empty
+    bool ingest_busy = false;               // a batch is being worked through (under ingest_mutex)
+    std::condition_variable ingest_idle_cv; // the queue is empty and no batch is being worked through
     void ingest_thread_function();
     void queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned char *data, int length);
 
@@ -455,7 +476,15 @@ private:
     uint64_t last_matched_index = 0;
     void queue_iso_frame(const unsigned char *frame750);  // nullptr: a lost frame
     void flush_iso_frames(bool all);
-    std::thread *iso_polling_thread = nullptr;
+    // Handles libusb's events for the connection (usb_event_function).
+    std::thread *usb_event_thread = nullptr;
+    std::atomic<bool> usb_event_thread_stop = false;
+    void usb_event_function(libusb_context *ctx);
+    void start_stream_threads();
+    void stop_stream_threads();
+    // A stream's transfers are allocated: from setup_usb_iso() until
+    // stop_streaming() has seen them all back and freed them.
+    bool stream_exists = false;
     std::thread *daq_thread = nullptr;
     //Control Vars
     uint8_t fGenTriple = 0;
@@ -526,11 +555,29 @@ private:
     std::atomic<bool> iso6_resync_wanted{false};
     int iso6_resync_held = 0;
     void hold_for_resync();
-    void iso_polling_function(libusb_context *ctx);
 
 
     std::atomic<bool> iso_thread_shutdown_requested = false;
     std::atomic<int> iso_thread_shutdown_remaining_transfers = NUM_FUTURE_CTX;
+    // Held while a callback decides whether to resubmit its transfer (and
+    // while it resubmits), and while stop_streaming() requests the shutdown,
+    // so that no transfer is resubmitted once the request is made: the bulk
+    // reads stop_streaming() goes on to cancel are then all there are.
+    // Callbacks run on the event thread or inside a synchronous control
+    // transfer on the caller's thread, so the flag alone left that moment
+    // open.
+    std::mutex transfer_mutex;
+    // Signalled, under transfer_mutex, when the last of the stream's
+    // transfers has come back (note_if_stream_ended).
+    std::condition_variable transfers_back_cv;
+    void note_if_stream_ended();
+    // How long a stopping bulk stream's queued reads get to come back by
+    // themselves before the rest are cancelled: twice the time a streaming
+    // board takes to fill them all at a frame a millisecond (a read ends
+    // only when it is full, since a frame is a whole number of packets).
+    static constexpr int BULK_DRAIN_MS = 2 * NUM_BULK_CTX * BULK_CTX_SIZE / AIO_BULK_FRAME_XFER;
+    // A stream's transfers are in flight (isoThreadIsActive): set as they
+    // are submitted, cleared when the last has come back, stopped or failed.
     std::atomic<bool> iso_thread_active = false;
     std::atomic<bool> daq_thread_active = false;
 

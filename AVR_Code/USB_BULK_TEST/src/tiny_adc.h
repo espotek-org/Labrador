@@ -19,6 +19,28 @@ void tiny_adc_ch1setup(unsigned char gain_mask);
 uint8_t ReadCalibrationByte(uint8_t index);  //FROM: http://www.avrfreaks.net/forum/xmega-production-signature-row
 void tiny_adc_pid_setup(void);
 
+//The power supply's output as its regulating loop (TC_PSU_OVF, tiny_timer.c)
+//reads it: the top eight bits of ADC channel 1's latest result.  Which byte
+//holds them depends on the ADC's resolution, and the ADC itself is asked for
+//it.  The multimeter (mode 7) runs the ADC at 12 bits, left adjusted, and
+//every other analog mode at 8; the logic analyser modes (3 and 4) leave the
+//ADC as the mode before them set it, and a mode request sets the ADC up at
+//once while the DMA, and with it global_mode, follows from the main loop.
+//The loop used to pick the byte by global_mode == 7.  In a logic mode entered
+//from the multimeter it then read the low byte of a 12-bit result, which is
+//noise, and walked the supply's duty cycle to its limit in about half a
+//second.  At that duty the converter's output falls to nothing, so the loop
+//held it there, and the scope inputs read the bottom of their range until
+//the next PSU request (0xa3) restarted the loop.
+static inline char tiny_adc_psu_reading(void){
+	if((ADCA.CTRLB & ADC_RESOLUTION_gm) == ADC_RESOLUTION_LEFT12BIT_gc){
+		//Reading the low byte latches the high byte of the same result.
+		(void) ADCA.CH1.RESL;
+		return ADCA.CH1.RESH;
+	}
+	return ADCA.CH1.RESL;
+}
+
 //Gain changes without a gap or a mislabelled sample.
 //
 //A mode request (0xa5) for the mode the board is already in only changes the
