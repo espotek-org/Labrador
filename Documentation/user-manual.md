@@ -112,9 +112,10 @@ Per generator:
   Triangle**, plus arbitrary waveforms (**DC**, **PRBS5**) loaded from
   `.tlw` files.
 * **Vpeak-peak** — amplitude, 0.15–9 V.
-* **Frequency** — 1 Hz to 1 MHz. (The wave is built from up to 512 samples
-  played at up to 1 MSa/s, so very high frequencies have fewer points per
-  cycle.)
+* **Frequency** — 1 Hz to 250 kHz, and to 500 kHz for Square. (The wave is
+  built from up to 512 samples played at up to 1 MSa/s, so very high
+  frequencies have fewer points per cycle: four at 250 kHz, and a square's
+  two at 500 kHz.)
 * **Vbase** — the voltage of the wave's **lowest point** (not its average!).
   Vbase 0 with 2 Vpp gives a wave from 0 V to 2 V.
 * **Phase** (0–360°) and, for Square, **Duty Cycle**.

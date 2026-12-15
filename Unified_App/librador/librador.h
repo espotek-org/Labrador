@@ -67,8 +67,11 @@ LIBRADORSHARED_EXPORT int librador_update_signal_gen_settings(int channel, unsig
 // librador_update_signal_gen_settings refuses a sample count outside
 // 1..FGEN_MAX_SAMPLES with -1002 and a sample interval the Xmega timer cannot
 // count with -1003. The send_*_wave functions refuse with -5 a frequency that
-// is not positive or leaves too few samples a period to draw the shape: above
-// 500 kHz for a square, above 250 kHz for the others.
+// is not positive or leaves too few samples a period to draw the shape: a
+// sample lasts at least 1 us, a square needs two a period and every other
+// shape four. The generator controls take their upper limits from here.
+constexpr double LIBRADOR_SIGGEN_SQUARE_MAX_HZ = 500000.0;
+constexpr double LIBRADOR_SIGGEN_MAX_HZ = 250000.0;
 LIBRADORSHARED_EXPORT int librador_send_sin_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_square_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_sawtooth_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
