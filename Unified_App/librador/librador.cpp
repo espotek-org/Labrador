@@ -129,6 +129,13 @@ int librador_get_analog_sample_count(int channel, uint64_t* count)
     return internal_librador_object->usb_driver->get_analog_sample_count(channel, count);
 }
 
+int librador_get_analog_samples_since_reset(int channel, uint64_t* count)
+{
+    CHECK_API_INITIALISED
+    CHECK_USB_INITIALISED
+    return internal_librador_object->usb_driver->get_analog_samples_since_reset(channel, count);
+}
+
 int librador_copy_analog_window(int channel, uint64_t start, int num, double* volts_out)
 {
     CHECK_API_INITIALISED

@@ -201,6 +201,10 @@ public:
     // channel, -2 range overwritten or not yet received.
     int get_analog_sample_count(int channel, uint64_t *count);
     int get_analog_window(int channel, uint64_t start, int num, double *volts_out);
+    // How many samples the buffer getMany_double() reads `channel` from has
+    // taken in since it last started from empty (set_device_mode()).  0 ok,
+    // -1 the channel has no analog samples in this mode.
+    int get_analog_samples_since_reset(int channel, uint64_t *count);
     int set_digital_state(uint8_t digState);
     int reset_device(bool goToBootloader);
     uint16_t get_firmware_version();

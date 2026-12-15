@@ -2023,6 +2023,16 @@ int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
     return 0;
 }
 
+int usbCallHandler::get_analog_samples_since_reset(int channel, uint64_t *count){
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    // The scope streams, and the multimeter's 12-bit samples (mode 7).
+    o1buffer *buf = (channel == 1 && deviceMode == 7) ? internal_o1_buffer_375_CHA
+        : scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750);
+    if(!buf) return -1;
+    *count = buf->total_samples_added;
+    return 0;
+}
+
 int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, double *volts_out){
     std::vector<int> raw(num > 0 ? num : 0);
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
