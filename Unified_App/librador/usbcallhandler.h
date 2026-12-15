@@ -96,7 +96,7 @@ extern "C"
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0011
+#define EXPECTED_FIRMWARE_VERSION 0x0012
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
@@ -314,7 +314,8 @@ private:
     // checksum history and the checksum ring below are sized from it.
     static const int ISO_INFLIGHT_FRAMES = NUM_FUTURE_CTX * ISO_PACKETS_PER_CTX;
     // Recent reassembled-frame checksums for meta (lag-1) pairing:
-    // ring indexed by frame counter, holds the XOR of each 750-byte frame.
+    // ring indexed by frame counter, holds each 750-byte frame's checksum
+    // (frame_csum.h).
     // Must exceed the largest frame backlog between a data URB completion
     // and the matching meta URB completion, either way round (metas are
     // scored early once half the ring's worth are waiting): 128 frames
@@ -373,7 +374,7 @@ private:
     // no frame assembled meanwhile.
     static const long ISO6_WIDE_MAX_CANDIDATES = 400000;
     uint64_t iso6_wide_after = 0;                // meta index before which no wide search runs
-    short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // XOR of packet n at [n % ISO6_HIST], -1 if not a full slice
+    short iso6_hist[MAX_DATA_ENDPOINTS][ISO6_HIST];  // checksum share of packet n (frame_csum.h) at [n % ISO6_HIST], -1 if not a full slice
     uint64_t iso6_received[MAX_DATA_ENDPOINTS];      // packets received per endpoint
     uint64_t iso6_skip[MAX_DATA_ENDPOINTS];          // packets to drop on arrival to reach the new alignment
     // Whether each stream has delivered a packet with something in it since

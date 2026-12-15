@@ -81,9 +81,11 @@ volatile unsigned char active_transport = TRANSPORT_NONE;
 
 //Frame validation, shared by all transports.  aio_seq advances every SOF
 //while a transport streams, so frames the device had to skip appear as
-//sequence gaps at the host.  The checksum is XOR over the payload the host
-//receives that frame; if the ADC/DMA loop overwrites a buffer while it is
-//still on the wire, the host sees a mismatch and can discard the frame.
+//sequence gaps at the host.  The checksum is the low byte of the CRC-16
+//(polynomial 0x1021, start 0) of the payload the host receives that frame,
+//computed by the CRC unit (see aio_crc_run); if the ADC/DMA loop overwrites a
+//buffer while it is still on the wire, the host sees a mismatch and can
+//discard the frame.  The iso6 host also aligns its six streams by it.
 //
 //Bulk carries the header in-stream right after each payload (magic 0xEB 0x57).
 //The iso interfaces carry it on a dedicated 8-byte iso meta endpoint (magic
@@ -132,31 +134,61 @@ static volatile unsigned char meta_prev_tags;
 static volatile unsigned char meta_prev_valid = 0;
 volatile unsigned char aio_dbg[8];
 
+//The frame checksum goes through the XMEGA's CRC unit by its I/O interface:
+//CRC-16, polynomial 0x1021, started from 0, and the host is sent the low
+//byte.  It was the XOR of the bytes up to firmware 0x0011.  An XOR takes two
+//values on a quiet input, because an even number of equal bytes cancels and
+//what is left is whether an odd or an even number of samples had the other
+//of two neighbouring values.  The iso6 host aligns its six streams by this
+//checksum and had one bit a frame to do it with on a quiet input; a CRC of
+//the same bytes takes all 256 values as soon as two frames differ at all.
+//
+//aio_crc_run feeds the unit a run of bytes.  It is written out in assembly
+//so that its timing is the same in every build: 4 cycles a byte (read 2,
+//write to the unit 2) and 3 to close the pass, 23 cycles for five bytes,
+//where the XOR loop took 7 cycles a byte.  Those five bytes are 20 bus
+//cycles in a row, which is why a pass is not longer: a generator's DMA
+//channel can wait out about 24 (see BUS_GAP in globals.h).
+static void aio_crc_run(volatile unsigned char *p, unsigned char passes)
+{
+	unsigned char t;
+	__asm__ __volatile__ (
+		"1:\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"ld %[t], %a[p]+\n\t" "sts %[din], %[t]\n\t"
+		"dec %[n]\n\t"
+		"brne 1b\n\t"
+		: [p] "+e" (p), [n] "+r" (passes), [t] "=&r" (t)
+		: [din] "i" (&CRC.DATAIN)
+		: "memory"
+	);
+}
+
 static unsigned char aio_frame_csum(unsigned char state)
 {
-	//XOR of the payload the host would receive for double-buffer half
-	//`state`:
-	// - iso6 in modes <5 sends two half-buffers (one per analog channel)
+	//Checksum of the payload the host would receive for double-buffer half
+	//`state`, over its bytes in the order the host receives them:
+	// - iso6 in modes <5 sends two half-buffers (one per analog channel),
+	//   the first channel's on endpoints 1-3 and the second's on 4-6
 	// - everything else sends one contiguous PACKET_SIZE half
 	//The meta packets carry the checksum of BOTH halves; whichever half a
 	//frame was armed from, the host can match it, and a frame overwritten
 	//mid-flight by the ADC/DMA loop matches neither.
-	unsigned short i;
-	unsigned char c = 0;
+	unsigned char c;
+	CRC.CTRL = CRC_RESET_RESET0_gc;
+	CRC.CTRL = CRC_SOURCE_IO_gc;
 	if((active_transport == TRANSPORT_ISO6) && (global_mode < 5)){
-		volatile unsigned char *a = &isoBuf[state * HALFPACKET_SIZE];
-		volatile unsigned char *b = &isoBuf[PACKET_SIZE + state * HALFPACKET_SIZE];
-		for(i = 0; i < HALFPACKET_SIZE; i++){
-			c ^= a[i];
-			c ^= b[i];
-		}
+		aio_crc_run(&isoBuf[state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5);
+		aio_crc_run(&isoBuf[PACKET_SIZE + state * HALFPACKET_SIZE], HALFPACKET_SIZE / 5);
 	}
 	else{
-		volatile unsigned char *p = &isoBuf[state * PACKET_SIZE];
-		for(i = 0; i < PACKET_SIZE; i++){
-			c ^= p[i];
-		}
+		aio_crc_run(&isoBuf[state * PACKET_SIZE], PACKET_SIZE / 5);
 	}
+	c = CRC.CHECKSUM0;
+	CRC.STATUS = CRC_BUSY_bm;
 	return c;
 }
 #endif
@@ -369,16 +401,22 @@ static void main_aio_bulk_send(void)
 		return;
 	}
 	//The tail: the rest of the payload, copied before the ADC comes back
-	//to it, then the header.  The checksum covers exactly the bytes sent.
-	csum = 0;
+	//to it, then the header.  The checksum covers exactly the bytes sent,
+	//in the order they are read here: the tail's 430 first, because their
+	//copy cannot wait, then the head's 320.  The host sums a bulk frame in
+	//that order.
+	CRC.CTRL = CRC_RESET_RESET0_gc;
+	CRC.CTRL = CRC_SOURCE_IO_gc;
 	for (i = 0; i < BULK_TAIL_PAYLOAD; i++) {
 		unsigned char b = bulk_payload_ptr[BULK_HEAD_XFER_LEN + i];
 		bulk_tail[i] = b;
-		csum ^= b;
+		CRC.DATAIN = b;
 	}
 	for (i = 0; i < BULK_HEAD_XFER_LEN; i++) {
-		csum ^= bulk_payload_ptr[i];
+		CRC.DATAIN = bulk_payload_ptr[i];
 	}
+	csum = CRC.CHECKSUM0;
+	CRC.STATUS = CRC_BUSY_bm;
 	volatile unsigned char *bulk_hdr = &bulk_tail[BULK_TAIL_PAYLOAD];
 	bulk_hdr[0] = AIO_HDR_MAGIC0;
 	bulk_hdr[1] = AIO_HDR_MAGIC1_BULK;
