@@ -245,6 +245,7 @@ void App::pollDevice()
         // The flash worker owns the USB state right now, and the board it
         // hands back has rebooted: the app's connection ends here.
         connected = false;
+        m_board_needs_firmware = false;
         return;
     }
 
@@ -307,9 +308,13 @@ void App::pollDevice()
     // librador's connection without releasing the board, so the flash could
     // no longer reach it (#507). The version is librador's cached answer from
     // the connect, so this sends nothing to the board.
-    connected = librador_is_connected()
+    const bool held = librador_is_connected();
+    connected = held
         && librador_get_device_firmware_version() == constants::DESIRED_FW_VERSION
         && librador_get_device_firmware_variant() == constants::DESIRED_FW_VARIANT;
+    // Such a board is still there for the user to update: the layouts say so
+    // and keep Reflash firmware available (boardNeedsFirmware()).
+    m_board_needs_firmware = held && !connected;
     // Every new connection gets onDeviceConnected, which re-sends the
     // generators, the input mode and the gain the board forgot when it
     // rebooted, whoever connected librador to it: this poll's
@@ -768,6 +773,7 @@ void App::disableUsb()
         librador_disconnect();
     m_no_usb = true;
     connected = false;
+    m_board_needs_firmware = false;
     m_device_present = false;
 }
 

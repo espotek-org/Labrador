@@ -392,6 +392,10 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
             ImGui::TextColored(constants::GRAY_TEXT, "Firmware %hu.%hhu — connected",
                 librador_get_device_firmware_version(),
                 librador_get_device_firmware_variant());
+        else if (app.boardNeedsFirmware())
+            ImGui::TextColored(constants::GRAY_TEXT, "Firmware %hu.%hhu — needs updating",
+                librador_get_device_firmware_version(),
+                librador_get_device_firmware_variant());
         else
             ImGui::TextColored(constants::GRAY_TEXT, "No Labrador board detected");
         ImGui::Separator();
@@ -412,8 +416,7 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
             m_show_calibration = true;
 #ifndef __ANDROID__
         // Reuses the mismatch modal flow (App::drawFirmwarePopup opens it)
-        if (ImGui::MenuItem("Reflash firmware", NULL, false,
-                app.isConnected() && !app.isFlashing()))
+        if (ImGui::MenuItem("Reflash firmware", NULL, false, app.canReflashFirmware()))
             app.requestFirmwareReflash();
 #endif
         if (ImGui::MenuItem("Reset USB connection", "Esc", false, app.isConnected()))
@@ -1047,6 +1050,15 @@ void DesktopFrontend::renderStatusBar(App& app)
     {
         dot = green;
         snprintf(left_buf, sizeof left_buf, "Connected — firmware %hu.%hhu",
+            librador_get_device_firmware_version(),
+            librador_get_device_firmware_variant());
+    }
+    else if (app.boardNeedsFirmware())
+    {
+        dot = orange;
+        warn = true;
+        snprintf(left_buf, sizeof left_buf,
+            "Board on firmware %hu.%hhu needs an update — Device > Reflash firmware",
             librador_get_device_firmware_version(),
             librador_get_device_firmware_variant());
     }
