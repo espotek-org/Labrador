@@ -8,7 +8,7 @@ the same directory (`getting-started.md`, `tutorial.md`, `user-manual.md`,
 `pinout.md`, `troubleshooting.md`).
 
 Scope: the **unified Labrador app** (`Unified_App/`, "Unified interface
-2.0") with firmware **0x0010 variant 3** (shown in-app as "firmware 16.3").
+2.0") with firmware **0x0012 variant 3** (shown in-app as "firmware 18.3").
 Facts verified against source and a live board, 2026-07-10. The older Qt app
 (`Desktop_Interface/`) and old wiki pages differ in menu paths and shortcut
 bindings — do not mix them up.
@@ -77,7 +77,7 @@ multimeter (differential, CH1 minus CH2).
 | Oscilloscope | 2 ch; −20 V…+20 V; 1 MΩ input; 375 kSa/s/ch shared 750 kSa/s; 8-bit (12-bit single-ch); BW ≈ 100 kHz; AC+DC coupled pins |
 | Scope hardware gain | 0.5×,1×,2×,4×,8×,16×,32×,64×; full-scale ≈ 1.65 V ± 23.65/gain; "Auto" available; Up/Down keys step it |
 | Probe attenuation (display) | 1x, 5x, 10x per channel + display offset −20…+20 V |
-| Waveform generator | 2 ch; Sine/Square/Sawtooth/Triangle + arbitrary (.tlw: DC, PRBS5 bundled); Vpp 0.15–9.0 V; freq 1 Hz–1 MHz; Vbase 0–9 V; phase 0–360°; square duty 1–100 %; 8-bit, 1 MSa/s, 512-sample buffer/ch; 50 Ω out; source ≤ 10 mA (sink ≈ Vout/1 kΩ + 50 µA) |
+| Waveform generator | 2 ch; Sine/Square/Sawtooth/Triangle + arbitrary (.tlw: DC, PRBS5 bundled); Vpp 0.15–9.0 V; freq 1 Hz–250 kHz (Square to 500 kHz); Vbase 0–9 V; phase 0–360°; square duty 1–100 %; 8-bit, 1 MSa/s, 512-sample buffer/ch; 50 Ω out; source ≤ 10 mA (sink ≈ Vout/1 kΩ + 50 µA) |
 | Power supply | 4.5–11.0 V; ≤ 0.75 W; ripple ≈ ±300 mV @10 V/10 mA, ±700 mV @10 V/100 mA; closed-loop (negligible source impedance); resets to 4.5 V every app start (deliberately not persisted) |
 | Logic analyzer | 2 ch; 3 MSa/s/ch; tolerates 3.3/5/12 V logic |
 | Digital outputs | DO1–DO4; 3.3 V through 50 Ω; power up low |
@@ -278,7 +278,7 @@ Safety rules for agents with hardware attached:
 
 Manual firmware recovery (last resort): short DO1→GND, plug in (bootloader
 mode), then `dfu-programmer atxmega32a4u erase --force` and
-`dfu-programmer atxmega32a4u flash labrafirm_0010_03.hex` (hex ships in the
+`dfu-programmer atxmega32a4u flash labrafirm_0012_03.hex` (hex ships in the
 app's `firmware/` resources).
 
 ## Repo map (for coding agents)

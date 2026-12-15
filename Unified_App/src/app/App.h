@@ -71,6 +71,14 @@ class App : public AppBase
     bool safetyMode() const { return safety_mode; }
     bool uninitialisedMode() const { return uninitialised_mode; }
     bool bootloaderSeen() const { return m_bootloader_seen; }
+    // A board is plugged in on firmware other than the bundled one. librador
+    // holds it so that the firmware dialog can update it, and the instruments
+    // are not connected to it (pollDevice), so isConnected() is false.
+    bool boardNeedsFirmware() const { return m_board_needs_firmware; }
+    // Whether the firmware dialog has a board to flash: Device > Reflash
+    // firmware is offered for a connected board and for one that needs an
+    // update (the way back to the update after its dialog was cancelled).
+    bool canReflashFirmware() const { return (connected || m_board_needs_firmware) && !m_flashing; }
     bool devicePresent() const { return m_device_present; }
 
     // Layout selection (View menu).
@@ -133,6 +141,7 @@ class App : public AppBase
     int m_frames = 0;
     const int m_lab_refresh_rate = 60; // send controls to labrador every this many frames
     bool connected = false;
+    bool m_board_needs_firmware = false;
     bool m_show_debug_console = false;
     bool m_show_shortcuts = false;
     DebugConsole m_debug_console;

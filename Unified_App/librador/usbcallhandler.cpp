@@ -1,4 +1,5 @@
 #include "usbcallhandler.h"
+#include "frame_csum.h"
 #if defined(_WIN32) && (!defined(LIBUSB_API_VERSION) || LIBUSB_API_VERSION < 0x0100010C)
 #error "Windows builds need libusb_endpoint_set_raw_io(), from libusb 1.0.30 or later (the bundled copy)"
 #endif
@@ -114,12 +115,6 @@ void usbCallHandler::dispatch_frame(const unsigned char *frame750, const FrameGa
     memcpy(last_good_frame, frame750, ISO_PACKET_SIZE);
     last_good_gain = gain;
     last_good_prev_code = prev_code;
-}
-
-static unsigned char xor_csum_750(const unsigned char *p){
-    unsigned char c = 0;
-    for(int i = 0; i < ISO_PACKET_SIZE; i++) c ^= p[i];
-    return c;
 }
 
 void usbCallHandler::dispatch_lost_frames(uint64_t count){
@@ -279,7 +274,7 @@ void usbCallHandler::reset_alignment_state(){
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
-    iso6_any_order_after = 0;
+    iso6_wide_after = 0;
     meta_lag = -1;
 }
 
@@ -301,7 +296,7 @@ void usbCallHandler::get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint6
 void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
     if(length == ISO_PACKET_SIZE){
         queue_iso_frame(data);
-        note_frame_csum(xor_csum_750(data), true);
+        note_frame_csum(frame_csum::iso_frame_csum(data), true);
     } else {
         // Device skipped this frame (or partial) - hole in the stream.
         queue_iso_frame(nullptr);
@@ -330,9 +325,10 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
     }
     const uint64_t n = iso6_received[ep_index]++;
     if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
-        unsigned char c = 0;
-        for(int i = 0; i < length; i++) c ^= data[i];
-        iso6_hist[ep_index][n % ISO6_HIST] = c;
+        // This slice's share of its frame's checksum (frame_csum.h): the XOR
+        // of a frame's six shares is the checksum its meta carries, which is
+        // what the alignment searches work from.
+        iso6_hist[ep_index][n % ISO6_HIST] = frame_csum::iso_slice_csum(data, ep_index);
     } else {
         iso6_hist[ep_index][n % ISO6_HIST] = -1;
     }
@@ -391,7 +387,7 @@ void usbCallHandler::drain_iso6_queues(){
         }
         if(complete){
             queue_iso_frame(frame);
-            note_frame_csum(xor_csum_750(frame), true);
+            note_frame_csum(frame_csum::iso_frame_csum(frame), true);
         } else {
             queue_iso_frame(nullptr);
             note_frame_csum(0, false);
@@ -444,8 +440,10 @@ void usbCallHandler::score_pending_meta(){
         // The expected lag first, then one either side, then two: the first
         // frame that matches one of the meta's checksums is the one it
         // describes.  (Requiring the match to be the only one in the window
-        // left too many frames untagged: an 8-bit XOR of a signal near zero
-        // takes few values, so a neighbour often matches too.)
+        // left too many frames untagged when the checksum was an XOR, which
+        // takes few values on a signal near zero, so that a neighbour often
+        // matched too.  With the CRC a neighbour matches by chance once in
+        // 256, or when it holds the same bytes.)
         static const int kLagOrder[5] = {0, -1, 1, -2, 2};
         int hit_lag = 0;
         long hit_idx = -1;
@@ -525,48 +523,78 @@ void usbCallHandler::score_pending_meta(){
     }
 }
 
-// The any-order search, for when the start-order one in realign_iso6() finds
-// nothing: a stream that loses packets mid-stream leaves each endpoint (and
-// the metas) off by its own number of frames, in no particular order (seen in
-// Windows and Linux VMs, where the start-order search then failed for the rest
-// of the stream).  Endpoint k's packet for meta j is taken as j + d[k], each
-// d[k] anywhere in [lo, hi].  Meet in the middle: for every (d0, d1, d2) the
-// XOR of endpoints 0-2's checksums on nine key metas, in three groups of
-// three, is indexed; for every (d3, d4, d5) the XOR endpoints 0-2 would need
-// on a group's three metas (one of two values each: a meta gives both buffer
-// halves' checksums) is looked up, and every pair found is judged on all the
-// metas like the start-order candidates; the first one with at most
-// allowed_misses misses is taken (wrong alignments match about 6% of metas).
-// Such an alignment hits every meta of at least one group when
-// allowed_misses < 3, so it is always found.  hist is endpoint-major,
-// hist_len slots each (packet n at n % hist_len, -1 for a short slice);
-// every judged meta's packets index + lo .. index + hi must be in history.
-// Returns the best alignment's hits, its offsets in d_out.
+// The wide search, for when the start-order one in realign_iso6() finds
+// nothing.  It covers two things that one cannot reach:
+//  - any order, a few frames either way.  A stream that loses packets
+//    mid-stream leaves each endpoint (and the metas) off by its own number of
+//    frames, in no particular order (seen in Windows and Linux VMs, where the
+//    start-order search then failed for the rest of the stream).
+//  - start order over a spread far wider than ISO6_MAX_SPREAD.  On Windows
+//    the seven first transfers are sometimes submitted tens of milliseconds
+//    apart, so the first streams have run that many frames before the last
+//    begins: in Windows 10 and 11 VMs a few starts in a hundred had endpoint
+//    0 from 12 to 44 frames ahead of the metas, with the endpoints in
+//    between in order.
+// Endpoint k's packet for meta j is taken as j + d[k].  Meet in the middle:
+// (d0, d1, d2) and (d3, d4, d5) are each taken from `triples`
+// (iso6_wide_triples()); for every first triple the XOR of endpoints 0-2's
+// checksums on nine key metas, in three groups of three, is indexed; for
+// every second triple the XOR endpoints 0-2 would need on a group's three
+// metas (one of two values each: a meta gives both buffer halves' checksums)
+// is looked up, and every pair found is judged on all the metas like the
+// start-order candidates; the first one with at most allowed_misses misses is
+// taken (wrong alignments match about 6% of metas).  Such an alignment hits
+// every meta of at least one group when allowed_misses < 3, so it is always
+// found, unless max_candidates pairs have been judged first: the search stops
+// there and sets *gave_up.  The keys only narrow the pairs down when the
+// slices' checksums differ; where nearly all of them are alike, nearly every
+// pair is found and judged.  hist is endpoint-major, hist_len slots each
+// (packet n at n % hist_len, -1 for a short slice); every judged meta's
+// packets for every offset in `triples` must be in history.  Returns the best
+// alignment's hits, its offsets in d_out; the pairs judged are added to
+// *candidates.
 namespace {
 struct Iso6Meta { uint64_t index; unsigned char c0, c1; };
+struct Iso6Triple { short d[3]; };
 const int ISO6_KEY_GROUPS = 3;
 const int ISO6_KEY_METAS = 3;   // per group: a 24-bit key
 
-int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso6Meta> &judge,
-                          long lo, long hi, int allowed_misses, long d_out[6], long *candidates){
-    const long w = hi - lo + 1;
-    const long combos = w * w * w;
+// The offsets the wide search tries for three neighbouring endpoints: every
+// order within lo..hi, and start order (never rising from one endpoint to the
+// next) within lo..hi_start_order.
+std::vector<Iso6Triple> iso6_wide_triples(long lo, long hi, long hi_start_order){
+    std::vector<Iso6Triple> triples;
+    for(long a = lo; a <= hi_start_order; a++){
+        for(long b = lo; b <= hi_start_order; b++){
+            for(long c = lo; c <= hi_start_order; c++){
+                const bool any_order = a <= hi && b <= hi && c <= hi;
+                const bool start_order = a >= b && b >= c;
+                if(any_order || start_order) triples.push_back({{(short)a, (short)b, (short)c}});
+            }
+        }
+    }
+    return triples;
+}
+
+int iso6_search_wide(const short *hist, int hist_len, const std::vector<Iso6Meta> &judge,
+                     const std::vector<Iso6Triple> &triples, int allowed_misses, long max_candidates, long d_out[6],
+                     long *candidates, bool *gave_up){
+    *gave_up = false;
     auto at = [&](int k, uint64_t index, long d) -> int {
         return hist[k * hist_len + (long)((index + d) % (uint64_t)hist_len)];
     };
     // XOR of three endpoints' packets for meta j, or -1 if any slice is short.
-    auto triple = [&](int k0, long a, long b, long c, const Iso6Meta &m) -> int {
-        const int x = at(k0, m.index, a), y = at(k0 + 1, m.index, b), z = at(k0 + 2, m.index, c);
+    auto triple = [&](int k0, const Iso6Triple &t, const Iso6Meta &m) -> int {
+        const int x = at(k0, m.index, t.d[0]), y = at(k0 + 1, m.index, t.d[1]), z = at(k0 + 2, m.index, t.d[2]);
         return (x < 0 || y < 0 || z < 0) ? -1 : (x ^ y ^ z);
     };
     std::vector<uint64_t> table[ISO6_KEY_GROUPS];
-    for(long a = 0; a < combos; a++){
-        const long d0 = lo + a / (w * w), d1 = lo + (a / w) % w, d2 = lo + a % w;
+    for(size_t a = 0; a < triples.size(); a++){
         for(int g = 0; g < ISO6_KEY_GROUPS; g++){
             uint32_t key = 0;
             bool full = true;
             for(int i = 0; i < ISO6_KEY_METAS && full; i++){
-                const int x = triple(0, d0, d1, d2, judge[g * ISO6_KEY_METAS + i]);
+                const int x = triple(0, triples[a], judge[g * ISO6_KEY_METAS + i]);
                 if(x < 0) full = false;
                 key = (key << 8) | (uint32_t)x;
             }
@@ -575,13 +603,13 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
     }
     for(int g = 0; g < ISO6_KEY_GROUPS; g++) std::sort(table[g].begin(), table[g].end());
     int best = -1;
-    for(long b = 0; b < combos; b++){
-        const long d3 = lo + b / (w * w), d4 = lo + (b / w) % w, d5 = lo + b % w;
+    long judged = 0;
+    for(const Iso6Triple &second : triples){
         for(int g = 0; g < ISO6_KEY_GROUPS; g++){
             int xb[ISO6_KEY_METAS];
             bool full = true;
             for(int i = 0; i < ISO6_KEY_METAS && full; i++){
-                xb[i] = triple(3, d3, d4, d5, judge[g * ISO6_KEY_METAS + i]);
+                xb[i] = triple(3, second, judge[g * ISO6_KEY_METAS + i]);
                 if(xb[i] < 0) full = false;
             }
             if(!full) continue;
@@ -593,8 +621,13 @@ int iso6_search_any_order(const short *hist, int hist_len, const std::vector<Iso
                 }
                 auto it = std::lower_bound(table[g].begin(), table[g].end(), (uint64_t)target << 32);
                 for(; it != table[g].end() && (uint32_t)(*it >> 32) == target; ++it){
-                    const long a = (long)(*it & 0xffffffffu);
-                    const long d[6] = {lo + a / (w * w), lo + (a / w) % w, lo + a % w, d3, d4, d5};
+                    const Iso6Triple &first = triples[(size_t)(*it & 0xffffffffu)];
+                    const long d[6] = {first.d[0], first.d[1], first.d[2], second.d[0], second.d[1], second.d[2]};
+                    if(judged == max_candidates){
+                        *gave_up = true;
+                        return best;
+                    }
+                    judged++;
                     (*candidates)++;
                     int hits = 0, misses = 0;
                     for(const Iso6Meta &m : judge){
@@ -702,39 +735,51 @@ void usbCallHandler::realign_iso6(){
             for(int i = k + 1; i < n_ep; i++) shift[i] = shift[k];
         }
     }
-    // Nothing in start order: try every order (iso6_search_any_order), over
-    // ISO6_ANY_ORDER_SLACK frames more either side, but at most once every
-    // ISO6_ANY_ORDER_BACKOFF metas while it keeps failing, since it costs tens
-    // of milliseconds of the ingest thread.
+    // Nothing in start order within ISO6_MAX_SPREAD: the wide search
+    // (iso6_search_wide), but at most once every ISO6_WIDE_BACKOFF metas while
+    // it keeps failing (once every transfer's worth in a stream's first
+    // ISO6_WIDE_SETTLE), since it costs tens of milliseconds of the ingest
+    // thread (ISO6_WIDE_MAX_CANDIDATES keeps it to that).
     const char *found_by = "start order";
-    if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_any_order_after){
+    if(best_hits < ISO6_JUDGE_METAS - allowed_misses && recent_meta.back().index >= iso6_wide_after){
         const long lo = first_needed - ISO6_ANY_ORDER_SLACK;
-        const long hi = last_needed + ISO6_ANY_ORDER_SLACK;
-        std::vector<Iso6Meta> judge_any;
-        for(auto it = recent_meta.rbegin(); it != recent_meta.rend() && (int)judge_any.size() < ISO6_JUDGE_METAS; ++it){
+        const long hi = ISO6_WIDE_SPREAD - 1;
+        static const std::vector<Iso6Triple> triples = iso6_wide_triples(lo, last_needed + ISO6_ANY_ORDER_SLACK, hi);
+        std::vector<Iso6Meta> judge_wide;
+        for(auto it = recent_meta.rbegin(); it != recent_meta.rend() && (int)judge_wide.size() < ISO6_JUDGE_METAS; ++it){
             bool in_history = (long)it->index + lo >= 0;
             for(int k = 0; k < n_ep && in_history; k++){
                 if((long)it->index + lo < (long)iso6_received[k] - ISO6_HIST) in_history = false;
                 if((long)it->index + hi >= (long)iso6_received[k]) in_history = false;
             }
-            if(in_history) judge_any.push_back({it->index, it->c0, it->c1});
+            if(in_history) judge_wide.push_back({it->index, it->c0, it->c1});
         }
-        if((int)judge_any.size() == ISO6_JUDGE_METAS){
+        if((int)judge_wide.size() == ISO6_JUDGE_METAS){
             long d[6];
-            const int hits = iso6_search_any_order(&iso6_hist[0][0], ISO6_HIST, judge_any, lo, hi, allowed_misses,
-                                                   d, &candidates);
+            bool gave_up;
+            const int hits = iso6_search_wide(&iso6_hist[0][0], ISO6_HIST, judge_wide, triples, allowed_misses,
+                                              ISO6_WIDE_MAX_CANDIDATES, d, &candidates, &gave_up);
             if(hits >= ISO6_JUDGE_METAS - allowed_misses){
                 best_hits = hits;
                 best_lag = d[0];
                 for(int k = 0; k < n_ep; k++) best_shift[k] = (int)(d[k] - d[0]);
-                found_by = "any order";
+                found_by = "wide";
+            } else if(recent_meta.back().index < ISO6_WIDE_SETTLE){
+                // A stream's first packets do not all follow the alignment it
+                // settles into: the search is tried again once another
+                // transfer of each stream is in.
+                iso6_wide_after = recent_meta.back().index + ISO_PACKETS_PER_CTX;
             } else {
-                iso6_any_order_after = recent_meta.back().index + ISO6_ANY_ORDER_BACKOFF;
+                iso6_wide_after = recent_meta.back().index + ISO6_WIDE_BACKOFF;
                 // Out of every search's reach: after a long stall (a Linux VM
                 // paused for 3 s) the endpoints carried on up to 32 frames
                 // apart, with the same number of packets each.  Restarting the
-                // transfers starts them together again.
-                LIBRADOR_LOG(LOG_DEBUG, "iso6: no alignment within reach; restarting the transfers together\n");
+                // transfers starts them together again, and it is also what a
+                // search that gave up comes to: a new stream's alignment is
+                // within the start-order search's reach.
+                LIBRADOR_LOG(LOG_DEBUG, gave_up
+                    ? "iso6: the slices' checksums are too alike for the wide search; restarting the transfers together\n"
+                    : "iso6: no alignment within reach; restarting the transfers together\n");
                 iso6_resync_wanted = true;
             }
         }
@@ -856,7 +901,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
             }
         }
         note_seq(seq);
-        if(xor_csum_750(payload) == csum){
+        if(frame_csum::bulk_frame_csum(payload) == csum){
             frames_ok++;
             dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
         } else {
@@ -945,11 +990,19 @@ void usbCallHandler::ingest_thread_function(){
         std::deque<IngestItem> batch;
         {
             std::unique_lock<std::mutex> lock(ingest_mutex);
+            // The last batch is done.  With nothing queued either, a stream
+            // that is stopping has had everything it received worked through
+            // (stop_streaming() waits for this).
+            ingest_busy = false;
+            if(ingest_queue.empty()){
+                ingest_idle_cv.notify_all();
+            }
             ingest_cv.wait(lock, [this]{ return ingest_stop || !ingest_queue.empty(); });
-            if(ingest_stop && ingest_queue.empty()){
-                break;
+            if(ingest_queue.empty()){
+                break;  // ingest_stop, with nothing left
             }
             batch.swap(ingest_queue);
+            ingest_busy = true;
         }
         for(IngestItem &item : batch){
             switch(item.kind){
@@ -989,11 +1042,10 @@ void usbCallHandler::ingest_thread_function(){
 // ---------------------------------------------------------------------------
 
 void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
+    std::lock_guard<std::mutex> lock(transfer_mutex);
     if(!iso_thread_shutdown_requested && iso6_resync_wanted){
         hold_for_resync();
-        return;
-    }
-    if(!iso_thread_shutdown_requested){
+    } else if(!iso_thread_shutdown_requested){
         int error = libusb_submit_transfer(transfer);
         if(error){
             LIBRADOR_LOG(LOG_WARNING, "Error re-arming the endpoint!\n");
@@ -1010,6 +1062,18 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
         iso_thread_shutdown_remaining_transfers--;
         LIBRADOR_LOG(LOG_DEBUG, "Transfer not being rearmed!  %d armed transfers remaining\n", iso_thread_shutdown_remaining_transfers.load());
     }
+    note_if_stream_ended();
+}
+
+// With transfer_mutex held: once none of the stream's transfers is in flight
+// any more, the stream has ended, whether stop_streaming() asked for that or
+// the transfers failed by themselves (the board unplugged), and whoever waits
+// for them in stop_streaming() is told.
+void usbCallHandler::note_if_stream_ended(){
+    if(iso_thread_shutdown_remaining_transfers == 0){
+        iso_thread_active = false;
+        transfers_back_cv.notify_all();
+    }
 }
 
 // Restarting iso6's transfers together: each one is held as it comes back
@@ -1020,16 +1084,16 @@ void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
 // endpoints start within a frame or two of each other as they do at a
 // stream's start.
 //
-// A held transfer stays counted as armed.  The polling thread leaves when
+// A held transfer stays counted as armed.  The stream counts as ended when
 // iso_thread_shutdown_remaining_transfers reaches zero, and these callbacks
 // run on whichever thread is handling libusb's events, which is the caller's
 // own thread while it is inside a synchronous control transfer.  When held
 // transfers were counted as retired, the count stood at zero from the last
-// one being held until they had all been submitted again, and a polling
-// thread that looked in that moment left for good: nothing handled events
-// any more, the stream stalled, and the teardown freed transfers that were
-// still in flight (an access violation on 32-bit Windows 10).  If the stream
-// is torn down while transfers are held, rearm_or_retire() retires them.
+// one being held until they had all been submitted again, and a stream that
+// was looked at in that moment was taken for ended: the teardown freed
+// transfers that were still in flight (an access violation on 32-bit
+// Windows 10).  If the stream is torn down while transfers are held,
+// rearm_or_retire() retires them.
 void usbCallHandler::hold_for_resync(){
     if(++iso6_resync_held < total_inflight_transfers()) return;
     iso6_resync_held = 0;
@@ -1104,23 +1168,41 @@ void LIBUSB_CALL bulkCallback(struct libusb_transfer * transfer){
 
 const char* usbCallHandler::daq_unit_labels[] = {"Volts", "ADC", "Bits", "None"};// TODO: allow DAQ of decoded chars
 
-// it makes sense to call this iso_polling_function because we only use libusb's asynchronous API for isochronous transfers
 std::atomic<uint32_t> g_ctrl_req_counts[256];
 
-void usbCallHandler::iso_polling_function(libusb_context *ctx){
-    LIBRADOR_LOG(LOG_DEBUG, "iso_polling_function thread spawned\n");
+// The two stream threads live as long as the connection: the first stream
+// start creates them (start_stream_threads) and teardown_connection() ends
+// them (stop_stream_threads).  Each stream used to create both and join both
+// when it stopped, so every mode change, which stops the stream and starts it
+// again, created and joined two threads.  That is where mode changes lose
+// their time when the app's threads are short of CPU.  The QA rig's Windows
+// guests showed it while the rig launched the app at Below Normal priority
+// (its scheduled task's default) on two virtual CPUs that are never idle: in
+// one Windows 11 soak, 44 of 2,072 joins took over a second after the
+// thread's function had returned (up to 6.7 s) and 16 of 1,963 new threads
+// ran their first statement over a second after being created (up to 7.0 s),
+// against none over 0.01 s on Linux and macOS.  A stream whose threads had not
+// started within two seconds delivered no samples, which is the "sample
+// stream stalled" of the December 2026 exploration campaign (finding F9).
+// With the process switched to Normal priority inside the same session,
+// thread starts and exits of over 0.4 s fell from 78 to 1 on that guest, so
+// this is about a machine whose CPU is the bottleneck, not about Windows.
+void usbCallHandler::usb_event_function(libusb_context *ctx){
+    LIBRADOR_LOG(LOG_DEBUG, "USB event thread spawned\n");
     raise_usb_thread_priority(SDL_THREAD_PRIORITY_TIME_CRITICAL, "USB event");
     struct timeval tv;
     tv.tv_sec = 1;
-    tv.tv_usec = 0;//ISO_PACKETS_PER_CTX*4000;
+    tv.tv_usec = 0;
     auto last_stats = std::chrono::steady_clock::now();
-    while(iso_thread_shutdown_remaining_transfers != 0){
-        //printf("iso_polling_function begin loop\n");
+    while(!usb_event_thread_stop){
         if(libusb_event_handling_ok(ctx)){
             libusb_handle_events_timeout(ctx, &tv);
+        } else {
+            // A device is being closed and wants the event lock.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         auto now = std::chrono::steady_clock::now();
-        if(now - last_stats > std::chrono::seconds(10)){
+        if(iso_thread_active && now - last_stats > std::chrono::seconds(10)){
             last_stats = now;
             LIBRADOR_LOG(LOG_DEBUG, "frame stats: ok=%llu bad_csum=%llu dropped=%llu unvalidated=%llu (transport %d)\n",
                 (unsigned long long)frames_ok.load(), (unsigned long long)frames_bad_checksum.load(),
@@ -1139,8 +1221,40 @@ void usbCallHandler::iso_polling_function(libusb_context *ctx){
             }
         }
     }
-    iso_thread_active = false;
-    LIBRADOR_LOG(LOG_DEBUG, "iso_polling_function thread finished\n");
+    LIBRADOR_LOG(LOG_DEBUG, "USB event thread finished\n");
+}
+
+void usbCallHandler::start_stream_threads(){
+    if(!ingest_thread){
+        ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
+    }
+    if(!usb_event_thread){
+        usb_event_thread = new std::thread(&usbCallHandler::usb_event_function, this, ctx);
+    }
+}
+
+// The caller holds teardown_mutex and has stopped the stream, so nothing is
+// in flight and the ingest queue is empty.
+void usbCallHandler::stop_stream_threads(){
+    if(usb_event_thread){
+        usb_event_thread_stop = true;
+        libusb_interrupt_event_handler(ctx);
+        usb_event_thread->join();
+        delete usb_event_thread;
+        usb_event_thread = nullptr;
+        usb_event_thread_stop = false;
+    }
+    if(ingest_thread){
+        {
+            std::lock_guard<std::mutex> lock(ingest_mutex);
+            ingest_stop = true;
+        }
+        ingest_cv.notify_one();
+        ingest_thread->join();
+        delete ingest_thread;
+        ingest_thread = nullptr;
+        ingest_stop = false;
+    }
 }
 
 usbCallHandler::usbCallHandler(unsigned short VID_in, unsigned short PID_in)
@@ -1160,7 +1274,6 @@ usbCallHandler::usbCallHandler(unsigned short VID_in, unsigned short PID_in)
 
 
 usbCallHandler::~usbCallHandler(){
-    //Kill off iso_polling_thread.  Maybe join then get it to detect its own timeout condition.
     LIBRADOR_LOG(LOG_DEBUG, "Calling destructor for librador USB call handler\n");
 
     // Also stops streaming (alt setting 0); without it the board keeps its ISO
@@ -1177,8 +1290,8 @@ usbCallHandler::~usbCallHandler(){
     }
 
     // The decoder reads the two 375 kS/s buffers, so it goes first. Nothing writes the
-    // buffers any more: teardown_connection() joined the USB and ingest threads, and the
-    // DAQ thread was joined above.
+    // buffers any more: teardown_connection() ended the USB event and ingest threads, and
+    // the DAQ thread was joined above.
     delete m_i2c_decoder;
     delete internal_o1_buffer_375_CHA;
     delete internal_o1_buffer_375_CHB;
@@ -1197,12 +1310,12 @@ void usbCallHandler::initiateFirmwareFlash()
 {
     set_bootloader_mode_allowed(true);
     reset_device(true); // will trigger respondToStartupOrUsbStateChange with the device in bootloader mode.
-    connected = false;
-    libusb_release_interface(handle, 0);
-    libusb_close(handle);
+    // The session ends through the one teardown path, which also ends the
+    // stream threads: the event thread must not be handling this context's
+    // events when it is destroyed.
+    teardown_connection();
     libusb_exit(ctx);
     ctx = nullptr;
-    handle=  nullptr;
 }
 
 //Initialise libusb
@@ -1364,23 +1477,26 @@ int usbCallHandler::configure_transport_endpoints(){
     return 0;
 }
 
-// should only be called if iso_polling_thread is not active.  This means either the thread has never been set up OR it was previously set up but has exited iso_polling_function.
+// Starts a stream.  There must be none: stop_streaming() ends the one before.
 int usbCallHandler::setup_usb_iso(){
     LIBRADOR_LOG(LOG_DEBUG, "usbCallHandler::setup_usb_iso()\n");
-    if(iso_polling_thread) {
-        LIBRADOR_LOG(LOG_DEBUG, "iso polling thead already exists");
+    if(stream_exists) {
+        LIBRADOR_LOG(LOG_DEBUG, "a stream already exists");
         return -1;
     }
+    // Before any transfer is submitted, so its callbacks have a thread.
+    start_stream_threads();
     int error = start_streaming();
+    // Once transfers are allocated the stream exists, even when submitting
+    // them failed part of the way: the ones submitted are in flight, and
+    // stop_streaming() ends a stream that failed to start the same way as any
+    // other.  (start_streaming() has requested the shutdown in that case.)
+    stream_exists = alloc_transport >= 0;
     if(error) {
         LIBRADOR_LOG(LOG_WARNING, "setup_usb_iso failed (%d)\n", error);
         return error;
     }
     LIBRADOR_LOG(LOG_DEBUG, "streaming started on transport %d", active_transport);
-    ingest_stop = false;
-    ingest_thread = new std::thread(&usbCallHandler::ingest_thread_function, this);
-    iso_polling_thread = new std::thread(&usbCallHandler::iso_polling_function, this, ctx);
-    iso_thread_active = true;
     return 0;
 }
 
@@ -1456,7 +1572,17 @@ int usbCallHandler::start_streaming(){
     iso6_resync_wanted = false;
     iso6_resync_held = 0;
     int submitted = 0;
-    return submit_iso_transfers(&submitted);
+    // From here the transfers' callbacks can run, on the event thread.
+    iso_thread_active = true;
+    error = submit_iso_transfers(&submitted);
+    if(error){
+        // The ones that never went out will never retire.
+        std::lock_guard<std::mutex> lock(transfer_mutex);
+        iso_thread_shutdown_remaining_transfers -= total_inflight_transfers() - submitted;
+        iso_thread_shutdown_requested = true;
+        note_if_stream_ended();
+    }
+    return error;
 }
 
 void usbCallHandler::alloc_iso_transfers(){
@@ -1466,7 +1592,7 @@ void usbCallHandler::alloc_iso_transfers(){
             bulkCtx[n] = libusb_alloc_transfer(0);
             // Timeout 0: with a deep queue the tail URBs legitimately wait
             // longer than any finite timeout before data reaches them
-            // (libusb counts from submission).  Teardown cancels explicitly.
+            // (libusb counts from submission).  stop_streaming() cancels them.
             libusb_fill_bulk_transfer(bulkCtx[n], handle, AIO_EP_BULK, bulkBuffer[n], BULK_CTX_SIZE, bulkCallback, this, 0);
         }
         return;
@@ -1697,6 +1823,10 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     int delay_including_trigger;
     bool single_shot_reached = false;
     int trigger_delay = 0;
+    // A single shot on the trigger channel freezes the other channel at the same sample.  That
+    // is the only time a fetch may touch the other channel's pause: a frontend fetches every
+    // frame, and o1buffer::setPaused(false) releases a pause, so calling it whenever no shot
+    // fired undid every pause on the other channel, the single shot's own one frame later.
     switch(deviceMode){
     case 0:
         if(channel == 1) {
@@ -1707,17 +1837,20 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     case 1:
         if(channel == 1) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
             temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 2:
         if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && ((channel==1) || ((channel == 2) && !internal_o1_buffer_375_CHB->getPaused()))) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay,true); // only relevant when single-shot triggering
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true);
         } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled() && ((channel==2) || ((channel == 1) && !internal_o1_buffer_375_CHA->getPaused()))) {
             delay_including_trigger = internal_o1_buffer_375_CHB->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHA->setPaused(single_shot_reached,-trigger_delay,true);// only relevant when single-shot triggering
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHA->setPaused(true, -trigger_delay, true);
         } else {
             delay_including_trigger = delay_sample;
         }
@@ -1751,11 +1884,15 @@ std::vector<double> * usbCallHandler::getMany_singleBit(int channel, int numToGe
         if(channel == 2) 
         {
             int delay_including_trigger;
-            if(internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
+            // A paused CH2 is read as it was frozen, without CH1's trigger delay, as a paused
+            // channel is in the two-channel mode: that delay changes every frame, and with it
+            // the frozen record was drawn at an offset that kept moving.
+            if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && !internal_o1_buffer_375_CHB->getPaused()) {
                 bool single_shot_reached = false;
                 int trigger_delay = 0;
                 delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
-                internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+                if(single_shot_reached) // as in getMany_double: nothing else here may touch CH2's pause
+                    internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
             } else {
                 delay_including_trigger = delay_subsamples;
             }
@@ -1857,7 +1994,7 @@ int usbCallHandler::set_device_mode(int mode){
     if((mode < 0) || (mode > MAX_SUPPORTED_DEVICE_MODE)){
         return -1;
     }
-    if(!iso_polling_thread){
+    if(!stream_exists){
         // Not streaming: start_streaming() sends it.
         deviceMode = mode;
         return 0;
@@ -2023,6 +2160,16 @@ int usbCallHandler::get_analog_sample_count(int channel, uint64_t *count){
     return 0;
 }
 
+int usbCallHandler::get_analog_samples_since_reset(int channel, uint64_t *count){
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    // The scope streams, and the multimeter's 12-bit samples (mode 7).
+    o1buffer *buf = (channel == 1 && deviceMode == 7) ? internal_o1_buffer_375_CHA
+        : scope_buffer_for_channel(channel, deviceMode, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750);
+    if(!buf) return -1;
+    *count = buf->total_samples_added;
+    return 0;
+}
+
 int usbCallHandler::get_analog_window(int channel, uint64_t start, int num, double *volts_out){
     std::vector<int> raw(num > 0 ? num : 0);
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
@@ -2072,6 +2219,28 @@ int usbCallHandler::update_function_gen_settings(int channel, unsigned char *sam
         return -1;  //Invalid channel
     }
 
+    // Everything that can refuse the request is checked before any of the
+    // channel's state changes, so a refused request leaves the stored
+    // settings matching what the board is still playing.
+    if ((numSamples < 1) || (numSamples > FGEN_MAX_SAMPLES)){
+        return -2;  //The board's buffer holds 1 to FGEN_MAX_SAMPLES samples
+    }
+
+    //Calculate timer values: the smallest divider whose period fits the 16-bit timer.
+    const int validClockDivs[7] = {1, 2, 4, 8, 64, 256, 1024};
+    // Written so that NaN, zero and negative intervals are refused too.
+    if (!(usecs_between_samples > 0)){
+        return -3;
+    }
+    int clkSetting;
+    for(clkSetting = 0; clkSetting<7; clkSetting++){
+        if ( ((XMEGA_MAIN_FREQ * usecs_between_samples)/(1000000 * validClockDivs[clkSetting])) < 65535)
+             break;
+    }
+    if (clkSetting == 7){
+        return -3;  //Slower than the timer can count even with the largest divider
+    }
+
     //Update number of samples.
     fGenSelected->numSamples = numSamples;
 
@@ -2116,14 +2285,6 @@ int usbCallHandler::update_function_gen_settings(int channel, unsigned char *sam
         fGenSelected->samples[i] = (uint8_t) tempDouble;
     }
 
-    //Calculate timer values
-    int validClockDivs[7] = {1, 2, 4, 8, 64, 256, 1024};
-
-    int clkSetting;
-    for(clkSetting = 0; clkSetting<7; clkSetting++){
-        if ( ((XMEGA_MAIN_FREQ * usecs_between_samples)/(1000000 * validClockDivs[clkSetting])) < 65535)
-             break;
-    }
     fGenSelected->timerPeriod = (usecs_between_samples * XMEGA_MAIN_FREQ) / (1000000 * validClockDivs[clkSetting]) - 0.5;
     fGenSelected->clockDividerSetting = clkSetting + 1;
 
@@ -2182,6 +2343,13 @@ int usbCallHandler::send_function_gen_settings(int channel){
 }
 
 int usbCallHandler::set_psu_voltage(double voltage){
+    // The range is checked on the requested volts, before any conversion: the
+    // old check on the converted duty let 3 V and 12 V through, and a request
+    // far out of range wrapped in the uint8_t cast to a duty inside it.
+    // Written so that NaN is refused too.
+    if (!(voltage >= LIBRADOR_PSU_MIN_V && voltage <= LIBRADOR_PSU_MAX_V)){
+        return -1;  //Out of range
+    }
     // psu_offset mirrors the Qt app's PSU calibration
     // (Desktop_Interface/genericusbdriver.cpp setPsu: vinp = (voltage - psu_offset)/11).
     double vinp = (voltage - psu_offset)/11;
@@ -2189,10 +2357,6 @@ int usbCallHandler::set_psu_voltage(double voltage){
 
     uint8_t dutyPsu = (uint8_t) ((vinp - vinn)/vref_psu * gain_psu * PSU_ADC_TOP);
 
-
-    if ((dutyPsu>106) || (dutyPsu<21)){
-        return -1;  //Out of range
-    }
     send_control_transfer_with_error_checks(0x40, 0xa3, dutyPsu, 0, 0, nullptr);
     return 0;
 }
@@ -2202,7 +2366,41 @@ int usbCallHandler::set_digital_state(uint8_t digState){
     return 0;
 }
 
+// The reset request (0xa7): the board restarts at once, into its firmware or
+// into its bootloader, and leaves the bus without answering.  This is the one
+// place that sends it, for the firmware flash on desktop and on Android and
+// for the two API calls, and the rule lives here: a board is never asked to
+// reset while its stream is running.  The stream is stopped first, as at a
+// mode change, so its transfers are back and its alt setting is deselected
+// when the board vanishes, and the connection stays open for the caller to
+// end.
+//
+// A streaming board that vanished upset the Windows guests of the QA rig.
+// Windows 11's xHCI driver logged, for each of an iso6 stream's seven
+// endpoints, event 50 of Microsoft-Windows-USB-USBXHCI ("The xHCI stop
+// endpoint command returned an unhandled completion code", recovery action
+// Reset) and reset the whole controller: in 25 of 25 flash round trips with
+// the request sent to a running stream, and in none of 59 with the stream
+// stopped first.  That reset mostly recovers in a second or two.  On a busy
+// guest it took over 20 s, longer than a flash waits for the bootloader, and
+// in 5 of 229 round trips on Windows 10 and 11 it never recovered: the
+// controller was left with problem code 43 and the guest listed no USB device
+// until it was powered off, with the board in its bootloader (4 of 207 with
+// the app at Below Normal priority, 1 of 22 at Normal; 0 of 118 with the
+// stream stopped first, at Normal).  All of this is VMware's virtual xHCI
+// controller under Microsoft's driver; a real controller was not tested.
+//
+// The request used to go out with the stream still running.  The transfers
+// still queued then failed as the board left and were resubmitted as they
+// failed: single round trips logged 13,000 to 87,000 failed transfers
+// (Windows error 170) and a 31-round-trip run 108,000, where a run with the
+// stream stopped first logged at most two.
 int usbCallHandler::reset_device(bool goToBootloader){
+    // The lock is held until the request has gone out: a mode change waiting
+    // for it (set_device_mode) would otherwise take it between the stop and
+    // the request and start the stream again.
+    std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
+    stop_streaming();
     LIBRADOR_LOG(LOG_DEBUG, "resetting device: unimportant error LIBUSB_ERROR_NO_DEVICE for send_control_transfer expected"); // only if goToBootloader?
     send_control_transfer_with_error_checks(0x40, 0xa7, (goToBootloader ? 1 : 0), 0, 0, nullptr);
     return 0;
@@ -2448,6 +2646,7 @@ void usbCallHandler::teardown_connection(){
             active_transport);
     }
     stop_streaming();
+    stop_stream_threads();
     if(handle){
         if(iface0_claimed){
             libusb_release_interface(handle, 0);
@@ -2460,34 +2659,64 @@ void usbCallHandler::teardown_connection(){
     }
 }
 
-// Stops the stream: the polling thread once every transfer has retired, the
-// ingest thread, then the streaming alt setting.  The caller holds
+// Stops the stream: waits for every transfer to come back and for the ingest
+// thread to have worked through what they delivered, then deselects the
+// streaming alt setting.  The stream threads carry on.  The caller holds
 // teardown_mutex.  Frames still waiting for their gain are dropped with the
 // stream they came from: after a mode change they would be decoded as the
 // new mode, into buffers that have been reset for it.
+//
+// How a transfer ends decides how the stream's transfers are brought back.
+// An isochronous transfer ends by itself once its frames have passed, with
+// data or with an error, so the iso transports' queued transfers are left to
+// run out (about half a second).  They are not cancelled: in the QA rig's VMs
+// cancelling them at every stop crashed the Linux guest's UHCI driver, and
+// Windows aborts the whole pipe for each cancel.  A bulk read ends only when
+// data arrives (its timeout is 0, see alloc_iso_transfers).  From a board
+// that is streaming, the queued reads fill one after another and are all back
+// in about a third of a second; from one that has stopped sending they never
+// come back, and after a failed session open on Windows 11 the join below
+// waited for sixteen of them for ever.  So the bulk reads get BULK_DRAIN_MS,
+// twice the time a streaming board takes to fill them, and the ones still out
+// after that are cancelled, which is the one place a transfer is cancelled.
+// (Cancelling them at once made every stop of a bulk stream on Windows take
+// two seconds, where each cancel is a pipe abort.)
 void usbCallHandler::stop_streaming(){
-    if(iso_polling_thread) {
-        iso_thread_shutdown_requested = true;
-        if(iso_polling_thread->joinable())
-            iso_polling_thread->join();
-        delete iso_polling_thread;
+    if(stream_exists) {
+        {
+            // Under the callbacks' lock, so that one in the middle of
+            // resubmitting its transfer has finished before the flag is set
+            // and none resubmits after it.  The event thread brings the
+            // transfers back; this thread waits for the last of them.
+            std::unique_lock<std::mutex> lock(transfer_mutex);
+            iso_thread_shutdown_requested = true;
+            const auto all_back = [this]{ return iso_thread_shutdown_remaining_transfers == 0; };
+            if(alloc_transport == LABRADOR_TRANSPORT_BULK
+                    && !transfers_back_cv.wait_for(lock, std::chrono::milliseconds(BULK_DRAIN_MS), all_back)){
+                LIBRADOR_LOG(LOG_WARNING, "%d bulk reads did not come back within %d ms of the stop; cancelling them\n",
+                    iso_thread_shutdown_remaining_transfers.load(), BULK_DRAIN_MS);
+                lock.unlock();
+                for(libusb_transfer *transfer : bulkCtx){
+                    // NOT_FOUND: already back.
+                    const int error = libusb_cancel_transfer(transfer);
+                    if(error && error != LIBUSB_ERROR_NOT_FOUND){
+                        LIBRADOR_LOG(LOG_WARNING, "cancelling a bulk read FAILED: %s\n", libusb_error_name(error));
+                    }
+                }
+                lock.lock();
+            }
+            transfers_back_cv.wait(lock, all_back);
+        }
 
         // prepare for possible replug
         iso_thread_shutdown_requested = false;
-        iso_polling_thread = nullptr;
         free_transfers();
-    }
-    if(ingest_thread){
-        {
-            std::lock_guard<std::mutex> lock(ingest_mutex);
-            ingest_stop = true;
-        }
-        ingest_cv.notify_one();
-        if(ingest_thread->joinable())
-            ingest_thread->join();
-        delete ingest_thread;
-        ingest_thread = nullptr;
-        ingest_queue.clear();
+        stream_exists = false;
+
+        // Everything the stream delivered is worked through before its state
+        // is dropped; nothing more is queued now its transfers are back.
+        std::unique_lock<std::mutex> lock(ingest_mutex);
+        ingest_idle_cv.wait(lock, [this]{ return ingest_queue.empty() && !ingest_busy; });
     }
     pending_frames.clear();
     if(handle){
@@ -2572,6 +2801,9 @@ void usbCallHandler::respondToStartupOrUsbStateChange(bool is_plugged_in, int fi
             if(connected) {
                 return;
             }
+            // As in desktop_connect(): a session a failed control request
+            // left behind goes before a new one opens.
+            teardown_connection();
             init_libusb();
             int control_setup_success = setup_usb_control(file_descriptor);
             if(control_setup_success==0) {
@@ -2659,6 +2891,12 @@ bool usbCallHandler::desktop_bootloader_openable(){
 int usbCallHandler::desktop_connect(){
     if(connected)
         return 1;
+    // A failed control request clears `connected` but leaves the session's
+    // handle, interfaces and stream in place, and the app then connects
+    // again: a second handle opened over them replaced the first in `handle`,
+    // leaving the old one and its stream with nothing to close them.  So a
+    // session still held is torn down first, through the one teardown path.
+    teardown_connection();
     if(init_libusb() < 0)
         return -1;
     handle = libusb_open_device_with_vid_pid(ctx, VID, PID);

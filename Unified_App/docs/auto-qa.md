@@ -106,7 +106,7 @@ matching `[a-z0-9_*][a-z0-9_.*-]{0,79}`:
   only `hw.gain.x64` (not `hw.gain.x64_831hz`), `gui` every screenshot and
   `firmware` the round trip;
 - an item with `*` is a glob over the whole id, `*` matching any run of
-  characters, dots included: `*_831hz` selects the 831 Hz battery (28 tests),
+  characters, dots included: `*_831hz` selects the 831 Hz battery (34 tests),
   `gui*.noboard` the five shots with USB off, `ui` the UI tests.
 
 Only tests of the run's level can be selected. The tests a selected test
@@ -168,7 +168,8 @@ app's own USB session is set aside; each test sets the PSU, both generators
 and the scope itself and measures, so none depends on what an earlier one left
 behind. Each saves the samples it judged (CSV, first 5000 rows) and a plot of
 the captured waveform with the best fit of the ideal shape (red) and the
-expected waveform (green dashed) over it.
+expected waveform (green dashed) over it. The `hw.pause` tests save neither: what they
+judge is librador's pause state and whether the samples it hands a layout change.
 
 | Test | Checks |
 | --- | --- |
@@ -187,6 +188,9 @@ expected waveform (green dashed) over it.
 | `hw.trigger.placement`, `hw.trigger.placement_831hz` | on a 2237 Hz sine (831 Hz for the `_831hz` test), all-post-trigger, mostly pre-trigger and 1.5 s windows: sample counts and the samples at the trigger |
 | `hw.trigger.timeout_unreachable` | a level above the signal times out after the 2 s timeout |
 | `hw.trigger.no_false_trigger_on_dc` | a DC level sitting on the trigger level, with hysteresis, never triggers on noise |
+| `hw.pause.single_shot`, `..._831hz` | librador's other trigger, the view trigger set with `librador_set_trigger_settings` (the mobile layout's Trigger tile), as a single shot on a 2237 Hz sine (831 Hz for the `_831hz` test), on CH1 and then on CH2. The test reads the scope the way a layout does once a display frame, CH1 then CH2: the read that takes the shot pauses both inputs; through 30 more frames both stay paused and show the same samples; un-pausing the trigger input leaves the other paused, and the next read takes a second shot that moves the other input's frozen samples with it |
+| `hw.pause.beside_trigger`, `..._831hz` | with the view trigger running on one input, not as a single shot, a pause on the other input holds through 30 frames and its samples do not change, the trigger input is never paused, and un-pausing brings the paused input back to changing samples; with the trigger on CH1 and then on CH2 |
+| `hw.pause.scope_logic`, `..._831hz` | with CH2 as the logic input (device mode 1, which no other test enters): a pause on CH2 holds while only CH1 is read with no trigger, and while only CH2 is read with the view trigger running on CH1, where its frozen samples must also stay in the same place from frame to frame (CH1's trigger delay is not applied to a paused CH2); a single shot on CH1 pauses both inputs and both stay paused. The QA rig wires nothing to the logic input, so its samples never change: there only its pause is judged, and the measurement of whether its frozen samples moved is recorded as not judged. On a rig whose logic input carries edges it is judged |
 | `hw.transport.{bulk,iso1,iso6}.measure` | the session really uses the transport asked for (librador allows only bulk on macOS, so the iso tests skip there) and measures a 2237 Hz sine on CH1 and a 4474 Hz triangle on CH2 at once (smooth waves, because a square's edges couple into the other input as spikes that can fake a crossing); its result gates the soak and the `_831hz` measure |
 | `hw.transport.{bulk,iso1,iso6}.measure_831hz` | once the transport's measure has passed, an 831 Hz sine on CH1 and an 831 Hz triangle on CH2, told apart by their shapes |
 | `hw.transport.{bulk,iso1,iso6}.restarts_831hz` | the transport opened eight times in a row, each start measuring an 831 Hz sine on CH1 and an 831 Hz triangle on CH2: the transport in use, no lost or corrupt frames in the judged window, and each input's frequency and shape. iso6 once started with its endpoints out of step on five starts in eight, which opening a transport once or twice can miss |
@@ -205,11 +209,13 @@ least 1.5 s and 10 frames (6 s for the first, while the board connects and
 starts streaming) until the window size is steady, then captures the frame as
 a PNG. The last five shots switch USB off.
 
-36 shots: every theme on the desktop Scope page; every side-panel page in
+37 shots: every theme on the desktop Scope page; every side-panel page in
 Classic Dark and Phosphor Retro; text sizes 0.85, 1.2 and 1.45 on the Scope
 and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
-1280x720; mobile at 480x720; and five of those with USB off. Desktop runs at
-1280x720.
+1280x720; mobile at 480x720; compact again in Classic Light, straight after
+mobile, which leaves the board in CH1-only mode at its own gain, so this shot
+has both traces only if switching layout sends the board the new layout's
+settings; and five of those with USB off. Desktop runs at 1280x720.
 
 **Phase 3 of 4, back on the worker thread: the firmware round trip.** It
 runs after the tour because it is the step most likely to break the USB link (both
@@ -352,7 +358,7 @@ directory per iteration instead.
  "planned": [{"id": "hw.board.present", "group": "hw", "title": "...", "level": "quick",
               "iteration": 1, "prerequisite": false}],
  "suite": {"name": "labrador --auto-qa", "commit": "<sha the build was configured from, or null>"},
- "app": {"version": "2.0.123", "labrador": "<argv[0]>", "labrador_cli": null, "firmware": "labrafirm_0010_03.hex"},
+ "app": {"version": "2.0.123", "labrador": "<argv[0]>", "labrador_cli": null, "firmware": "labrafirm_0012_03.hex"},
  "platform": {"os": "macOS", "os_version": "14.7.6", "arch": "x86_64", "hostname": "...",
               "virtual_machine": false, "hypervisor": null},
  "started_at": "2026-11-23T08:29:10Z", "finished_at": "2026-11-23T08:45:51Z",

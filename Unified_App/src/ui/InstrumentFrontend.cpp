@@ -285,16 +285,18 @@ void InstrumentFrontend::UpdateHardwareState(App& app)
 
     if (app.isFlashing())
         return; // the flash/recovery worker owns the USB state right now
-    if (app.isConnected())
+    if (app.boardNeedsFirmware())
     {
-        // Sentinel variants 179/176 mean the board wedged mid-enumeration
+        // Sentinel variants 179/176 mean the board wedged mid-enumeration.
+        // They are not the bundled firmware's, so the app does not count such
+        // a board as connected and the check is made here.
         const uint8_t firmware_variant = librador_get_device_firmware_variant();
         if (firmware_variant == 179 || firmware_variant == 176)
-        {
             librador_reset_usb();
-            app.setConnected(false);
-            return;
-        }
+        return;
+    }
+    if (app.isConnected())
+    {
         // The calibration wizard drives PSU voltage, device mode and gain
         // itself while active — keep the periodic senders off its lanes.
         const bool cal_wizard_active = CalibrationWidget.wizardActive();
@@ -378,6 +380,11 @@ void InstrumentFrontend::RenderMenuBar(App& app)
             {
                 ImGui::TextColored(constants::GRAY_TEXT, "Firmware update in progress");
             }
+            else if (app.boardNeedsFirmware())
+            {
+                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %hu.%hhu, needs updating",
+                    librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+            }
             else
             {
                 ImGui::TextColored(constants::GRAY_TEXT, "No Labrador board detected");
@@ -385,7 +392,7 @@ void InstrumentFrontend::RenderMenuBar(App& app)
 #ifndef __ANDROID__
             ImGui::Separator();
             // Reuses the mismatch modal flow (App::drawFirmwarePopup opens it)
-            if (ImGui::MenuItem("Reflash firmware", NULL, false, app.isConnected() && !app.isFlashing()))
+            if (ImGui::MenuItem("Reflash firmware", NULL, false, app.canReflashFirmware()))
                 app.requestFirmwareReflash();
 #endif
             ImGui::EndMenu();
@@ -452,6 +459,8 @@ void InstrumentFrontend::RenderMenuBar(App& app)
             else
                 TextRight("Labrador Connected     ");
         }
+        else if (app.boardNeedsFirmware())
+            TextRight("Labrador Needs A Firmware Update, See The Device Menu     ");
         else if (app.bootloaderSeen())
             TextRight("Labrador In Bootloader Mode     ");
         else
@@ -478,6 +487,19 @@ void InstrumentFrontend::handleShortcuts(App& app)
     // modal/popup owns input.
     if (io.WantTextInput || ImGui::IsAnyItemActive())
         return;
+
+    // Space, Up and Down are this app's shortcuts, so ImGui's keyboard navigation must not
+    // act on them too: Up/Down would move the nav cursor while they step the gain, and a
+    // Space after them would press the nav-focused item as well as toggling Run/Stop (on
+    // the Run/Stop button itself, toggling it straight back). Owning the keys hides them
+    // from navigation from the next frame on; the IsKeyPressed calls below still see them.
+    // Open popups and menus keep the keys for their own navigation.
+    if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+    {
+        const ImGuiID owner = ImGui::GetID("##app_shortcuts");
+        for (ImGuiKey key : { ImGuiKey_Space, ImGuiKey_UpArrow, ImGuiKey_DownArrow })
+            ImGui::SetKeyOwner(key, owner);
+    }
 
     const bool ctrl = io.KeyCtrl || io.KeySuper; // Cmd on macOS
 

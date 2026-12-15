@@ -38,7 +38,7 @@ oscilloscope before.
 | | |
 |---|---|
 | Oscilloscope | 2 ch, −20 V to +20 V, 1 MΩ input, 375 kSa/s per channel (750 kSa/s single-channel), ~100 kHz usable bandwidth |
-| Waveform generator | 2 ch, 0.15–9 V peak-to-peak, 1 Hz – 1 MHz, 8-bit / 1 MSa/s / 512-sample buffer, 50 Ω output |
+| Waveform generator | 2 ch, 0.15–9 V peak-to-peak, 1 Hz – 250 kHz (square to 500 kHz), 8-bit / 1 MSa/s / 512-sample buffer, 50 Ω output |
 | Power supply | 4.5–11 V, up to 0.75 W |
 | Logic analyzer | 2 ch, 3 MSa/s per channel, tolerant of 3.3 / 5 / 12 V logic |
 | Digital outputs | 4 pins, 3.3 V, 50 Ω source impedance |

@@ -64,6 +64,14 @@ LIBRADORSHARED_EXPORT int librador_reset_usb();
 LIBRADORSHARED_EXPORT int librador_avr_debug();
 //a1
 LIBRADORSHARED_EXPORT int librador_update_signal_gen_settings(int channel, unsigned char* sampleBuffer, int numSamples, double usecs_between_samples, double amplitude_v, double offset_v);
+// librador_update_signal_gen_settings refuses a sample count outside
+// 1..FGEN_MAX_SAMPLES with -1002 and a sample interval the Xmega timer cannot
+// count with -1003. The send_*_wave functions refuse with -5 a frequency that
+// is not positive or leaves too few samples a period to draw the shape: a
+// sample lasts at least 1 us, a square needs two a period and every other
+// shape four. The generator controls take their upper limits from here.
+constexpr double LIBRADOR_SIGGEN_SQUARE_MAX_HZ = 500000.0;
+constexpr double LIBRADOR_SIGGEN_MAX_HZ = 250000.0;
 LIBRADORSHARED_EXPORT int librador_send_sin_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_square_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
 LIBRADORSHARED_EXPORT int librador_send_sawtooth_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double phase_rad = 0.0);
@@ -78,6 +86,7 @@ LIBRADORSHARED_EXPORT int librador_get_signal_gen_output(int channel, double* fr
 //a2
 ////As above
 //a3
+// Refuses (-1) a voltage outside LIBRADOR_PSU_MIN_V..LIBRADOR_PSU_MAX_V (usbcallhandler.h).
 LIBRADORSHARED_EXPORT int librador_set_power_supply_voltage(double voltage);
 //a4
 ///As above, a1 and a2
@@ -131,6 +140,12 @@ LIBRADORSHARED_EXPORT std::vector<double> * librador_get_digital_data(int channe
 // overwritten or has not arrived yet.
 LIBRADORSHARED_EXPORT int librador_get_analog_sample_count(int channel, uint64_t* count);
 LIBRADORSHARED_EXPORT int librador_copy_analog_window(int channel, uint64_t start, int num, double* volts_out);
+// How many of `channel`'s samples librador_get_analog_data() has to draw on:
+// those taken in since the device mode was last set, when the buffer starts
+// again from empty.  The memory keeps what it held before, and that is what a
+// window reaching further back reads.  Returns 0 on success, -1 if the channel
+// has no analog samples in the current mode.
+LIBRADORSHARED_EXPORT int librador_get_analog_samples_since_reset(int channel, uint64_t* count);
 
 struct librador_capture_request {
     int trigger_channel = 1;        // 1 or 2
