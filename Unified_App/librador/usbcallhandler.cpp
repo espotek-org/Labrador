@@ -1,4 +1,5 @@
 #include "usbcallhandler.h"
+#include "frame_csum.h"
 #if defined(_WIN32) && (!defined(LIBUSB_API_VERSION) || LIBUSB_API_VERSION < 0x0100010C)
 #error "Windows builds need libusb_endpoint_set_raw_io(), from libusb 1.0.30 or later (the bundled copy)"
 #endif
@@ -114,12 +115,6 @@ void usbCallHandler::dispatch_frame(const unsigned char *frame750, const FrameGa
     memcpy(last_good_frame, frame750, ISO_PACKET_SIZE);
     last_good_gain = gain;
     last_good_prev_code = prev_code;
-}
-
-static unsigned char xor_csum_750(const unsigned char *p){
-    unsigned char c = 0;
-    for(int i = 0; i < ISO_PACKET_SIZE; i++) c ^= p[i];
-    return c;
 }
 
 void usbCallHandler::dispatch_lost_frames(uint64_t count){
@@ -301,7 +296,7 @@ void usbCallHandler::get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint6
 void usbCallHandler::handle_data_iso_packet(unsigned char *data, int length){
     if(length == ISO_PACKET_SIZE){
         queue_iso_frame(data);
-        note_frame_csum(xor_csum_750(data), true);
+        note_frame_csum(frame_csum::iso_frame_csum(data), true);
     } else {
         // Device skipped this frame (or partial) - hole in the stream.
         queue_iso_frame(nullptr);
@@ -330,9 +325,10 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
     }
     const uint64_t n = iso6_received[ep_index]++;
     if(length == ISO_PACKET_SIZE / AIO_EP_ISO6_COUNT){
-        unsigned char c = 0;
-        for(int i = 0; i < length; i++) c ^= data[i];
-        iso6_hist[ep_index][n % ISO6_HIST] = c;
+        // This slice's share of its frame's checksum (frame_csum.h): the XOR
+        // of a frame's six shares is the checksum its meta carries, which is
+        // what the alignment searches work from.
+        iso6_hist[ep_index][n % ISO6_HIST] = frame_csum::iso_slice_csum(data, ep_index);
     } else {
         iso6_hist[ep_index][n % ISO6_HIST] = -1;
     }
@@ -391,7 +387,7 @@ void usbCallHandler::drain_iso6_queues(){
         }
         if(complete){
             queue_iso_frame(frame);
-            note_frame_csum(xor_csum_750(frame), true);
+            note_frame_csum(frame_csum::iso_frame_csum(frame), true);
         } else {
             queue_iso_frame(nullptr);
             note_frame_csum(0, false);
@@ -444,8 +440,10 @@ void usbCallHandler::score_pending_meta(){
         // The expected lag first, then one either side, then two: the first
         // frame that matches one of the meta's checksums is the one it
         // describes.  (Requiring the match to be the only one in the window
-        // left too many frames untagged: an 8-bit XOR of a signal near zero
-        // takes few values, so a neighbour often matches too.)
+        // left too many frames untagged when the checksum was an XOR, which
+        // takes few values on a signal near zero, so that a neighbour often
+        // matched too.  With the CRC a neighbour matches by chance once in
+        // 256, or when it holds the same bytes.)
         static const int kLagOrder[5] = {0, -1, 1, -2, 2};
         int hit_lag = 0;
         long hit_idx = -1;
@@ -903,7 +901,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
             }
         }
         note_seq(seq);
-        if(xor_csum_750(payload) == csum){
+        if(frame_csum::bulk_frame_csum(payload) == csum){
             frames_ok++;
             dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
         } else {
