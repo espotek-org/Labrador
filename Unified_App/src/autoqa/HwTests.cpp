@@ -84,6 +84,20 @@ const Wave WAVES[] = {Wave::Sine, Wave::Square, Wave::Triangle, Wave::Sawtooth};
 // period) and the 831 Hz battery is a hard constraint of its own.
 constexpr double BASE_HZ = 2237;
 constexpr double ODD_HZ = 831.0;
+// The hw.pause tests read the scope the way a layout does once a display frame
+// (src/ui/android/plot_ui.cpp): the newest VIEW_WINDOW_S of each input as VIEW_SAMPLES
+// points, CH1 before CH2, once the stream has moved on by a frame's worth of samples. A
+// pause has to hold through PAUSE_FRAMES of those.
+constexpr double VIEW_WINDOW_S = 0.5;
+constexpr int VIEW_SAMPLES = 512;
+constexpr int VIEW_FRAME_SAMPLES = 6250; // 1/60 s at 375 kS/s
+constexpr int PAUSE_FRAMES = 30;
+constexpr double VIEW_TRIGGER_V = 1.5;
+// How long the stream may take to deliver a frame's samples before a hw.pause test gives
+// up: far longer than the 0.1 to 0.9 s a hypervisor now and then leaves the board unserviced.
+constexpr double VIEW_FRAME_TIMEOUT_S = 5;
+// CH1 as a scope input with CH2 as a logic input, which ScopeMode does not offer.
+constexpr int DEVICE_MODE_SCOPE_LOGIC = 1;
 
 // Whole periods [begin, end) of a sine capture whose residual from the window's
 // fit stays near the typical period's, and how many periods did not.
@@ -589,6 +603,134 @@ class Suite
         ctx.artifact(png, "png", label + ": captured waveform (blue), best fit (red) and expected (green dashed)");
     }
 
+    // --- hw.pause: the view trigger and the pause of each input ----------------
+    // librador has two triggers. The hw.trigger tests judge librador_capture_around_trigger.
+    // These judge the other one, the view trigger set with librador_set_trigger_settings,
+    // which shifts what librador_get_analog_data returns and, as a single shot, pauses both
+    // inputs: the mobile layout's Trigger tile. They make the calls that layout makes.
+
+    // Both inputs running and no view trigger, whatever a test set and wherever it stopped.
+    static void resetView()
+    {
+        for (int ch = 1; ch <= 2; ch++)
+        {
+            librador_set_trigger_settings(ch, o1buffer::trigger_settings{});
+            librador_set_virtual_transform_settings(ch, o1buffer::virtual_transform_settings{});
+        }
+    }
+    struct ViewGuard
+    {
+        ViewGuard() { resetView(); }
+        ~ViewGuard() { resetView(); }
+    };
+
+    // The Trigger tile: rising through VIEW_TRIGGER_V on `ch`, the other input's trigger off.
+    static void setViewTrigger(int ch, bool single_shot)
+    {
+        librador_set_trigger_settings(ch == 1 ? 2 : 1, o1buffer::trigger_settings{});
+        o1buffer::trigger_settings s;
+        s.trigger_type = o1buffer::TriggerType::Rising;
+        s.trigger_level = static_cast<float>(VIEW_TRIGGER_V);
+        s.is_single_shot = single_shot;
+        librador_set_trigger_settings(ch, s);
+    }
+
+    // The "||" box of the Virtual Transforms tile, which sends the input's whole settings.
+    static void setPauseBox(int ch, bool paused)
+    {
+        o1buffer::virtual_transform_settings s;
+        s.is_paused = paused;
+        librador_set_virtual_transform_settings(ch, s);
+    }
+
+    static std::string pausedText()
+    {
+        return std::string("CH1 ") + (librador_get_paused(1) ? "paused" : "running") + ", CH2 " +
+               (librador_get_paused(2) ? "paused" : "running");
+    }
+
+    // What a layout draws of one input this frame. `logic` reads CH2 as the logic input.
+    std::vector<double> viewFetch(TestContext& ctx, int ch, bool logic)
+    {
+        const std::vector<double>* v = logic ? librador_get_digital_data(ch, VIEW_WINDOW_S, VIEW_SAMPLES, 0)
+                                             : librador_get_analog_data(ch, VIEW_WINDOW_S, VIEW_SAMPLES, 0, 0);
+        if (v == nullptr || v->size() != static_cast<size_t>(VIEW_SAMPLES))
+            ctx.fail("librador returned no " + std::string(logic ? "logic" : "scope") + " samples for CH" +
+                     std::to_string(ch));
+        return *v;
+    }
+
+    // Waits until the stream has delivered a display frame's worth of new samples.
+    void nextViewFrame(TestContext& ctx)
+    {
+        uint64_t start = 0, now = 0;
+        if (librador_get_analog_sample_count(1, &start) != 0)
+            ctx.fail("CH1 is not streaming");
+        const double t0 = nowSeconds();
+        while (true)
+        {
+            if (librador_get_analog_sample_count(1, &now) != 0 || now < start)
+                ctx.fail("the stream restarted while a pause was being checked");
+            if (now - start >= static_cast<uint64_t>(VIEW_FRAME_SAMPLES))
+                return;
+            if (nowSeconds() - t0 > VIEW_FRAME_TIMEOUT_S)
+                ctx.fail("the stream delivered " + std::to_string(now - start) + " samples in " +
+                         num(VIEW_FRAME_TIMEOUT_S) + " s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+
+    // `frames` display frames, each reading `inputs` in that order. Counts, per input, the
+    // frames after which it was paused and the frames whose samples differed from the frame
+    // before; `last` carries each input's samples in and out (empty: nothing to compare with).
+    struct ViewFrames
+    {
+        int paused[2] = {0, 0};
+        int changed[2] = {0, 0};
+    };
+    ViewFrames viewFrames(TestContext& ctx, int frames, const std::vector<int>& inputs, bool ch2_logic,
+                          std::vector<double> last[2])
+    {
+        ViewFrames f;
+        for (int i = 0; i < frames; i++)
+        {
+            nextViewFrame(ctx);
+            for (const int ch : inputs)
+            {
+                std::vector<double> v = viewFetch(ctx, ch, ch == 2 && ch2_logic);
+                if (!last[ch - 1].empty() && v != last[ch - 1])
+                    f.changed[ch - 1]++;
+                last[ch - 1] = std::move(v);
+            }
+            for (int ch = 1; ch <= 2; ch++)
+                f.paused[ch - 1] += librador_get_paused(ch) ? 1 : 0;
+        }
+        return f;
+    }
+
+    // A count that must be exactly `expected`.
+    static void measureCount(TestContext& ctx, const std::string& name, int value, int expected)
+    {
+        ctx.measure(name, "", value, expected, expected, expected);
+    }
+
+    // Both generators and the scope for a hw.pause test in the two-input mode: a sine of `hz`
+    // on the trigger input and a triangle of the other test frequency on the other one, so the
+    // two never keep step and an input that is running shows different samples every frame.
+    void pauseSignals(TestContext& ctx, int trigger_ch, double hz)
+    {
+        const SignalSpec trig = SignalSpec::periodic(Wave::Sine, hz, 2, 0.5);
+        const SignalSpec other = SignalSpec::periodic(Wave::Triangle, hz == BASE_HZ ? ODD_HZ : BASE_HZ, 2, 0.5);
+        DeviceSession& s = session();
+        applyPsu(PSU_MIN_V);
+        const SignalOutput out1 = applySignal(1, trigger_ch == 1 ? trig : other);
+        const SignalOutput out2 = applySignal(2, trigger_ch == 2 ? trig : other);
+        s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+        const std::string c = "trigger on CH" + std::to_string(trigger_ch) + ": ";
+        ctx.measure(c + "SG1 realised frequency", "Hz", out1.frequency_hz);
+        ctx.measure(c + "SG2 realised frequency", "Hz", out2.frequency_hz);
+    }
+
     // --- tests -------------------------------------------------------------
     void boardPresent(TestContext& ctx);
     void wiring(TestContext& ctx, int ch);
@@ -605,6 +747,9 @@ class Suite
     void triggerPlacement(TestContext& ctx, double hz);
     void triggerTimeout(TestContext& ctx);
     void triggerDc(TestContext& ctx);
+    void pauseSingleShot(TestContext& ctx, double hz);
+    void pauseBesideTrigger(TestContext& ctx, double hz);
+    void pauseScopeLogic(TestContext& ctx, double hz);
     void transportMeasure(TestContext& ctx, const std::string& t, double hz, bool gates_soak);
     void transportRestarts(TestContext& ctx, const std::string& t);
     void transportSoak(TestContext& ctx, const std::string& t);
@@ -1138,6 +1283,159 @@ void Suite::triggerDc(TestContext& ctx)
     ctx.measure("librador_capture_around_trigger result (-5: no trigger)", "", rc, -5, -5, -5);
 }
 
+// A single shot on one input pauses both at the shot, and both stay paused while a layout
+// keeps reading the scope. (The fetch that took the shot paused the other input, and every
+// fetch after it released that pause again: the trigger input stayed frozen and the other
+// one ran on.) Then the way out: un-pausing the trigger input leaves the other one paused,
+// and the next read takes a second shot, which moves the other input's frozen samples too.
+void Suite::pauseSingleShot(TestContext& ctx, double hz)
+{
+    for (int trig = 1; trig <= 2; trig++)
+    {
+        const int other = trig == 1 ? 2 : 1;
+        const std::string c = "single shot on CH" + std::to_string(trig) + ": ";
+        const std::string both = "CH1 paused, CH2 paused";
+        pauseSignals(ctx, trig, hz);
+        const ViewGuard guard;
+        std::vector<double> last[2];
+        setViewTrigger(trig, false);
+        const ViewFrames running = viewFrames(ctx, 10, {1, 2}, false, last);
+        measureCount(ctx, c + "frames with an input paused while the trigger only runs (of 10)",
+                     running.paused[0] + running.paused[1], 0);
+
+        setViewTrigger(trig, true);
+        int frames_to_shot = 0;
+        while (!librador_get_paused(trig) && frames_to_shot < 60)
+        {
+            frames_to_shot++;
+            nextViewFrame(ctx);
+            last[0] = viewFetch(ctx, 1, false);
+            last[1] = viewFetch(ctx, 2, false);
+        }
+        ctx.measure(c + "frames read before the shot was taken", "", frames_to_shot, 1, 1, 10);
+        ctx.measureText(c + "after the read that took the shot", pausedText(), both);
+        const std::vector<double> at_shot = last[other - 1];
+
+        const ViewFrames held = viewFrames(ctx, PAUSE_FRAMES, {1, 2}, false, last);
+        const std::string of = " (of " + std::to_string(PAUSE_FRAMES) + ")";
+        measureCount(ctx, c + "frames after which CH" + std::to_string(trig) + " was still paused" + of,
+                     held.paused[trig - 1], PAUSE_FRAMES);
+        measureCount(ctx, c + "frames after which CH" + std::to_string(other) + " was still paused" + of,
+                     held.paused[other - 1], PAUSE_FRAMES);
+        measureCount(ctx, c + "frames in which CH" + std::to_string(trig) + "'s samples changed" + of,
+                     held.changed[trig - 1], 0);
+        measureCount(ctx, c + "frames in which CH" + std::to_string(other) + "'s samples changed" + of,
+                     held.changed[other - 1], 0);
+
+        setPauseBox(trig, false);
+        ctx.measureText(c + "after un-pausing CH" + std::to_string(trig), pausedText(),
+                        trig == 1 ? "CH1 running, CH2 paused" : "CH1 paused, CH2 running");
+        nextViewFrame(ctx);
+        viewFetch(ctx, 1, false);
+        viewFetch(ctx, 2, false);
+        ctx.measureText(c + "after the next read (a second shot)", pausedText(), both);
+        ctx.measureText(c + "CH" + std::to_string(other) + "'s frozen samples moved to the second shot",
+                        viewFetch(ctx, other, false) != at_shot ? "yes" : "no", "yes");
+    }
+}
+
+// A trigger that keeps running on one input leaves a pause on the other alone: the paused
+// input stays paused and keeps showing the same samples, and un-pausing it brings it back.
+void Suite::pauseBesideTrigger(TestContext& ctx, double hz)
+{
+    for (int trig = 1; trig <= 2; trig++)
+    {
+        const int other = trig == 1 ? 2 : 1;
+        const std::string c = "trigger on CH" + std::to_string(trig) + ", CH" + std::to_string(other) + " paused: ";
+        pauseSignals(ctx, trig, hz);
+        const ViewGuard guard;
+        std::vector<double> last[2];
+        setViewTrigger(trig, false);
+        viewFrames(ctx, 10, {1, 2}, false, last);
+
+        setPauseBox(other, true);
+        ctx.measureText(c + "after the pause", pausedText(),
+                        other == 1 ? "CH1 paused, CH2 running" : "CH1 running, CH2 paused");
+        // The paused input's samples from here on are its frozen record, with nothing live to
+        // compare against yet.
+        last[other - 1].clear();
+        const ViewFrames held = viewFrames(ctx, PAUSE_FRAMES, {1, 2}, false, last);
+        const std::string of = " (of " + std::to_string(PAUSE_FRAMES) + ")";
+        measureCount(ctx, c + "frames after which CH" + std::to_string(other) + " was still paused" + of,
+                     held.paused[other - 1], PAUSE_FRAMES);
+        measureCount(ctx, c + "frames in which CH" + std::to_string(other) + "'s samples changed (of " +
+                              std::to_string(PAUSE_FRAMES - 1) + ")",
+                     held.changed[other - 1], 0);
+        measureCount(ctx, c + "frames after which CH" + std::to_string(trig) + " was paused" + of,
+                     held.paused[trig - 1], 0);
+
+        setPauseBox(other, false);
+        const ViewFrames live = viewFrames(ctx, 10, {1, 2}, false, last);
+        measureCount(ctx, c + "frames after which CH" + std::to_string(other) + " was paused once un-paused (of 10)",
+                     live.paused[other - 1], 0);
+        ctx.measure(c + "frames in which CH" + std::to_string(other) + "'s samples changed once un-paused (of 10)",
+                    "", live.changed[other - 1], std::nullopt, 1);
+    }
+}
+
+// The same with CH2 as the logic input, where reading CH1 used to release a pause on CH2
+// with no trigger set at all. The QA rig wires nothing to the logic input, so its samples
+// never change and only its pause is judged here.
+void Suite::pauseScopeLogic(TestContext& ctx, double hz)
+{
+    session();
+    applyPsu(PSU_MIN_V);
+    const SignalOutput out = applySignal(1, SignalSpec::periodic(Wave::Sine, hz, 2, 0.5));
+    applySignal(2, SignalSpec::off());
+    if (librador_set_oscilloscope_gain(4) < 0)
+        ctx.fail("the board rejected gain 4");
+    const int rc = librador_set_device_mode(DEVICE_MODE_SCOPE_LOGIC);
+    if (rc != 0)
+        ctx.fail("the board rejected the scope + logic mode (code " + std::to_string(rc) + ")");
+    std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+    ctx.measure("SG1 realised frequency", "Hz", out.frequency_hz);
+    const ViewGuard guard;
+    const std::string of = " (of " + std::to_string(PAUSE_FRAMES) + ")";
+    std::vector<double> last[2];
+
+    // no trigger, and only CH1 read
+    viewFrames(ctx, 10, {1, 2}, true, last);
+    setPauseBox(2, true);
+    ctx.measureText("no trigger: after pausing CH2", pausedText(), "CH1 running, CH2 paused");
+    ViewFrames held = viewFrames(ctx, PAUSE_FRAMES, {1}, true, last);
+    measureCount(ctx, "no trigger, CH1 read: frames after which CH2 was still paused" + of, held.paused[1],
+                 PAUSE_FRAMES);
+
+    // a trigger running on CH1, and only CH2 read
+    resetView();
+    setViewTrigger(1, false);
+    viewFrames(ctx, 10, {1, 2}, true, last);
+    setPauseBox(2, true);
+    held = viewFrames(ctx, PAUSE_FRAMES, {2}, true, last);
+    measureCount(ctx, "trigger on CH1, CH2 read: frames after which CH2 was still paused" + of, held.paused[1],
+                 PAUSE_FRAMES);
+
+    // a single shot on CH1
+    resetView();
+    setViewTrigger(1, false);
+    viewFrames(ctx, 10, {1, 2}, true, last);
+    setViewTrigger(1, true);
+    int frames_to_shot = 0;
+    while (!librador_get_paused(1) && frames_to_shot < 60)
+    {
+        frames_to_shot++;
+        nextViewFrame(ctx);
+        last[0] = viewFetch(ctx, 1, false);
+        last[1] = viewFetch(ctx, 2, true);
+    }
+    ctx.measure("single shot on CH1: frames read before the shot was taken", "", frames_to_shot, 1, 1, 10);
+    ctx.measureText("single shot on CH1: after the read that took the shot", pausedText(), "CH1 paused, CH2 paused");
+    held = viewFrames(ctx, PAUSE_FRAMES, {1, 2}, true, last);
+    measureCount(ctx, "single shot on CH1: frames after which CH1 was still paused" + of, held.paused[0], PAUSE_FRAMES);
+    measureCount(ctx, "single shot on CH1: frames after which CH2 was still paused" + of, held.paused[1], PAUSE_FRAMES);
+    measureCount(ctx, "single shot on CH1: frames in which CH1's samples changed" + of, held.changed[0], 0);
+}
+
 // The 2237 Hz measure decides whether the transport is usable (gates_soak): its result is the
 // condition the soak and the 831 Hz measure need. At 2237 Hz the triangle runs at twice the
 // sine's frequency (4474 Hz), which tells the inputs apart; at 831 Hz both run at exactly
@@ -1543,6 +1841,21 @@ std::vector<HwTest> Suite::catalogue(Level level)
         [](Suite& s, TestContext& c) { s.triggerTimeout(c); });
     add("hw.trigger.no_false_trigger_on_dc", "A DC level on the trigger level does not trigger on noise", sg1,
         [](Suite& s, TestContext& c) { s.triggerDc(c); });
+    for (const double f : {BASE_HZ, ODD_HZ})
+    {
+        const std::string sfx = f == BASE_HZ ? "" : "_831hz";
+        const std::string sine = f == BASE_HZ ? "a 2237 Hz sine" : "an 831 Hz sine";
+        add("hw.pause.single_shot" + sfx,
+            "Pause: a single shot of the view trigger on " + sine + " freezes both inputs, and they stay frozen",
+            both, [f](Suite& s, TestContext& c) { s.pauseSingleShot(c, f); });
+        add("hw.pause.beside_trigger" + sfx,
+            "Pause: an input paused while the view trigger runs on the other (" + sine + ") stays paused", both,
+            [f](Suite& s, TestContext& c) { s.pauseBesideTrigger(c, f); });
+        add("hw.pause.scope_logic" + sfx,
+            "Pause: with CH2 as the logic input, its pause holds through reads, a trigger and a single shot on CH1 (" +
+                sine + ")",
+            sg1, [f](Suite& s, TestContext& c) { s.pauseScopeLogic(c, f); });
+    }
     // The transport tests need the board and not hw.wiring's conditions: those are measured over
     // the default transport, and when that one is the broken transport these tests are what
     // shows it. Each measures both loopbacks over its own transport (and stops on a wiring
