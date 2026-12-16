@@ -28,7 +28,8 @@ class Frontend
     // Cleanup (e.g. turn off signal generators) before teardown.
     virtual void shutDown(App& app) {}
 
-    // Called by the shared App when a board finishes connecting, so the
+    // Called by the shared App when a board finishes connecting, and when
+    // this frontend takes over a connected board from another layout, so the
     // frontend can run its post-connect widget init (device mode, signal
     // generators, scope gain). The App owns connection detection; the
     // form-factor-specific init lives here.

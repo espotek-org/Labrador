@@ -223,7 +223,15 @@ void App::ensureFrontend()
         (*slot)->loadSettings(m_settings);
     }
 
+    Frontend* const previous = m_active_frontend;
     m_active_frontend = slot->get();
+
+    // Each layout has its own settings and remembers what it last sent to the
+    // board, sending only what changes. After a switch the board still holds
+    // the previous layout's mode, gain and generator settings, so the layout
+    // taking over sends all of its own, as it does when a board connects.
+    if (m_active_frontend != previous && connected && !m_flashing)
+        m_active_frontend->onDeviceConnected(*this);
 }
 
 void App::pollDevice()
