@@ -24,6 +24,7 @@
 class DesktopFrontend : public InstrumentFrontend
 {
   public:
+    using InstrumentFrontend::InstrumentFrontend;
     void startUp(App& app) override;
     void loadSettings(Settings& s) override;
     void saveSettings(Settings& s) override;

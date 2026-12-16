@@ -87,8 +87,12 @@ Controls for *how you look at* signals.
   crosses the level: set one inside the wave's range, or turn Auto Level on.
   The trigger is what makes a repeating wave stand still: each sweep starts
   when the chosen channel crosses the level in the chosen direction.
-* **Probes** — per-channel attenuation (**1x / 5x / 10x**) if you use divider
-  probes, and a display **Offset** to separate overlapping traces visually.
+* **Channels** — a per-channel **Attenuation**, any number from 0.001 to 1000:
+  the trace is divided by it, so 2 shows it at half its voltage and 0.1 at ten
+  times (which is what a 10:1 divider probe needs). **Offset** then moves the
+  trace up or down, to separate overlapping ones. Both change how a trace is
+  shown, not what the data logger writes. `Scope → AC Coupling` takes a
+  channel's average off its trace, leaving the part that moves.
 * **Math Channel** — a third trace computed from an expression. Variables
   `osc1`, `osc2` and `t`; e.g. `osc1 - osc2` (differential measurement) or
   `sin(2*pi*100*t)` (reference wave). A green ✔ means the expression parses.
@@ -235,6 +239,10 @@ with an optional scanline overlay:
 | ![Phosphor Retro theme](images/docs_theme_phosphor.png) | ![Classic Light theme](images/docs_theme_classic_light.png) |
 
 `View → Text Size` scales the whole UI (Small → Extra Large).
+Every layout shows the same settings: switching carries them all over, and
+what the board is doing is not interrupted. (The mobile layout has fewer
+controls. A waveform or a hardware gain it cannot set stays as it was.)
+
 `View → Layout` switches between Desktop, Tablet, Mobile, and the
 touch-native **Compact** layout for small screens:
 

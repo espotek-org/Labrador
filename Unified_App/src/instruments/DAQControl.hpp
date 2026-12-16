@@ -16,8 +16,12 @@
 class DAQControl : public ControlWidget
 {
 public:
-	DAQControl(std::string label, ImVec2 size, const float* accentColour)
+	DAQControl(std::string label, ImVec2 size, const float* accentColour, InstrumentState& state)
 	    : ControlWidget(label, size, accentColour)
+	    , record_a(state.logger.record[0])
+	    , record_b(state.logger.record[1])
+	    , duration(state.logger.duration_s)
+	    , downsample_factor(state.logger.keep_every)
 	{}
 
 	/// <summary>
@@ -242,11 +246,12 @@ private:
 		  usbCallHandler::daqUnitOptions::Volts };
 	std::string out_path;
 
-	bool record_a = true;
-	bool record_b = false;
-	float duration = 1.0f; // seconds
+	// in the shared state
+	bool& record_a;
+	bool& record_b;
+	float& duration; // seconds
 	const ImU8 u8_one = 1;
-	ImU8 downsample_factor = 1;
+	ImU8& downsample_factor;
 
 	bool dialog_open = false;   // save dialog is up, waiting for the callback
 	bool recording = false;     // writer thread is running

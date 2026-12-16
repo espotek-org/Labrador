@@ -17,6 +17,15 @@ struct librador_view_trigger {
     }
 };
 
+// How a channel is shown: (volts at the input - their mean) * scale + offset_v.
+// Only the scope view has it; every other read, and what the data logger
+// writes, is the volts at the input.
+struct librador_view_transform {
+    double scale = 1;
+    double offset_v = 0;
+    bool ac_coupled = false; // take the mean over the time axis off
+};
+
 // What a frame of the scope view shows, in seconds on its time axis.
 struct librador_view_request {
     double t_min = 0;     // the axis

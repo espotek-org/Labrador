@@ -31,7 +31,8 @@ class Settings;
 // Shared base for the "instrument" form factors (DesktopFrontend and
 // LowResFrontend). Owns the full Monash control-widget set, the data those
 // widgets share, the pinout textures, the desktop chrome (menu bar, keyboard
-// shortcuts, help window) and the per-frame hardware servicing / auto-gain.
+// shortcuts, help window) and the per-frame servicing of the widgets that
+// measure. The settings the widgets edit are the app's (InstrumentState).
 // A subclass supplies only renderLayout(): the actual widget arrangement.
 //
 // Everything here is a faithful lift of the machinery that used to live in the
@@ -40,12 +41,10 @@ class Settings;
 class InstrumentFrontend : public Frontend
 {
   public:
+    explicit InstrumentFrontend(App& app);
     void startUp(App& app) override;
     void update(App& app) override;
-    void shutDown(App& app) override;
-    void onDeviceConnected(App& app) override;
-    void loadSettings(Settings& s) override;
-    void saveSettings(Settings& s) override;
+    void leave(App& app) override;
 
   protected:
     // The concrete widget arrangement for this form factor. Called inside an
@@ -60,30 +59,23 @@ class InstrumentFrontend : public Frontend
     void loadHelpFile();
     void renderHelpWindow(bool* p_open);
 
+    InstrumentState& state; // the app's
     bool showHelpWindow = false;
     const float min_widget_width = 420.0f;
 
-    // Widget set — identical construction to the Monash app
-    PSUControl PSUWidget = PSUControl("Power Supply Unit (PSU)", ImVec2(0, 0), constants::PSU_ACCENT);
-    SGControl SG1Widget = SGControl("Signal Generator 1 (SG1)", ImVec2(0, 0),
-        constants::SG1_ACCENT, 1, &PSUWidget.voltage);
-    SGControl SG2Widget = SGControl("Signal Generator 2 (SG2)", ImVec2(0, 0),
-        constants::SG2_ACCENT, 2, &PSUWidget.voltage);
-    OSCControl OSCWidget = OSCControl("Plot Settings", ImVec2(0, 0), constants::OSC_ACCENT);
+    // Widget set. Each edits its part of the shared state.
+    PSUControl PSUWidget;
+    SGControl SG1Widget;
+    SGControl SG2Widget;
+    OSCControl OSCWidget;
     PlotWidget PlotWidgetObj = PlotWidget("Plot Window", ImVec2(0, 0), constants::PLOT_ACCENT);
-    AnalysisToolsWidget analysisToolsWidget
-        = AnalysisToolsWidget("Analysis Tools", ImVec2(0, 0), constants::OSC_ACCENT);
-    InputsControl InputsWidget = InputsControl("Inputs", ImVec2(0, 0), constants::GEN_ACCENT);
-    MultimeterControl MultimeterWidget
-        = MultimeterControl("Multimeter", ImVec2(0, 0), constants::MATH_ACCENT);
-    LogicDecodeControl LogicWidget = LogicDecodeControl(
-        "Logic Analyzer / Decoder", ImVec2(0, 0), constants::SPECTRUM_ANALYSER_ACCENT);
-    DAQControl DAQWidget
-        = DAQControl("Data Logger (DAQ)", ImVec2(0, 0), constants::NETWORK_ANALYSER_ACCENT);
-    DigitalOutControl DigitalOutWidget
-        = DigitalOutControl("Digital Outputs", ImVec2(0, 0), constants::SG1_ACCENT);
-    CalibrationControl CalibrationWidget
-        = CalibrationControl("Calibration", ImVec2(0, 0), constants::SG2_ACCENT);
+    AnalysisToolsWidget analysisToolsWidget;
+    InputsControl InputsWidget;
+    MultimeterControl MultimeterWidget;
+    LogicDecodeControl LogicWidget;
+    DAQControl DAQWidget;
+    DigitalOutControl DigitalOutWidget;
+    CalibrationControl CalibrationWidget;
     DAQReplay DAQReplayWidget
         = DAQReplay("DAQ File Replay", ImVec2(0, 0), constants::NETWORK_ANALYSER_ACCENT);
     HelpWidget TroubleShoot = HelpWidget("Troubleshooting");

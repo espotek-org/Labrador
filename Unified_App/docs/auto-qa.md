@@ -211,11 +211,11 @@ least 1.5 s and 10 frames (6 s for the first, while the board connects and
 starts streaming) until the window size is steady, then captures the frame as
 a PNG. The last five shots switch USB off.
 
-36 shots: every theme on the desktop Scope page; every side-panel page in
+37 shots: every theme on the desktop Scope page; every side-panel page in
 Classic Dark and Phosphor Retro; text sizes 0.85, 1.2 and 1.45 on the Scope
 and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
-1280x720; mobile at 480x720; and five of those with USB off. Desktop runs at
-1280x720.
+1280x720; mobile at 480x720, with compact once more straight after it; and five
+of those with USB off. Desktop runs at 1280x720.
 
 **Phase 3 of 3, back on the worker thread: the firmware round trip.** It
 runs last because it is the step most likely to break the USB link (both
@@ -232,7 +232,10 @@ Each shot checks the app's status line (layout, theme, text size, board
 `streaming` or `usb-disabled`, no safety-mode, uninitialised-board or flashing
 state), that the window is the size asked for and the frame that size times a
 pixel scale between 1 and 3, and that the frame is not blank (at least 64
-distinct colours, no colour over 95 % of it, some luminance spread). Whether
+distinct colours, no colour over 95 % of it, some luminance spread). With the
+board, it also checks that the samples taken since the input mode was last set
+have gone on counting up from the shot before: every layout shows the app's one
+set of settings, so changing the layout sends the board nothing. Whether
 it looks right is for the reviewer: every screenshot carries an `expect`
 caption describing a correct render, including the signs of a lossy USB link.
 

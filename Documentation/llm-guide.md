@@ -78,7 +78,7 @@ multimeter (differential, CH1 minus CH2).
 |---|---|
 | Oscilloscope | 2 ch; −20 V…+20 V; 1 MΩ input; 375 kSa/s/ch shared 750 kSa/s; 8-bit (12-bit single-ch); BW ≈ 100 kHz; AC+DC coupled pins |
 | Scope hardware gain | 0.5×,1×,2×,4×,8×,16×,32×,64×; full-scale ≈ 1.65 V ± 23.65/gain; "Auto" available; Up/Down keys step it |
-| Probe attenuation (display) | 1x, 5x, 10x per channel + display offset −20…+20 V |
+| Attenuation (display) | 0.001–1000 per channel, the trace is divided by it (a 10:1 probe needs 0.1) + display offset −20…+20 V |
 | Waveform generator | 2 ch; Sine/Square/Sawtooth/Triangle + arbitrary (.tlw: DC, PRBS5 bundled); Vpp 0.15–9.0 V; freq 1 Hz–250 kHz (Square to 500 kHz); Vbase 0–9 V; phase 0–360°; square duty 1–100 %; 8-bit, 1 MSa/s, 512-sample buffer/ch; 50 Ω out; source ≤ 10 mA (sink ≈ Vout/1 kΩ + 50 µA) |
 | Power supply | 4.5–12.0 V; ≤ 0.75 W; ripple ≈ ±300 mV @10 V/10 mA, ±700 mV @10 V/100 mA; closed-loop (negligible source impedance); resets to 4.5 V every app start (deliberately not persisted) |
 | Logic analyzer | 2 ch; 3 MSa/s/ch; tolerates 3.3/5/12 V logic |

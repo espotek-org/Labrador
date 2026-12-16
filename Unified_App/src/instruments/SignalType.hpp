@@ -2,7 +2,7 @@
 #include "implot.h"
 #include "util.h"
 #include "UIComponents.hpp"
-#include "WaveformFile.h"
+#include "state/Waveforms.h"
 #include <algorithm>
 #include <string>
 #include <cmath>
@@ -16,28 +16,18 @@
 class GenericSignal
 {
 public:
-	// The procedural shapes: 1 Hz up to the highest frequency librador plays
-	// them at (LIBRADOR_SIGGEN_MAX_HZ; the square passes its own, higher one).
-	// The range used to end at 1 MHz, which librador refuses.
-	GenericSignal(const std::string& label, float* preview,
-	    float freq_max = static_cast<float>(LIBRADOR_SIGGEN_MAX_HZ))
-	    : GenericSignal(label, preview, 100.f, 1.0f, freq_max)
-	{
-	}
-
-	// Overload used by ArbitrarySignal: .tlw files carry per-file frequency
-	// limits (see WaveformFile).
-	GenericSignal(const std::string& label, float* preview, float freq_default,
-	    float freq_min, float freq_max)
-	    : label(label)
+	GenericSignal(const Waveform& waveform, WaveSettings& settings, float* preview)
+	    : waveform(waveform)
+	    , settings(settings)
+	    , label(waveform.name)
 	    , preview(preview)
-	    , amplitude("##" + label + "amp", "Vpeak-peak", 1.0f, 0.15f, 9.0f, "V",
+	    , amplitude("##" + label + "amp", "Vpeak-peak", settings.vpp, kWaveMinVpp, kWaveMaxVpp, "V",
 	          constants::volt_prefs, constants::volt_formats)
-	    , frequency("##" + label + "freq", "Frequency", freq_default, freq_min, freq_max,
+	    , frequency("##" + label + "freq", "Frequency", settings.hz, waveform.min_hz, waveform.max_hz,
 	          "Hz", constants::freq_prefs, constants::freq_formats)
-	    , offset("##" + label + "os", "Vbase", 0.0f, 0.0f, 9.0f, "V",
+	    , offset("##" + label + "os", "Vbase", settings.base_v, 0.0f, kWaveMaxBaseV, "V",
 	          constants::volt_prefs, constants::volt_formats)
-		, phase("##" + label + "phase", "Phase", 0.0f, 0.0f, 360.0f, "deg", constants::phase_prefs, constants::phase_formats)
+	    , phase("##" + label + "phase", "Phase", settings.phase_deg, 0.0f, 360.0f, "deg", constants::phase_prefs, constants::phase_formats)
 	{
 	}
 
@@ -226,14 +216,14 @@ public:
 				ImGui::Text("Duty Cycle");
 				ImGui::TableNextColumn();
 				ImGui::SetNextItemWidth(inpWidth);
-				if (ImGui::DragInt(("##dc_control_" + label).c_str(), &dutycycle, 1, 1,
+				if (ImGui::DragInt(("##dc_control_" + label).c_str(), &settings.duty_percent, 1, 1,
 					100, "%d", ImGuiSliderFlags_AlwaysClamp))
 				{
 					changed = true;
 					int period = constants::PREVIEW_RES;
 					for (int i = 0; i < constants::PREVIEW_RES; i++)
 					{
-						preview[i] = (float)i / period < dutycycle * 0.01 ? 1.0 : -1.0;
+						preview[i] = (float)i / period < settings.duty_percent * 0.01 ? 1.0 : -1.0;
 					}
 					preview[period] = preview[0];
 				}
@@ -247,23 +237,6 @@ public:
 		return changed;
 	}
 
-	/// <summary>
-	/// Set the Signal Generator on the labrador board. Returns the librador
-	/// error code (0 = accepted) so a reconnect resend can retry on a
-	/// transient failure instead of silently dropping the state.
-	/// </summary>
-	virtual int controlLab(int channel) = 0;
-
-	/// <summary>
-	/// Set signal generator amplitude to zero. Returns the librador error
-	/// code (0 = accepted), like controlLab.
-	/// </summary>
-	/// <param name="channel"></param>
-	virtual int turnOff(int channel)
-	{
-		return librador_send_sin_wave(channel, 100, 0.0, 0.0);
-	}
-
 	virtual std::vector<float> preview_generator(std::vector<float> t) = 0;
 
 	float getSignalMax()
@@ -272,38 +245,14 @@ public:
 	}
 
 	// ---- Direct value access for layouts that render their own controls
-	// (compact touch UI). After mutating a value, the caller must invoke
-	// SGControl::markSwitched() so the new settings reach the hardware.
+	// (compact touch UI).
 	SIValue& amplitudeValue() { return amplitude; }
 	SIValue& frequencyValue() { return frequency; }
 	SIValue& offsetValue() { return offset; }
 	SIValue& phaseValue() { return phase; }
-	bool hasDutyCycle() const { return label == "Square"; }
-	int dutyCycle() const { return dutycycle; }
-	void setDutyCycle(int dc) { dutycycle = std::clamp(dc, 1, 100); }
-	// Arbitrary (.tlw) waveforms have no phase control (see the
-	// ArbitrarySignal::renderProperties override).
-	virtual bool hasPhase() const { return true; }
-
-	/// <summary>
-	/// Hard-limit the output peak (amplitude + offset) to vmax by reducing
-	/// amplitude first, then offset. Returns true if anything was clamped.
-	/// </summary>
-	bool clampSignalMax(float vmax)
-	{
-		if (vmax < 0.0f)
-			vmax = 0.0f;
-		float peak = amplitude.getValue() + offset.getValue();
-		if (peak <= vmax)
-			return false;
-		float excess = peak - vmax;
-		float amp_cut = std::min(excess, amplitude.getValue());
-		amplitude.setLevel(amplitude.getValue() - amp_cut);
-		excess -= amp_cut;
-		if (excess > 0.0f)
-			offset.setLevel(std::max(0.0f, offset.getValue() - excess));
-		return true;
-	}
+	bool hasDutyCycle() const { return waveform.hasDutyCycle(); }
+	int dutyCycle() const { return settings.duty_percent; }
+	void setDutyCycle(int dc) { settings.duty_percent = std::clamp(dc, 1, 100); }
 
 private:
 	float preview_x_min = -0.01;
@@ -323,13 +272,14 @@ private:
 	}
 
 protected:
+	const Waveform& waveform;
+	WaveSettings& settings; // in the shared state
 	std::string label;
 	float* preview;
 	SIValue amplitude;
 	SIValue frequency;
 	SIValue offset;
 	SIValue phase;
-	int dutycycle = 50;
 	ImVec4 previewLineColor = IMPLOT_AUTO_COL; // ImPlot fork: replaces SetNextLineStyle
 };
 
@@ -341,17 +291,9 @@ class SineSignal : public GenericSignal
 {
 public:
 
-	SineSignal(const std::string& label)
-	    : GenericSignal(label, constants::sine_preview)
+	SineSignal(const Waveform& waveform, WaveSettings& settings)
+	    : GenericSignal(waveform, settings, constants::sine_preview)
 	{}
-
-	/// <summary>
-	/// Set the Signal Generator on the labrador board.
-	/// </summary>
-	int controlLab(int channel) override
-	{
-		return librador_send_sin_wave(channel, frequency.getValue(), amplitude.getValue(), offset.getValue(), phase.getValue()/180*M_PI);
-	}
 
 	std::vector<float> preview_generator(std::vector<float> t) override {
 		std::vector<float> y(t.size());
@@ -369,71 +311,9 @@ public:
 class SquareSignal : public GenericSignal
 {
 public:
-	SquareSignal(const std::string& label)
-	    : GenericSignal(label, constants::square_preview,
-	          static_cast<float>(LIBRADOR_SIGGEN_SQUARE_MAX_HZ))
-	{
-	}
-
-	/// <summary>
-	/// Set the Signal Generator on the labrador board.
-	/// </summary>
-	int controlLab(int channel) override
-	{
-		return librador_imgui_send_square_wave(
-		    channel, frequency.getValue(), amplitude.getValue(), offset.getValue(), dutycycle / 100.0, phase.getValue());
-	}
-
-
-	// Custom square function to adjust Duty Cycle. Could be integrated with future version of librador
-	int librador_imgui_send_square_wave(int channel, double frequency_Hz, double amplitude_v, double offset_v, double duty_cycle = 0.5, double phase=0.0)
-	{
-		if ((amplitude_v + offset_v) > 9.6)
-		{
-			return -1;
-			// Voltage range too high
-		}
-		if ((amplitude_v < 0) || (offset_v < 0))
-		{
-			return -2;
-			// Negative voltage
-		}
-
-		if ((channel != 1) && (channel != 2))
-		{
-			return -3;
-			// Invalid channel
-		}
-		int num_samples = fmin(1000000.0 / frequency_Hz, 512);
-		// The maximum number of samples that Labrador's buffer holds is 512.
-		// The minimum time between samples is 1us.  Using T=1/f, this gives a maximum
-		// sample number of 10^6/f.
-		num_samples = 2 * (num_samples / 2);
-		// Square waves need an even number.  Others don't care.
-		double usecs_between_samples = 1000000.0 / ((double)num_samples * frequency_Hz);
-		// Again, from T=1/f.
-		unsigned char* sampleBuffer = (unsigned char*)malloc(num_samples);
-
-		int i;
-		double x_temp;
-		for (i = 0; i < num_samples; i++)
-		{
-			x_temp = (double)i * (2.0 * M_PI / (double)num_samples);
-			// Generate points at interval 2*pi/num_samples.
-			sampleBuffer[i] = sample_generator(x_temp-phase/180*M_PI, duty_cycle);
-		}
-
-		int error = librador_update_signal_gen_settings(channel, sampleBuffer, num_samples,
-			usecs_between_samples, amplitude_v, offset_v);
-
-		free(sampleBuffer);
-		return error;
-	}
-
-	unsigned char sample_generator(double x, double duty_cycle = 0.5)
-	{
-		return (fmod(x+2*M_PI, 2*M_PI) < 2*M_PI*duty_cycle) ? 255 : 0;
-	}
+	SquareSignal(const Waveform& waveform, WaveSettings& settings)
+	    : GenericSignal(waveform, settings, constants::square_preview)
+	{}
 
 	std::vector<float> preview_generator(std::vector<float> t) override {
 		std::vector<float> y(t.size());
@@ -442,7 +322,7 @@ public:
 			// Square wave function with duty cycle
 			float t = std::fmod(frequency.getValue() * val - phase.getValue() / 360.0f, 1.0f);
 			if (t < 0) t += 1.0f; // Handle negative values
-			return amplitude.getValue() * (t < dutycycle/100.0) + offset.getValue();
+			return amplitude.getValue() * (t < settings.duty_percent/100.0) + offset.getValue();
 		});
 		return y;
 	}
@@ -454,19 +334,9 @@ public:
 class SawtoothSignal : public GenericSignal
 {
 public:
-	SawtoothSignal(const std::string& label)
-	    : GenericSignal(label, constants::sawtooth_preview)
-	{
-	}
-
-	/// <summary>
-	/// Set the Signal Generator on the labrador board.
-	/// </summary>
-	int controlLab(int channel) override
-	{
-		return librador_send_sawtooth_wave(
-		    channel, frequency.getValue(), amplitude.getValue(), offset.getValue(), phase.getValue()/180*M_PI);
-	}
+	SawtoothSignal(const Waveform& waveform, WaveSettings& settings)
+	    : GenericSignal(waveform, settings, constants::sawtooth_preview)
+	{}
 
 	std::vector<float> preview_generator(std::vector<float> t) override {
 		std::vector<float> y(t.size());
@@ -486,18 +356,9 @@ public:
 class TriangleSignal : public GenericSignal
 {
 public:
-	TriangleSignal(const std::string& label)
-	    : GenericSignal(label, constants::triangle_preview)
-	{
-	}
-
-	/// <summary>
-	/// Set the Signal Generator on the labrador board.
-	/// </summary>
-	int controlLab(int channel) override
-	{
-		return librador_send_triangle_wave(channel, frequency.getValue(), amplitude.getValue(), offset.getValue(), phase.getValue()/180*M_PI);
-	}
+	TriangleSignal(const Waveform& waveform, WaveSettings& settings)
+	    : GenericSignal(waveform, settings, constants::triangle_preview)
+	{}
 
 	std::vector<float> preview_generator(std::vector<float> t) override {
 		std::vector<float> y(t.size());
@@ -513,58 +374,15 @@ public:
 };
 
 /// <summary>Arbitrary waveform loaded from a bundled .tlw file (Qt parity:
-/// adds DC and PRBS5, plus any user waveform listed in _list.wfl). The raw
-/// samples are sent to the hardware with the frequency/amplitude/offset maths
-/// of the Qt driver (functiongencontrol.cpp + genericusbdriver.cpp), and the
-/// preview plots the actual file samples.
+/// adds DC and PRBS5, plus any user waveform listed in _list.wfl). The preview
+/// plots the actual file samples.
 /// </summary>
 class ArbitrarySignal : public GenericSignal
 {
 public:
-	ArbitrarySignal(WaveformFile wf)
-	    : GenericSignal(wf.name, nullptr,
-	          // Qt defaults ChannelData::freq to 1 kHz; clamp into the file's
-	          // playable range (see WaveformFile for the limit derivation).
-	          std::clamp(1000.0f, static_cast<float>(wf.minFreq()),
-	              static_cast<float>(wf.maxFreq())),
-	          static_cast<float>(wf.minFreq()), static_cast<float>(wf.maxFreq()))
-	    , file(std::move(wf))
-	{
-	}
-
-	/// <summary>
-	/// Set the Signal Generator on the labrador board.
-	/// </summary>
-	int controlLab(int channel) override
-	{
-		// Work on a copy: the T-stretch below must never mutate the file data.
-		std::vector<unsigned char> buf(file.samples.begin(), file.samples.end());
-		const double freq = frequency.getValue();
-
-		// Qt genericUsbDriver::sendFunctionGenData T-stretching: halve the
-		// sample count (keeping every 2^shift-th sample) until the playback
-		// rate fits under the 1 MSPS DAC ceiling. The frequency control is
-		// clamped to maxFreq, so shift never exceeds divisibility-1.
-		int shift = 0;
-		while (static_cast<double>(buf.size() >> shift) * freq > WaveformFile::DAC_SPS)
-			shift++;
-		if (shift != 0)
-		{
-			const size_t newLength = buf.size() >> shift;
-			for (size_t i = 0; i < newLength; ++i)
-				buf[i] = buf[i << shift];
-			buf.resize(newLength);
-		}
-
-		// One waveform period = numSamples * usecs_between_samples = 1/freq.
-		// librador converts this into the exact Xmega timer period + clock
-		// divider pair the Qt driver computes (CLOCK_FREQ/(div*len*freq)-0.5).
-		const double usecs_between_samples
-		    = 1e6 / (static_cast<double>(buf.size()) * freq);
-		return librador_update_signal_gen_settings(channel, buf.data(),
-		    static_cast<int>(buf.size()), usecs_between_samples, amplitude.getValue(),
-		    offset.getValue());
-	}
+	ArbitrarySignal(const Waveform& waveform, WaveSettings& settings)
+	    : GenericSignal(waveform, settings, nullptr)
+	{}
 
 	/// <summary>
 	/// Amplitude/frequency/offset only: .tlw waveforms have no phase or duty
@@ -595,23 +413,18 @@ public:
 		return changed;
 	}
 
-	bool hasPhase() const override { return false; }
-
 	// Preview shows the actual file samples (sample-and-hold between points).
 	std::vector<float> preview_generator(std::vector<float> t) override
 	{
 		std::vector<float> y(t.size());
-		const int n = static_cast<int>(file.samples.size());
+		const int n = static_cast<int>(waveform.samples.size());
 
 		std::transform(t.begin(), t.end(), y.begin(), [this, n](float val) {
 			float u = std::fmod(frequency.getValue() * val, 1.0f);
 			if (u < 0) u += 1.0f; // Handle negative values
 			const int idx = std::min(static_cast<int>(u * n), n - 1);
-			return amplitude.getValue() * (file.samples[idx] / 255.0f) + offset.getValue();
+			return amplitude.getValue() * (waveform.samples[idx] / 255.0f) + offset.getValue();
 		});
 		return y;
 	}
-
-private:
-	WaveformFile file;
 };

@@ -126,5 +126,6 @@ class AutoQa
     int m_last_w = 0, m_last_h = 0, m_stable_frames = 0;
     bool m_usb_disabled = false;
     bool m_board_seen_streaming = false;
+    uint64_t m_shot_samples = 0; // at the last board shot; 0: none to compare with
 };
 } // namespace autoqa

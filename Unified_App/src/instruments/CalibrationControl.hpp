@@ -1,6 +1,7 @@
 #pragma once
 #include "ControlWidget.hpp"
 #include "librador.h"
+#include "state/InstrumentState.h"
 #include "util.h"
 #include <cmath>
 #include <cstdio>
@@ -20,83 +21,34 @@
 /// on CH1 at 5 V (hardware gain 4) and 10 V (gain 1); the mean error becomes
 /// a voltage offset applied by librador_set_psu_calibration_offset.
 ///
-/// Persistence is the App's job: persist vref(1/2), gainScale(1/2) when
-/// calibrationValid(), and psuOffset() when psuOffsetValid(); restore at
-/// startup via applyStored / applyStoredPsuOffset.
+/// The result goes into the shared state (InstrumentState::calibration), which
+/// the app keeps in settings.ini and Board hands to librador.
 ///
 /// App integration requirements while wizardActive():
-///   - do NOT run PSUControl::controlLab (it would overwrite the 5 V / 10 V
-///     calibration setpoints, Qt equivalent: psuSlider forced to 0), and do
-///     NOT run auto-gain or re-apply the OSC gain selection (the PSU stages
-///     own the hardware gain, Qt equivalent: setAutoGain(false)).
-///   - the wizard switches the device mode itself (dual scope for the scope
-///     stages, CH1-only for the PSU stages, mirroring Qt's workspace change);
-///     after the wizard the App should re-assert InputsControl's mode (e.g.
-///     InputsControl::markDirty()).
+///   - Board::update is told the board is borrowed: it sends no supply
+///     voltage, input mode or gain (the 5 V / 10 V setpoints and the gain are
+///     the wizard's).
+///   - afterwards Board::resendInput() restores the input mode, which the
+///     wizard switched by itself.
 /// </summary>
 class CalibrationControl : public ControlWidget
 {
 public:
-	CalibrationControl(std::string label, ImVec2 size, const float* accentColour)
+	CalibrationControl(std::string label, ImVec2 size, const float* accentColour, InstrumentState& state)
 	    : ControlWidget(label, size, accentColour)
+	    , state(state)
+	    , scope_valid(state.calibration.scope_valid)
+	    , vref_ch(state.calibration.vref)
+	    , gain_scale_ch(state.calibration.gain_scale)
+	    , psu_valid(state.calibration.psu_valid)
+	    , psu_offset(state.calibration.psu_offset_v)
 	{}
 
-	// ------------------------------------------------------------------
-	// Persistence API (used by the App's settings store)
-	// ------------------------------------------------------------------
-
-	/// <summary>True once a scope calibration is active (completed wizard or
-	/// applyStored). The App should persist vref/gainScale only when true.
-	/// </summary>
-	bool calibrationValid() const { return scope_valid; }
-
-	/// <summary>Measured channel bias voltage, Qt CalibrateVrefCHx semantics
-	/// (neutral 1.65). ch is 1 or 2.</summary>
-	double vref(int ch) const
+	/// <summary>The app is leaving this layout: give the board back.</summary>
+	void cancelIfRunning()
 	{
-		IM_ASSERT(ch == 1 || ch == 2);
-		return vref_ch[ch - 1];
-	}
-
-	/// <summary>Gain correction as a multiplier on the nominal R4/(R3+R4)
-	/// frontend gain (neutral 1.0). Qt persists the absolute gain
-	/// (CalibrateGainCHx); that equals gainScale(ch) * R4/(R3+R4).
-	/// ch is 1 or 2.</summary>
-	double gainScale(int ch) const
-	{
-		IM_ASSERT(ch == 1 || ch == 2);
-		return gain_scale_ch[ch - 1];
-	}
-
-	/// <summary>Restore a persisted scope calibration (both channels) and mark
-	/// it valid. Safe to call before librador_init / before the board is
-	/// connected — values are re-applied from controlLab until librador
-	/// accepts them.</summary>
-	void applyStored(double vref1, double gain1, double vref2, double gain2)
-	{
-		vref_ch[0] = vref1;
-		gain_scale_ch[0] = gain1;
-		vref_ch[1] = vref2;
-		gain_scale_ch[1] = gain2;
-		scope_valid = true;
-		needs_apply = !applyScopeCalToLibrador();
-	}
-
-	/// <summary>True once a PSU calibration is active (completed wizard or
-	/// applyStoredPsuOffset).</summary>
-	bool psuOffsetValid() const { return psu_valid; }
-
-	/// <summary>PSU offset in volts, Qt CalibratePsu semantics (neutral 0).
-	/// </summary>
-	double psuOffset() const { return psu_offset; }
-
-	/// <summary>Restore a persisted PSU calibration offset. Same
-	/// apply-when-possible behaviour as applyStored.</summary>
-	void applyStoredPsuOffset(double offset)
-	{
-		psu_offset = offset;
-		psu_valid = true;
-		needs_apply |= (librador_set_psu_calibration_offset(psu_offset) != 0);
+		if (wizardActive())
+			cancelWizard();
 	}
 
 	/// <summary>Persist the current calibration into the board's EEPROM
@@ -110,20 +62,6 @@ public:
 			return;
 		librador_save_calibration_to_device(vref_ch[0], gain_scale_ch[0],
 			vref_ch[1], gain_scale_ch[1], psu_offset);
-	}
-
-	/// <summary>Fetch calibration from the board's EEPROM and apply it
-	/// (device copy wins over local settings - it travels with the
-	/// hardware).  Returns true if a valid stored calibration was loaded.
-	/// Call once per connection.</summary>
-	bool loadFromDevice()
-	{
-		double v1, g1, v2, g2, po;
-		if (librador_load_calibration_from_device(&v1, &g1, &v2, &g2, &po) != 0)
-			return false;
-		applyStored(v1, g1, v2, g2);
-		applyStoredPsuOffset(po);
-		return true;
 	}
 
 	/// <summary>True while the wizard is running (see the class comment for
@@ -251,15 +189,6 @@ public:
 	/// </summary>
 	bool controlLab() override
 	{
-		// Re-push restored calibration once librador is ready (applyStored may
-		// run before librador_init at app startup).
-		if (needs_apply)
-		{
-			bool ok = applyScopeCalToLibrador();
-			ok = (librador_set_psu_calibration_offset(psu_offset) == 0) && ok;
-			needs_apply = !ok;
-		}
-
 		if (cancel_requested)
 		{
 			cancel_requested = false;
@@ -365,13 +294,14 @@ private:
 	double settle_deadline = 0.0;
 	std::string error_text;
 
-	// Active calibration (what vref()/gainScale()/psuOffset() report)
-	double vref_ch[2] = { kNeutralVref, kNeutralVref };
-	double gain_scale_ch[2] = { kNeutralGainScale, kNeutralGainScale };
-	bool scope_valid = false;
-	double psu_offset = 0.0;
-	bool psu_valid = false;
-	bool needs_apply = false;
+	// The calibration in force, in the shared state. Board hands it to
+	// librador, and here it is handed over at once where a stage needs it.
+	InstrumentState& state;
+	bool& scope_valid;
+	double (&vref_ch)[2];
+	double (&gain_scale_ch)[2];
+	bool& psu_valid;
+	double& psu_offset;
 
 	// Pre-wizard snapshot, restored on Cancel/failure/disconnect. (Deviation
 	// from Qt, which persists the neutral values it resets to at wizard start;
@@ -445,7 +375,7 @@ private:
 		gain_scale_ch[0] = prev_gain_scale_ch[0];
 		gain_scale_ch[1] = prev_gain_scale_ch[1];
 		scope_valid = prev_scope_valid;
-		needs_apply = !applyScopeCalToLibrador();
+		applyScopeCalToLibrador();
 	}
 
 	/// <summary>Qt on_actionCalibrate_triggered: change workspace to dual
@@ -601,7 +531,7 @@ private:
 	{
 		psu_offset = prev_psu_offset;
 		psu_valid = prev_psu_valid;
-		needs_apply |= (librador_set_psu_calibration_offset(psu_offset) != 0);
+		librador_set_psu_calibration_offset(psu_offset);
 		librador_set_oscilloscope_gain(prev_scope_gain);
 		if (restore_psu_voltage)
 			librador_set_power_supply_voltage(4.5); // Qt: setPsu(4.5) + slider 0
@@ -715,10 +645,8 @@ private:
 
 	void abortForDisconnect()
 	{
-		// Restore widget-side state; the librador re-apply is deferred via
-		// needs_apply because calibration calls still succeed while
-		// disconnected but gain/PSU restores need the link (they are simply
-		// skipped — the board reboots to power-on defaults anyway).
+		// Restore the calibration; Board hands it to librador again. The gain
+		// and the PSU need the link, and Board sends both at the next connect.
 		switch (stage)
 		{
 		case Stage::ScopeDisconnectPrompt:
@@ -732,7 +660,6 @@ private:
 		case Stage::Psu10Settle:
 			psu_offset = prev_psu_offset;
 			psu_valid = prev_psu_valid;
-			needs_apply = true;
 			break;
 		default:
 			break;
@@ -746,16 +673,15 @@ private:
 		stage = Stage::Failed;
 	}
 
-	/// <summary>Qt's workspace change also unchecks AC coupling and pause;
-	/// reset the librador-side equivalents so measurements see raw DC-coupled
-	/// data. (The desktop widgets keep these client-side, so this is normally
-	/// a no-op, but Brent-era layouts use them.) The trigger only places the
-	/// plot, never what is measured here.</summary>
-	static void neutraliseChannelView(int ch)
+	/// <summary>Qt's workspace change also unchecks AC coupling and pause. Only
+	/// the plot is AC coupled or triggered here, never what is measured; a
+	/// pause does hold the samples.</summary>
+	void neutraliseChannelView(int ch)
 	{
-		librador_set_virtual_transform_settings(
-		    ch, o1buffer::virtual_transform_settings{});
+		state.ch[ch - 1].paused = false;
+		librador_set_paused(ch, false);
 	}
+
 
 	// ------------------------------------------------------------------
 	// UI helpers

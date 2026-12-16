@@ -91,7 +91,6 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
                 ImGui::BeginDisabled(!(checkbox_enable[j][ch-1]));
                 if((ImGui::custom_Checkbox(full_checkbox_label, checkbox_bool[j][ch-1]))||(*checkbox_bool[j][ch-1] && !checkbox_enable[j][ch-1])) {
                     mode_update = true;
-                    changed = true;
                 }
                 *(checkbox_bool[j][ch-1]) &= checkbox_enable[j][ch-1];
 
@@ -128,7 +127,6 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::SetCursorScreenPos(positions[i]);
         ImGui::BeginDisabled(!checkbox_enable[i]);
         if((ImGui::custom_Checkbox(internal_labels[i], checkbox_bool[i])) || (*checkbox_bool[i] && !checkbox_enable[i])) {
-            changed = true;
             mode_update = true;
         }
         *checkbox_bool[i] &= checkbox_enable[i];
@@ -147,15 +145,15 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::EndGroup();
 
     if (mode_update)
-        update_device_mode();
+        send_mode();
 }
 
 bool inputsUI::logic_AB_enabled(int ch)
 {
     // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    if(mode == Mode::ScopeLogic)
+    if(mode() == Mode::ScopeLogic)
         return ch==2;
-    else if (mode == Mode::Multimeter)
+    else if (mode() == Mode::Multimeter)
         return false;
     else
         return logic_enable[ch-1];
@@ -164,20 +162,13 @@ bool inputsUI::logic_AB_enabled(int ch)
 bool inputsUI::ch_enabled(int ch)
 {
     // for argument 'ch': 1==ChA ; 2==ChB, where ChA/B refer to plotted lines.  Except in ScopeLogic and Multimeter modes, ChA is scope or logic Ch1 and ChB is scope or logic Ch2.
-    if(mode == Mode::ScopeLogic)
+    if(mode() == Mode::ScopeLogic)
         return true;
-    else if (mode == Mode::Multimeter)
+    else if (mode() == Mode::Multimeter)
         return ch==1;
     else
         return scope_enable[ch-1]||logic_enable[ch-1];
     return false;
-}
-
-bool inputsUI::changed_since_last()
-{
-    bool changed_temp = changed;
-    changed = false;
-    return changed_temp;
 }
 
 bool inputsUI::logic_on()
@@ -187,7 +178,7 @@ bool inputsUI::logic_on()
 
 bool inputsUI::scopelogic_mode()
 {
-    return mode == Mode::ScopeLogic;
+    return mode() == Mode::ScopeLogic;
 }
 
 int inputsUI::get_height()
@@ -203,25 +194,33 @@ int inputsUI::get_height()
     return height;
 }
 
-void inputsUI::update_device_mode()
+void inputsUI::send_mode()
 {
     if(scope_enable[0] && !scope_enable[1] && !logic_enable[0] && !scope750)
-        mode = Mode::Ch1Scope;
+        state->input = Mode::Ch1Scope;
     else if (scope_enable[0] && logic_enable[0])
-        mode = Mode::ScopeLogic;
+        state->input = Mode::ScopeLogic;
     else if (scope_enable[0] && scope_enable[1])
-        mode = Mode::ScopeScope;
+        state->input = Mode::ScopeScope;
     else if (logic_enable[0] && !logic_enable[1] && !scope_enable[0])
-        mode = Mode::Ch1Logic;
+        state->input = Mode::Ch1Logic;
     else if (logic_enable[0] && logic_enable[1])
-        mode = Mode::LogicLogic;
+        state->input = Mode::LogicLogic;
     else if (!(scope_enable[0] || scope_enable[1] || logic_enable[0] || logic_enable[1] || mm))
-        mode = Mode::None;
+        state->input = Mode::None;
     else if (scope750)
-        mode = Mode::Scope750;
+        state->input = Mode::Scope750;
     else if (mm)
-        mode = Mode::Multimeter;
-
-    librador_set_device_mode((int) mode);
+        state->input = Mode::Multimeter;
 }
 
+void inputsUI::read_mode()
+{
+    const Mode m = mode();
+    scope_enable[0] = m == Mode::Ch1Scope || m == Mode::ScopeLogic || m == Mode::ScopeScope || m == Mode::Scope750;
+    scope_enable[1] = m == Mode::ScopeScope;
+    logic_enable[0] = m == Mode::ScopeLogic || m == Mode::Ch1Logic || m == Mode::LogicLogic; // CH2's input, beside the scope
+    logic_enable[1] = m == Mode::LogicLogic;
+    scope750 = m == Mode::Scope750;
+    mm = m == Mode::Multimeter;
+}

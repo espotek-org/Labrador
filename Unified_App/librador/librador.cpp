@@ -612,12 +612,18 @@ int librador_find_view_edges(int channel, bool rising, double level_v, double t_
     return internal_librador_object->usb_driver->find_view_edges(channel, rising, level_v, t_min, t_max, *t);
 }
 
-void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings)
+void librador_set_view_transform(int channel, const librador_view_transform* transform)
 {
     if(!internal_librador_object) return;
-    return internal_librador_object->usb_driver->setVirtualTransformSettings(channel, new_virtual_transform_settings);
+    internal_librador_object->usb_driver->set_view_transform(channel, *transform);
 }
- 
+
+double librador_get_view_mean(int channel)
+{
+    if(!internal_librador_object) return 0;
+    return internal_librador_object->usb_driver->get_view_mean(channel);
+}
+
 char * librador_get_uart_string(int channel, bool* parity_check)
 {
     if(!internal_librador_object) return nullptr;

@@ -9,6 +9,7 @@
 #include <array>
 #include <float.h>
 #include "TVD.hpp"
+#include "state/InstrumentState.h"
 #define _USE_MATH_DEFINES
 #include "math.h"
 #include <cmath>
@@ -29,9 +30,6 @@ public:
 		plan = fftw_plan_dft_r2c_1d(ft_size, data_ft_in, data_ft_out,FFTW_ESTIMATE);
 		reverse_plan = fftw_plan_dft_c2r_1d(
 		    ft_size, data_ft_out_filtered, data_ft_in_filtered, FFTW_ESTIMATE);
-		// init mini buffer to all 1.65 (adc_center)
-		mini_buffer.resize(int(max_sample_rate * mini_buffer_length));
-		std::fill(mini_buffer.begin(), mini_buffer.end(), 1.65);
 		data_ft_out_normalized.resize(ft_size);
 	}
 	void SetRawData() // sets the raw_data vector to be used for signal properties (to be changed soon)
@@ -73,7 +71,6 @@ public:
 			time = {};
 			data = {};
 		}
-		ApplyDisplayTransform(data);
 		time_step = 1 / sample_rate_hz;
 	}
 	// SetData overload to set data directly (used for math channel).
@@ -136,8 +133,7 @@ public:
 	// Returns the number of traces built (newest edge first). Call
 	// EyeTime()/EyeTraces() for the shared time base and the sweeps.
 	// When paused the previous eye is kept, like every other Set*/Get* here.
-	// input_level is in volts at the input (InputVolts).
-	int GetEyeDiagram(bool rising, double input_level, int max_traces)
+	int GetEyeDiagram(bool rising, double level, int max_traces)
 	{
 		if (!paused)
 		{
@@ -150,10 +146,9 @@ public:
 			std::vector<double> src_time, src, edges;
 			if (max_traces > 0 && time_window > 0
 			    && librador_get_view_analog(channel, t_first, time_max, sample_rate_hz, &src_time, &src) == 0
-			    && librador_find_view_edges(channel, rising, input_level, t_first, time_max, &edges) == 0
+			    && librador_find_view_edges(channel, rising, level, t_first, time_max, &edges) == 0
 			    && src.size() >= 8 && edges.size() >= 2)
 			{
-				ApplyDisplayTransform(src);
 				std::vector<int> trig_idx;
 				for (double t : edges)
 					trig_idx.push_back((int)std::lround((t - src_time.front()) * sample_rate_hz));
@@ -193,24 +188,13 @@ public:
 	}
 	const std::vector<double>& EyeTime() const { return eye_time; }
 	const std::vector<std::vector<double>>& EyeTraces() const { return eye_traces; }
-	// Per-channel display transform (probe attenuation + offset). Qt parity
-	// (isodriver.cpp frameActionGeneric):
-	//     displayed = measured / attenuation + offset
-	// A pure display transform: every voltage vector fetched from librador
-	// for plotting/analysis passes through it, so the plot, trigger search,
-	// auto trigger level, signal properties, exports and spectrum all live in
-	// the same displayed-volts domain. The auto-gain mini buffer is the one
-	// deliberate exception — it must stay in raw ADC volts.
-	// PlotWidget::UpdateOscData pushes the OSCControl state in each frame.
-	void SetDisplayTransform(double attenuation, double offset)
+	// How the channel is shown (librador_set_view_transform). The plot's
+	// samples arrive that way; the vectors read for the measurements and the
+	// spectrum are put through the same here, so that all of it is in the
+	// volts of the trace.
+	void SetDisplay(const ChannelState& c)
 	{
-		this->display_attenuation = attenuation;
-		this->display_offset = offset;
-	}
-	// The inverse: a displayed voltage (the trigger level) as volts at the input
-	double InputVolts(double displayed) const
-	{
-		return (displayed - display_offset) * display_attenuation;
+		display = c;
 	}
 	int GetDataSize()
 	{
@@ -523,15 +507,6 @@ public:
 		    [&norm_factor](auto& c) { return c * norm_factor; });
 		return filtered_data;
 	}
-	std::vector<double> GetMiniBuffer()
-	{
-		if (!paused)
-		{
-			FillMiniBuffer();
-		}
-		return mini_buffer;
-	}
-
 	int GetChannel() const
 	{
 		return channel;
@@ -825,26 +800,17 @@ private:
 	double ft_sample_rate = max_sample_rate; // sets max frequency detection (must be a factor of the max sample rate)
 	double ft_time_window = ft_size / ft_sample_rate; // sets frequency detection resolution (and min frequency detection)
 	double raw_time_step = 1 / ft_sample_rate;
-	// mini buffer (used for determining gain of oscilloscope)
-	std::vector<double> mini_buffer = {};
-	double mini_buffer_length = 0.05; // seconds
-	int mini_buffer_next_index = 0;
 	
 	// osc control parameters
 	bool paused = false;
-	// display transform (probe attenuation divisor + additive volt offset),
-	// see SetDisplayTransform
-	double display_attenuation = 1.0;
-	double display_offset = 0.0;
+	ChannelState display;
 	void ApplyDisplayTransform(std::vector<double>& v) const
 	{
-		if (display_attenuation == 1.0 && display_offset == 0.0)
-		{
-			return;
-		}
+		const double mean = display.ac_coupled && !v.empty()
+		    ? std::accumulate(v.begin(), v.end(), 0.0) / (double)v.size() : 0.0;
 		for (double& s : v)
 		{
-			s = s / display_attenuation + display_offset;
+			s = (s - mean) / display.attenuation + display.offset_v;
 		}
 	}
 	double CalculateSampleRate()
@@ -899,25 +865,6 @@ private:
 		double ft_sample_mag = std::sqrt(ft_sample[0] * ft_sample[0] + ft_sample[1] * ft_sample[1]);
 		return ft_sample_mag;
 	}
-	void FillMiniBuffer() // used for auto osc gain and that's all
-	{
-		std::vector<double>* buffer_update_ptr = librador_get_analog_data_sincelast(
-		    channel, 5, ft_sample_rate, delay_s, filter_mode);
-		if (buffer_update_ptr)
-		{
-			int buffer_update_size = buffer_update_ptr->size();
-			for (int i = 0; i < buffer_update_size; i++)
-			{
-				int mini_buffer_idx = (mini_buffer_next_index + i) % mini_buffer.size();
-				mini_buffer[mini_buffer_idx]
-				    = buffer_update_ptr->at(buffer_update_size - 1 - i);
-			}
-			mini_buffer_next_index
-			    = (mini_buffer_next_index + buffer_update_size) % mini_buffer.size();
-		}
-			
-	}
-
 	// === Helpers ===
 	static inline bool valid(double x) {
 		return std::isfinite(x);

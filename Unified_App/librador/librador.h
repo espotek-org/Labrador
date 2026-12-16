@@ -207,6 +207,10 @@ LIBRADORSHARED_EXPORT void * librador_logger_get_userdata(void);
 // place while the other one runs.  A single shot pauses both at the first edge
 // after it was set (or after the pause ended) once the axis is filled.
 LIBRADORSHARED_EXPORT void librador_set_view_trigger(const librador_view_trigger* trigger);
+LIBRADORSHARED_EXPORT void librador_set_view_transform(int channel, const librador_view_transform* transform);
+// The mean that AC coupling last took off the channel's trace, in volts at the
+// input; 0 if it took none.
+LIBRADORSHARED_EXPORT double librador_get_view_mean(int channel);
 // 0, or -1 if the mode streams nothing to show.
 LIBRADORSHARED_EXPORT int librador_update_view(const librador_view_request* request, librador_view* view);
 // The samples from t_min to t_max, oldest first, with their times; fewer where
@@ -216,7 +220,6 @@ LIBRADORSHARED_EXPORT int librador_get_view_analog(int channel, double t_min, do
 LIBRADORSHARED_EXPORT int librador_get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double>* t, std::vector<double>* levels);
 // The times of all the edges of `channel` from t_min to t_max, oldest first.
 LIBRADORSHARED_EXPORT int librador_find_view_edges(int channel, bool rising, double level_v, double t_min, double t_max, std::vector<double>* t);
-LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buffer::virtual_transform_settings new_virtual_transform_settings);
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);

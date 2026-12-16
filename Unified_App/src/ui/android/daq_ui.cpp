@@ -111,16 +111,16 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     if(timer_on) {
         ImGui::InputFloat("##Timedaq", &timer, 0.f, 0.f, "%.4f s");
     } else {
-        ImGui::InputFloat("##Timedaq", &duration, 0.f, 0.f, "%.3f s");
+        ImGui::InputFloat("##Timedaq", &state->logger.duration_s, 0.f, 0.f, "%.3f s");
     }
     SKOIA;
     ImGui::SameLine();
     ImGui::Text("\xee\xa4\x85");
     ImGui::PopStyleVar();
     ImGui::EndDisabled();
-    duration = ImMin(duration, 10.f);
-    duration = ImMax(duration, 0.f);
-    duration = IM_ROUND(duration * 1000)/1000.f;
+    state->logger.duration_s = ImMin(state->logger.duration_s, 10.f);
+    state->logger.duration_s = ImMax(state->logger.duration_s, 0.f);
+    state->logger.duration_s = IM_ROUND(state->logger.duration_s * 1000)/1000.f;
 
 
     ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2(0.f, (ImGui::GetFontSize() + 2 * style.FramePadding.y - ImGui::CalcTextSize("CH: ").y)/2));
@@ -168,26 +168,26 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
 
     INDENTRIGHT
 
-    float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (inputs_ui->mode == inputsUI::Mode::Scope750 ? 750 : 375);
+    float sample_rate_base = !inputs_ui->ch_enabled(ch_sel) ? 0 : (inputs_ui->mode() == inputsUI::Mode::Scope750 ? 750 : 375);
     float sample_rate = sample_rate_base * (inputs_ui->logic_AB_enabled(ch_sel) ? 8 : 1);
-    ImGui::Text("%.4g kSa/s", sample_rate/downsample_factor);
+    ImGui::Text("%.4g kSa/s", sample_rate/state->logger.keep_every);
     ImGui::PushItemWidth(width_pixels - ImGui::CalcTextSize("\xee\xa4\x86").x - style.FramePadding.x - style.ItemSpacing.x);
     INDENTRIGHT
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {style.ItemSpacing.x/2,style.ItemSpacing.y});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, {0.,style.ItemSpacing.y});
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    ImGui::InputScalar("##dwndaq", ImGuiDataType_U8, &downsample_factor,  &u8_one, NULL, "%u", ImGuiInputTextFlags_None);
+    ImGui::InputScalar("##dwndaq", ImGuiDataType_U8, &state->logger.keep_every,  &u8_one, NULL, "%u", ImGuiInputTextFlags_None);
     SKOIA;
     ImGui::SameLine();
     ImGui::Text("\xee\xa4\x86");
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
     ImGui::PopStyleVar();
-    downsample_factor = ImMax(downsample_factor,u8_one);
+    state->logger.keep_every = ImMax(state->logger.keep_every,u8_one);
     bool doA = (units_sel[0] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(1);
     bool doB = (units_sel[1] != usbCallHandler::daqUnitOptions::None) && inputs_ui->ch_enabled(2);
     INDENTRIGHT
-    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || duration == 0.f);
+    ImGui::BeginDisabled(daq_converting_and_saving || !(doA || doB) || state->logger.duration_s == 0.f);
     if(ImGui::Button("Begin")) {
         timer_on = true;
         timer = 0.f;
@@ -197,17 +197,17 @@ void daqUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::SameLine();
     ImGui::SetCursorScreenPos(ImVec2(rhsx - 2*style.FramePadding.x - ImGui::CalcTextSize("End").x - style.CellPadding.x,ImGui::GetCursorScreenPos().y));
 
-    if(ImGui::Button("End") || (timer >= duration)) {
+    if(ImGui::Button("End") || (timer >= state->logger.duration_s)) {
         timer_on = false;
         timer = -1.f;
         if(doA||doB)
             daq_converting_and_saving = true;
         if(doA && doB)
-            librador_daq(3, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+            librador_daq(3, 1e3*(state->logger.duration_s * sample_rate_base) / state->logger.keep_every, state->logger.keep_every, units_sel, full_path);
         else if(doA)
-            librador_daq(1, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+            librador_daq(1, 1e3*(state->logger.duration_s * sample_rate_base) / state->logger.keep_every, state->logger.keep_every, units_sel, full_path);
         else if(doB)
-            librador_daq(2, 1e3*(duration * sample_rate_base) / downsample_factor, downsample_factor, units_sel, full_path);
+            librador_daq(2, 1e3*(state->logger.duration_s * sample_rate_base) / state->logger.keep_every, state->logger.keep_every, units_sel, full_path);
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled(); // !dir_initiated

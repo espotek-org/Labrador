@@ -1,7 +1,6 @@
 #include "ui/InstrumentFrontend.h"
 
 #include "app/App.h"
-#include "app/StartupSignal.h"
 #include "app/settings.h"
 #include "app/textures.h"
 #include "platform/paths.h"
@@ -27,87 +26,20 @@ intptr_t constants::sg_pinout_texture;
 intptr_t constants::osc_pinout_texture;
 intptr_t constants::glob_pinout_texture;
 
-// ---- Hardware scope gain ---------------------------------------------------
-// Frontend maths from the Qt app (Desktop_Interface/xmega.h): vcc = 3.3 V,
-// vref = vcc/2, input divider R3 = 1 MOhm / R4 = 75 kOhm.  Full scale at ADC
-// gain g spans vref +/- (vcc/2)*(R3+R4)/R4 / g = 1.65 +/- 23.65/g volts.  The
-// merged librador converts samples with the same constants (o1buffer.cpp
-// sampleConvert: frontendGain = 75/1075, voltage_ref = 1.65), so the converted
-// voltages returned by librador_get_analog_data_by_rate can be compared
-// directly against this range.
-static constexpr double SCOPE_VREF = 1.65;
-static constexpr double SCOPE_HALF_RANGE_UNITY = 23.65; // volts either side of vref at gain 1
-
-static double scopeHalfRange(double gain) { return SCOPE_HALF_RANGE_UNITY / gain; }
-
-// View-driven auto-gain (Qt behaviour, per Chris 2026-07-04): each frame,
-// derive the gain that fits the plot's visible y-range with Qt's 2% headroom
-// (isodriver.cpp autoGain, lines 552-565), compare against the last gain
-// sent, and issue the USB command only when the value actually changes (the
-// change guard in applyScopeGain protects against the USB sampling bug).
-static constexpr double AUTOGAIN_HEADROOM = 0.98; // Qt's 0.98 (isodriver.cpp:555)
-
-static double s_applied_gain = 0.0; // last gain sent to the device; 0 = none yet
-
-// Send a gain to the hardware.  Hardware quirk: setting the gain too often
-// causes a USB sampling bug, so this only touches the device when the value
-// actually changes (the Qt driver has the same guard —
-// genericusbdriver.cpp:355 "No update!").
-static void applyScopeGain(double gain)
+InstrumentFrontend::InstrumentFrontend(App& app)
+    : state(app.state())
+    , PSUWidget("Power Supply Unit (PSU)", ImVec2(0, 0), constants::PSU_ACCENT, state)
+    , SG1Widget("Signal Generator 1 (SG1)", ImVec2(0, 0), constants::SG1_ACCENT, 1, state, app.board())
+    , SG2Widget("Signal Generator 2 (SG2)", ImVec2(0, 0), constants::SG2_ACCENT, 2, state, app.board())
+    , OSCWidget("Plot Settings", ImVec2(0, 0), constants::OSC_ACCENT, state)
+    , analysisToolsWidget("Analysis Tools", ImVec2(0, 0), constants::OSC_ACCENT, state)
+    , InputsWidget("Inputs", ImVec2(0, 0), constants::GEN_ACCENT, state)
+    , MultimeterWidget("Multimeter", ImVec2(0, 0), constants::MATH_ACCENT, state, app.board())
+    , LogicWidget("Logic Analyzer / Decoder", ImVec2(0, 0), constants::SPECTRUM_ANALYSER_ACCENT, state)
+    , DAQWidget("Data Logger (DAQ)", ImVec2(0, 0), constants::NETWORK_ANALYSER_ACCENT, state)
+    , DigitalOutWidget("Digital Outputs", ImVec2(0, 0), constants::SG1_ACCENT, state)
+    , CalibrationWidget("Calibration", ImVec2(0, 0), constants::SG2_ACCENT, state)
 {
-    if (gain == s_applied_gain)
-        return;
-    if (librador_set_oscilloscope_gain(gain) >= 0)
-        s_applied_gain = gain;
-}
-
-static void updateAutoGain(OSCControl& osc, const InputsControl& inputs, const PlotWidget& plot)
-{
-    if (!librador_is_connected() || !librador_iso_thread_is_active())
-        return;
-    if (osc.Paused)
-        return; // a gain change would re-scale the frozen capture record (Qt: no autoGain while paused)
-    if (!plot.VisibleYValid)
-        return; // XY/spectrum/network view showing - keep the current gain
-    if (s_applied_gain <= 0.0)
-        return; // nothing applied yet (not connected)
-
-    // The axes show displayed volts; undo each scope channel's display
-    // transform (displayed = measured/attenuation + offset) to get the
-    // measured swing the hardware range must cover.
-    double wanted = 0.0;
-    bool any_channel = false;
-    for (int ch = 1; ch <= 2; ch++)
-    {
-        if (!inputs.channelIsScope(ch))
-            continue;
-        const double atten = (ch == 1) ? osc.getAttenuationCH1() : osc.getAttenuationCH2();
-        const double offset = (ch == 1) ? osc.OffsetCH1 : osc.OffsetCH2;
-        const double devs[2] = { plot.VisibleYMin, plot.VisibleYMax };
-        for (double y : devs)
-            wanted = std::max(wanted, std::fabs((y - offset) * atten - SCOPE_VREF));
-        any_channel = true;
-    }
-    if (!any_channel || wanted <= 0.0)
-        return;
-
-    // Qt's snap: the largest gain whose full-scale range still covers the
-    // wanted range with 2% headroom; fall back to the widest range (0.5x).
-    double target = OSCControl::GainValues[0];
-    for (int i = OSCControl::GainValueCount - 1; i >= 0; i--)
-    {
-        if (AUTOGAIN_HEADROOM * scopeHalfRange(OSCControl::GainValues[i]) >= wanted)
-        {
-            target = OSCControl::GainValues[i];
-            break;
-        }
-    }
-
-    if (target != s_applied_gain)
-    {
-        applyScopeGain(target); // change-guarded: one USB command per change
-        osc.setSelectedGain(target);
-    }
 }
 
 void InstrumentFrontend::startUp(App& app)
@@ -156,36 +88,6 @@ void InstrumentFrontend::startUp(App& app)
 
     init_constants();
     loadHelpFile();
-
-    // LABRADOR_SG1/LABRADOR_SG2 testing hook: start with a generator on. The
-    // settings reach the board through the normal connect resend (markDirty).
-    SGControl* generators[2] = { &SG1Widget, &SG2Widget };
-    for (int ch = 1; ch <= 2; ch++)
-    {
-        const std::optional<StartupSignal> signal = startupSignalOrNone(ch);
-        if (!signal)
-            continue;
-        SGControl& sg = *generators[ch - 1];
-        const char* label = nullptr;
-        switch (signal->wave)
-        {
-        case StartupSignal::Wave::Sine: label = "Sine"; break;
-        case StartupSignal::Wave::Square: label = "Square"; break;
-        case StartupSignal::Wave::Triangle: label = "Triangle"; break;
-        case StartupSignal::Wave::Sawtooth: label = "Sawtooth"; break;
-        }
-        int index = -1;
-        for (int i = 0; i < sg.signalCount(); i++)
-            if (sg.signalLabel(i) == label)
-                index = i;
-        if (index < 0)
-            throw std::runtime_error(std::string("LABRADOR_SG: no '") + label + "' signal");
-        sg.selectSignal(index);
-        sg.currentSignal().frequencyValue().setLevel(signal->frequency_hz);
-        sg.currentSignal().amplitudeValue().setLevel(signal->vpp);
-        sg.currentSignal().offsetValue().setLevel(signal->base_v);
-        sg.setActive(true);
-    }
 }
 
 void InstrumentFrontend::update(App& app)
@@ -202,87 +104,20 @@ void InstrumentFrontend::update(App& app)
     }
 }
 
-void InstrumentFrontend::shutDown(App& app)
+void InstrumentFrontend::leave(App& app)
 {
-    (void)app;
-    // Turn off signal generators
-    SG1Widget.reset();
-    SG2Widget.reset();
-}
-
-void InstrumentFrontend::onDeviceConnected(App& app)
-{
-    (void)app;
-    // The board just (re)connected and has forgotten its state. Re-push the
-    // signal generators' current UI settings instead of turning them off:
-    // reset() drove the device off, so after a reconnect the generators went
-    // dark and stayed dark until the user touched a control. markDirty() makes
-    // the next controlLab pass resend whatever the widgets currently show.
-    SG1Widget.markDirty();
-    SG2Widget.markDirty();
-    // Device mode is owned by the Inputs widget; force a resend of the
-    // selected mode and the digital-out states on the next controlLab pass.
-    InputsWidget.markDirty();
-    DigitalOutWidget.markDirty();
-    // Likewise the UART/I2C decode settings, which the device forgets on
-    // reset — without this the decoders kept using whatever config the
-    // freshly-rebooted board defaulted to until the user changed a setting.
-    LogicWidget.markDirty();
-    InputsWidget.controlLab();
-    // cannot run too often as this causes the usb sampling bug — the device
-    // rebooted, so force a single resend of whatever gain the UI has selected
-    // (survives reconnects; defaults to 16x)
-    s_applied_gain = 0.0;
-    applyScopeGain(OSCWidget.getSelectedGain());
-}
-
-void InstrumentFrontend::loadSettings(Settings& s)
-{
-    // setSelectedGain ignores values outside the hardware gain table, so a
-    // hand-edited bogus value falls back to the compiled-in default.
-    OSCWidget.setSelectedGain(s.getDouble("hw_gain", OSCWidget.getSelectedGain()));
-    OSCWidget.AutoGain = s.getBool("hw_gain_auto", OSCWidget.AutoGain);
-
-    // Stored calibration applies into librador's conversion buffers even
-    // before a board connects.
-    if (s.getBool("cal_scope_valid", false))
-        CalibrationWidget.applyStored(s.getDouble("cal_vref1", 1.65),
-            s.getDouble("cal_gain1", 1.0), s.getDouble("cal_vref2", 1.65),
-            s.getDouble("cal_gain2", 1.0));
-    if (s.getBool("cal_psu_valid", false))
-        CalibrationWidget.applyStoredPsuOffset(s.getDouble("cal_psu_offset", 0.0));
-}
-
-void InstrumentFrontend::saveSettings(Settings& s)
-{
-    s.set("hw_gain", OSCWidget.getSelectedGain());
-    s.set("hw_gain_auto", OSCWidget.AutoGain);
-
-    if (CalibrationWidget.calibrationValid())
+    // A calibration half done would keep the board to itself with nobody
+    // looking after it.
+    if (CalibrationWidget.wizardActive())
     {
-        s.set("cal_scope_valid", true);
-        s.set("cal_vref1", CalibrationWidget.vref(1));
-        s.set("cal_gain1", CalibrationWidget.gainScale(1));
-        s.set("cal_vref2", CalibrationWidget.vref(2));
-        s.set("cal_gain2", CalibrationWidget.gainScale(2));
+        CalibrationWidget.cancelIfRunning();
+        app.board().resendInput();
     }
-    if (CalibrationWidget.psuOffsetValid())
-    {
-        s.set("cal_psu_valid", true);
-        s.set("cal_psu_offset", CalibrationWidget.psuOffset());
-    }
+    app.borrowBoard(false);
 }
 
 void InstrumentFrontend::UpdateHardwareState(App& app)
 {
-    // Device-stored calibration (EEPROM) wins over local settings: it
-    // travels with the hardware.  Fetch it once per connection.
-    static bool was_connected = false;
-    bool now_connected = app.isConnected() && !app.isFlashing();
-    if (now_connected && !was_connected)
-        CalibrationWidget.loadFromDevice();
-    was_connected = now_connected;
-
     if (app.isFlashing())
         return; // the flash/recovery worker owns the USB state right now
     if (app.boardNeedsFirmware())
@@ -298,47 +133,21 @@ void InstrumentFrontend::UpdateHardwareState(App& app)
     if (app.isConnected())
     {
         // The calibration wizard drives PSU voltage, device mode and gain
-        // itself while active — keep the periodic senders off its lanes.
-        const bool cal_wizard_active = CalibrationWidget.wizardActive();
-        static bool cal_wizard_was_active = false;
-        if (cal_wizard_was_active && !cal_wizard_active)
-            InputsWidget.markDirty(); // wizard changed device modes directly
-        cal_wizard_was_active = cal_wizard_active;
+        // itself while active; Board keeps off those.
+        const bool was_calibrating = CalibrationWidget.wizardActive();
+        CalibrationWidget.controlLab();
+        const bool calibrating = CalibrationWidget.wizardActive();
+        app.borrowBoard(calibrating);
+        if (was_calibrating && !calibrating)
+            app.board().resendInput(); // the wizard switched it directly
 
-        if (app.frames() % app.labRefreshRate() == 0 && !cal_wizard_active)
-        {
-            PSUWidget.controlLab();
-        }
-        SG1Widget.controlLab();
-        SG2Widget.controlLab();
-        InputsWidget.controlLab();
-        // Qt parity (mainwindow.cpp deviceMode change handling): switching
-        // the input mode releases the capture pause — the frozen record
-        // belongs to the old mode's channel layout.
-        if (InputsWidget.modeChangedThisFrame())
-            OSCWidget.Paused = false;
         MultimeterWidget.controlLab();
         LogicWidget.controlLab();
-        DAQWidget.controlLab();
-        DigitalOutWidget.controlLab();
-        CalibrationWidget.controlLab();
-        // DAQReplayWidget is a pure viewer (controlLab is a no-op); it renders
-        // via the widget list and needs no hardware servicing.
 
-        // Hardware scope gain: apply manual combo changes (no-op unless the
-        // value changed), then let auto-gain follow the visible plot range.
-        if (!cal_wizard_active)
-        {
-            applyScopeGain(OSCWidget.getSelectedGain());
-            if (OSCWidget.AutoGain)
-                updateAutoGain(OSCWidget, InputsWidget, PlotWidgetObj);
-        }
-        else
-        {
-            // Resync our cache with whatever gain the wizard set
-            s_applied_gain = librador_get_oscilloscope_gain();
-            OSCWidget.setSelectedGain(s_applied_gain);
-        }
+        // Auto gain follows the plot while its axis is volts (not XY, the
+        // spectrum or the network view).
+        if (!calibrating && PlotWidgetObj.VisibleYValid)
+            followAxis(state, PlotWidgetObj.VisibleYMin, PlotWidgetObj.VisibleYMax);
 
         if (analysisToolsWidget.NA.Acquire)
         {
@@ -505,17 +314,12 @@ void InstrumentFrontend::handleShortcuts(App& app)
 
     // Run/Stop — space (Qt had no direct key; this is the ImGui-native choice)
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false))
-        OSCWidget.Paused = !OSCWidget.Paused;
+        state.setPaused(!state.paused());
 
     // Vertical range ~ hardware gain (Qt up/down/w/s adjusted voltage range).
     // Up/w = more gain (smaller range), Down/s = less gain.
     auto stepGain = [this](int dir) {
-        int idx = OSCControl::gainIndex(OSCWidget.getSelectedGain());
-        if (idx < 0) idx = OSCWidget.GainComboCurrentItem;
-        idx = idx + dir;
-        if (idx < 0) idx = 0;
-        if (idx > OSCControl::GainValueCount - 1) idx = OSCControl::GainValueCount - 1;
-        OSCWidget.GainComboCurrentItem = idx;
+        OSCWidget.setGainIndex(OSCWidget.gainIndex() + dir);
         OSCWidget.AutoGain = false; // manual key overrides auto, like the combo
     };
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) || ImGui::IsKeyPressed(ImGuiKey_W, true))

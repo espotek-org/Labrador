@@ -2409,9 +2409,8 @@ void usbCallHandler::pause_channel(int channel, bool is_paused)
     }
     if(channel==1){
         // CH1 owns two capture buffers (375 kSps and the mode-6 750 kSps).
-        // Drive both in lockstep, like setVirtualTransformSettings, so a
-        // pause set in one mode can't leave the other buffer stranded frozen
-        // after a device-mode change.
+        // Drive both in lockstep, so a pause set in one mode can't leave the
+        // other buffer stranded frozen after a device-mode change.
         internal_o1_buffer_750->setPaused(is_paused);
         internal_o1_buffer_375_CHA->setPaused(is_paused);
     } else {
@@ -2432,17 +2431,22 @@ bool usbCallHandler::getPaused(int channel)
     return 1;
 }
 
-void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings)
+void usbCallHandler::set_view_transform(int channel, const librador_view_transform &transform)
 {
-    if(channel != 1 && channel != 2) return;
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
-    pause_channel(channel, new_virtual_transform_settings.is_paused);
     if(channel == 1){
-        internal_o1_buffer_375_CHA->setVirtualTransformSettings(new_virtual_transform_settings);
-        internal_o1_buffer_750->setVirtualTransformSettings(new_virtual_transform_settings);
-    } else {
-        internal_o1_buffer_375_CHB->setVirtualTransformSettings(new_virtual_transform_settings);
+        internal_o1_buffer_375_CHA->view_transform = transform;
+        internal_o1_buffer_750->view_transform = transform;
+    } else if(channel == 2){
+        internal_o1_buffer_375_CHB->view_transform = transform;
     }
+}
+
+double usbCallHandler::get_view_mean(int channel)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    const o1buffer *buf = analog_buffer(channel);
+    return buf ? buf->view_mean : 0;
 }
 
 void usbCallHandler::set_view_trigger(const librador_view_trigger &trigger)

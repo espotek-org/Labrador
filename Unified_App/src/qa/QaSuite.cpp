@@ -10,13 +10,16 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 #include "imgui_te_ui.h"
+#include "app/App.h"
 #include "librador.h"
 #include "instruments/util.h" // CheckIfInUninitialisedMode (hw wedge-detector test)
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -882,6 +885,86 @@ static void RegisterFuzzTests(ImGuiTestEngine* e)
         }
     };
 
+    // The instruments' settings are the app's, one set for every layout: each layout shows
+    // them, and showing them must change none. Every setting is moved off its default, to
+    // what a layout without a control for it would be tempted to tidy up.
+    t = IM_REGISTER_TEST(e, "gui", "layouts_share_settings");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(App::running() != nullptr);
+        InstrumentState& state = App::running()->state();
+        const InstrumentState before = state;
+
+        state.supply_v = 9.5f;
+        state.input = InputMode::LogicLogic;
+        state.gain = 2;
+        state.auto_gain = false;
+        for (int i = 0; i < 2; i++)
+        {
+            ChannelState& c = state.ch[i];
+            c.shown = i == 0;
+            c.attenuation = i == 0 ? 2.5f : 0.1f;
+            c.offset_v = i == 0 ? 1.25f : -3.0f;
+            c.ac_coupled = i == 1;
+            c.paused = i == 0;
+            GeneratorState& g = state.gen[i];
+            g.on = i == 0;
+            g.wave = i == 0 ? waveformIndex(Waveform::Kind::Square) : (int)waveforms().size() - 1;
+            g.current() = { 2.5f, i == 0 ? 123456.0f : waveforms().back().default_hz, 0.75f, 90.0f, 20 };
+        }
+        state.trigger = { true, 2, false, 0.7f, false, true, 0.001 };
+        state.uart_tx.on = true;
+        state.uart_tx.baud_idx = 11;
+        state.digital_out[2] = true;
+        state.decode.uart[1].on = true;
+        state.decode.uart[1].baudot = true;
+        state.decode.uart[1].parity_idx = 2;
+        state.logger = { { false, true }, 2.5f, 3 };
+        state.scope.cursor[1] = true;
+        state.scope.math_expression = "osc1 - osc2";
+
+        const auto text = [&state]() {
+            std::ostringstream out;
+            out << state.supply_v << ' ' << (int)state.input << ' ' << state.gain << ' ' << state.auto_gain;
+            for (int i = 0; i < 2; i++)
+            {
+                const ChannelState& c = state.ch[i];
+                const GeneratorState& g = state.gen[i];
+                const WaveSettings& w = g.current();
+                const UartDecodeState& u = state.decode.uart[i];
+                out << " | CH" << i + 1 << ' ' << c.shown << ' ' << c.attenuation << ' ' << c.offset_v << ' '
+                    << c.ac_coupled << ' ' << c.paused << " SG " << g.on << ' ' << g.wave << ' ' << w.vpp << ' '
+                    << w.hz << ' ' << w.base_v << ' ' << w.phase_deg << ' ' << w.duty_percent << " UART " << u.on
+                    << ' ' << u.baud_idx << ' ' << u.parity_idx << ' ' << u.baudot << ' ' << state.logger.record[i]
+                    << ' ' << state.scope.cursor[i];
+            }
+            const TriggerState& t = state.trigger;
+            out << " | trigger " << t.on << ' ' << t.channel << ' ' << t.rising << ' ' << t.level_v << ' '
+                << t.auto_level << ' ' << t.single_shot << ' ' << t.marker_s << " | tx " << state.uart_tx.on << ' '
+                << state.uart_tx.baud_idx << " | out";
+            for (const bool o : state.digital_out)
+                out << ' ' << o;
+            out << " | i2c " << state.decode.i2c << " | logger " << state.logger.duration_s << ' '
+                << (int)state.logger.keep_every << " | " << state.scope.math_expression;
+            return out.str();
+        };
+        const std::string set = text();
+        using L = App::LayoutMode;
+        const std::pair<L, const char*> layouts[] = { { L::Compact, "compact" }, { L::Tablet, "tablet" },
+            { L::Mobile, "mobile" }, { L::Compact, "compact" }, { L::Desktop, "desktop" } };
+        for (const auto& [mode, name] : layouts)
+        {
+            App::running()->setLayoutMode(mode);
+            ctx->Yield(20);
+            IM_CHECK_SILENT(App::running()->statusLine().find(std::string(" layout=") + name) != std::string::npos);
+            const std::string now = text();
+            if (now != set)
+                ctx->LogError("%s changed the settings\nset:   %s\nafter: %s", name, set.c_str(), now.c_str());
+            IM_CHECK_SILENT(now == set);
+        }
+        state = before;
+        ctx->Yield(2);
+    };
+
     // Esc is the reset-USB shortcut, and users spam it. Rapid resets land
     // while the previous reconnect is still in flight; the reconnect state
     // machine must survive that. (Repro for a field crash: 5-10 quick Escs.)
@@ -1391,8 +1474,8 @@ static void HwMaxGainNoWedgePopup(ImGuiTestContext* ctx)
     ctx->Yield(2);
 }
 
-// A USB reset must not silence the signal generators: onDeviceConnected
-// re-pushes the widgets' current settings (SGControl::markDirty), so a
+// A USB reset must not silence the signal generators: Board::onConnected
+// has the generators' settings sent again, so a
 // generator that was running keeps running after the link comes back.
 // Regression test for reconnect going dark (reset() used to send turnOff).
 static void HwReconnectResendsSg2(ImGuiTestContext* ctx)
@@ -1455,7 +1538,7 @@ static void HwReconnectResendsSg2(ImGuiTestContext* ctx)
     IM_CHECK_GT(vpp_before, 0.3); // the widget-driven signal must be live
 
     // Host-side USB reset (the Esc shortcut path). pollDevice reconnects and
-    // onDeviceConnected must re-push the generator settings by itself — no
+    // Board::onConnected must re-push the generator settings by itself — no
     // UI interaction below this line until the post-reconnect capture.
     librador_reset_usb();
     IM_CHECK(HwWaitConnected(ctx, 10.0));

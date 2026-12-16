@@ -22,6 +22,7 @@ class App;
 class LowResFrontend : public InstrumentFrontend
 {
   public:
+    using InstrumentFrontend::InstrumentFrontend;
     void startUp(App& app) override;
 
   protected:

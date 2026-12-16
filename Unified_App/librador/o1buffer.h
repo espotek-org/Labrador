@@ -6,6 +6,8 @@
 #include <mutex>
 #include <chrono>
 
+#include "viewtrigger.h"
+
 #define NUM_SAMPLES_PER_CHANNEL (375000 * 10) //10 seconds of samples at 375ksps!
 #define MULTIMETER_INVERT
 
@@ -22,15 +24,6 @@ class o1buffer
 {
 public:
     static constexpr double kNormalisedScopeGain = 64;
-    struct virtual_transform_settings {
-        float offset = 0.f;
-        int gain = 1;
-        bool is_ac = false;
-        bool is_paused = false;
-        bool operator==(const virtual_transform_settings& other) const{
-            return (offset == other.offset) && (gain == other.gain) && (is_ac == other.is_ac) && (is_paused == other.is_paused);
-        }
-    };
     o1buffer(double sps);
     ~o1buffer();
     int reset(bool hard);
@@ -62,6 +55,8 @@ public:
     // record of an earlier pause.
     void freeze(uint64_t end);
 
+    librador_view_transform view_transform;
+    double view_mean = 0; // what AC coupling last took off the trace; 0 without it
     // --- The scope view (usbCallHandler::update_view and get_view_*) ---
     // What the view shows of this buffer: the record frozen by a pause, or
     // the live samples.  Both are numbered as total_samples_added counts.
@@ -89,7 +84,6 @@ public:
     bool copyWindow(uint64_t start, int num, int *out) const;
     double toVolts(int raw_sample) const { return sampleConvert(raw_sample, false); }
     bool getPaused() const;
-    void setVirtualTransformSettings(virtual_transform_settings new_virtual_transform_settings);
     void setUartDecodeSettings(UartSettings new_settings);
     double m_samples_per_second;
     int m_bufferLen = NUM_SAMPLES_PER_CHANNEL;
@@ -97,7 +91,7 @@ public:
     char * getUart_String(bool* parity_check);
     double get_filtered_sample(int index, int filter_type, int filter_size, bool twelve_bit_multimeter, bool daq = false);
 private:
-    virtual_transform_settings m_virtual_transform_settings;
+    bool m_paused = false;
     int *buffer;
     int *buffer_paused;
     int *buffer_daq;
@@ -109,7 +103,6 @@ private:
     void updateMostRecentAddress(int newAddress);
     double sampleConvert(double sample, bool twelve_bit_multimeter) const;
     int inverseSampleConvert(double voltageLevel, bool twelve_bit_multimeter) const;
-    double m_view_ac_mean = 0; // volts; 0 unless AC coupled
     uartStyleDecoder* m_uart_decoder = NULL;
 };
 

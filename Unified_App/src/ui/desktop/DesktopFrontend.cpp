@@ -427,8 +427,8 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
     // --- Scope ---
     if (ImGui::BeginMenu("Scope"))
     {
-        if (ImGui::MenuItem("Run", "Space", !OSCWidget.Paused))
-            OSCWidget.Paused = !OSCWidget.Paused;
+        if (ImGui::MenuItem("Run", "Space", !state.paused()))
+            state.setPaused(!state.paused());
         if (ImGui::MenuItem("Auto-fit both axes", "F"))
         {
             OSCWidget.AutofitX = true;
@@ -442,14 +442,14 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
             if (ImGui::MenuItem("Auto", NULL, OSCWidget.AutoGain))
                 OSCWidget.AutoGain = !OSCWidget.AutoGain;
             ImGui::Separator();
-            for (int i = 0; i < OSCControl::GainValueCount; i++)
+            for (int i = 0; i < InstrumentState::kGainCount; i++)
             {
                 char lab[16];
-                snprintf(lab, sizeof lab, "%gx", OSCControl::GainValues[i]);
+                snprintf(lab, sizeof lab, "%gx", InstrumentState::kGains[i]);
                 if (ImGui::MenuItem(
-                        lab, NULL, !OSCWidget.AutoGain && OSCWidget.GainComboCurrentItem == i))
+                        lab, NULL, !OSCWidget.AutoGain && OSCWidget.gainIndex() == i))
                 {
-                    OSCWidget.GainComboCurrentItem = i;
+                    OSCWidget.setGainIndex(i);
                     OSCWidget.AutoGain = false;
                 }
             }
@@ -458,6 +458,12 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         ImGui::Separator();
 
         // Main-plot views — mutually exclusive, matching the Qt view actions
+        if (ImGui::BeginMenu("AC Coupling"))
+        {
+            ImGui::MenuItem("CH1", NULL, &state.ch[0].ac_coupled);
+            ImGui::MenuItem("CH2", NULL, &state.ch[1].ac_coupled);
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("XY Mode", NULL, OSCWidget.XYMode))
         {
             OSCWidget.XYMode = !OSCWidget.XYMode;
@@ -661,7 +667,7 @@ void DesktopFrontend::renderToolbar(App& app, float height)
     // Run/Stop — shows the current acquisition state, click (or Space)
     // toggles. CRT themes use inverse video for the running state (mono
     // terminals had no red/green); classic themes keep the coloured button.
-    const bool running = !OSCWidget.Paused;
+    const bool running = !state.paused();
     const ThemeSpec& th = CurrentTheme();
     bool run_clicked;
     if (th.retro)
@@ -683,7 +689,7 @@ void DesktopFrontend::renderToolbar(App& app, float height)
     }
     QaMarkItemChecked(running);
     if (run_clicked)
-        OSCWidget.Paused = !OSCWidget.Paused;
+        state.setPaused(!state.paused());
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Run / stop acquisition (Space)");
 
@@ -711,7 +717,7 @@ void DesktopFrontend::renderToolbar(App& app, float height)
     ImGui::SetNextItemWidth(
         mode_w + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetFrameHeight());
     if (ImGui::BeginCombo(
-            "##toolbar_mode", InputsControl::modeLabel(InputsWidget.selectedIndex())))
+            "##toolbar_mode", InputsWidget.currentLabel()))
     {
         for (int i = 0; i < InputsControl::ModeCount; i++)
         {
@@ -871,10 +877,10 @@ void DesktopFrontend::renderScopePanel()
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Acquisition");
     ImGui::SameLine();
-    bool running = !OSCWidget.Paused;
+    bool running = !state.paused();
     if (ToggleSwitch("##scope_panel_run", &running,
             colourConvert(constants::GEN_ACCENT)))
-        OSCWidget.Paused = !running;
+        state.setPaused(!running);
     ImGui::SameLine();
     if (running)
         ImGui::TextUnformatted("Running");
@@ -890,8 +896,8 @@ void DesktopFrontend::renderScopePanel()
     OSCWidget.renderTriggerSection(false); // gain lives in the toolbar
 
     ImGui::Dummy(ImVec2(0, 8.0f));
-    ImGui::SeparatorText("Probes");
-    OSCWidget.renderProbeSection();
+    ImGui::SeparatorText("Channels");
+    OSCWidget.renderAttenuationSection();
 
     ImGui::Dummy(ImVec2(0, 8.0f));
     ImGui::SeparatorText("Math Channel");
@@ -1093,7 +1099,7 @@ void DesktopFrontend::renderStatusBar(App& app)
         ? "750 kSa/s"
         : "375 kSa/s";
     snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
-        InputsControl::modeLabel(InputsWidget.selectedIndex()), rate,
+        InputsWidget.currentLabel(), rate,
         OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
     const float rw = ImGui::CalcTextSize(right).x;
     const bool rec = DAQWidget.isRecording();

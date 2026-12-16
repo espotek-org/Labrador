@@ -3,6 +3,7 @@
 #include "implot.h"
 #include "librador.h"
 #include "instruments/util.h"
+#include "app/StartupSignal.h"
 #include "app/textures.h"
 #include "platform/paths.h"
 #include "ui/desktop/DesktopFrontend.h"
@@ -23,6 +24,7 @@
 // librador host hooks are plain function pointers (no user_data), so route
 // them through the single App instance.
 static App* g_app = nullptr;
+App* App::running() { return g_app; }
 
 struct AppHooks
 {
@@ -126,18 +128,14 @@ void App::loadSettings()
     double font_scale = m_settings.getDouble("font_scale", 1.0);
     setFontScale((float)std::clamp(font_scale, 0.7, 2.0));
 
-    // Widget-specific keys (hw_gain, hw_gain_auto, cal_*) are loaded by the
-    // frontend once it is created (InstrumentFrontend::loadSettings), since the
-    // widgets live there. PSU voltage is deliberately NOT persisted:
-    // PSUControl::controlLab re-sends the set voltage periodically once a board
-    // connects, so restoring a saved high voltage would energize whatever
-    // circuit is wired to the PSU output on launch without any user action.
+    // The instruments' keys (hw_gain, hw_gain_auto, cal_*) are loaded with the
+    // first layout (startInstruments), a layout's own keys when it is created.
 }
 
 // Copy the live shared UI state into the settings store. Setters only mark the
 // store dirty when a value actually changes, so this runs every frame; the
-// throttled saveIfDirty in Update does the disk writes. Widget-specific keys
-// are written by the active frontend's saveSettings.
+// throttled saveIfDirty in Update does the disk writes. A layout's own keys
+// are written by its saveSettings.
 void App::pushSettings()
 {
     if (!m_layout_env_override)
@@ -155,6 +153,8 @@ void App::pushSettings()
     }
     m_settings.set("theme", m_theme);
     m_settings.set("font_scale", (double)fontScale());
+    if (m_state)
+        m_state->save(m_settings);
 }
 
 App::LayoutMode App::resolvedLayout() const
@@ -192,8 +192,9 @@ App::LayoutMode App::resolvedLayout() const
 
 // Select (creating lazily) the Frontend for the currently resolved layout and
 // point m_active_frontend at it. Each form factor's frontend is created once
-// and cached, so toggling the View menu between layouts preserves each one's
-// state. Runs before pollDevice each frame so onDeviceConnected has a target.
+// and cached, so toggling the View menu between layouts preserves how each one
+// was being looked at; the instruments' settings are the app's, the same for
+// all of them, so the board hears nothing of a switch.
 void App::ensureFrontend()
 {
     LayoutMode want = resolvedLayout();
@@ -210,20 +211,74 @@ void App::ensureFrontend()
         break;
     }
 
+    if (!m_state)
+        startInstruments(want);
+
     if (!*slot)
     {
         switch (want)
         {
         case LayoutMode::Mobile: *slot = std::make_unique<AndroidFrontend>(); break;
-        case LayoutMode::Compact: *slot = std::make_unique<LowResFrontend>(); break;
-        case LayoutMode::Tablet: *slot = std::make_unique<TabletFrontend>(); break;
-        default: *slot = std::make_unique<DesktopFrontend>(); break;
+        case LayoutMode::Compact: *slot = std::make_unique<LowResFrontend>(*this); break;
+        case LayoutMode::Tablet: *slot = std::make_unique<TabletFrontend>(*this); break;
+        default: *slot = std::make_unique<DesktopFrontend>(*this); break;
         }
         (*slot)->startUp(*this);
         (*slot)->loadSettings(m_settings);
     }
 
+    if (m_active_frontend && m_active_frontend != slot->get())
+        m_active_frontend->leave(*this);
     m_active_frontend = slot->get();
+}
+
+void App::startInstruments(LayoutMode first_layout)
+{
+    m_state = std::make_unique<InstrumentState>();
+    m_state->load(m_settings);
+    if (first_layout == LayoutMode::Mobile)
+        m_state->startInMobile();
+
+    // LABRADOR_SG1/LABRADOR_SG2 testing hook: start with a generator on.
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        const std::optional<StartupSignal> signal = startupSignalOrNone(ch);
+        if (!signal)
+            continue;
+        Waveform::Kind shape = Waveform::Kind::Sine;
+        switch (signal->wave)
+        {
+        case StartupSignal::Wave::Sine: shape = Waveform::Kind::Sine; break;
+        case StartupSignal::Wave::Square: shape = Waveform::Kind::Square; break;
+        case StartupSignal::Wave::Triangle: shape = Waveform::Kind::Triangle; break;
+        case StartupSignal::Wave::Sawtooth: shape = Waveform::Kind::Sawtooth; break;
+        }
+        GeneratorState& g = m_state->gen[ch - 1];
+        g.wave = waveformIndex(shape);
+        g.current().hz = signal->frequency_hz;
+        g.current().vpp = signal->vpp;
+        g.current().base_v = signal->base_v;
+        g.on = true;
+    }
+}
+
+void App::onBoardConnected()
+{
+    m_board.onConnected();
+    // Calibration stored on the board wins over this computer's: it travels
+    // with the hardware.
+    CalibrationState& c = m_state->calibration;
+    double vref[2], gain_scale[2], psu_offset;
+    if (librador_load_calibration_from_device(&vref[0], &gain_scale[0], &vref[1], &gain_scale[1], &psu_offset) == 0)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            c.vref[i] = vref[i];
+            c.gain_scale[i] = gain_scale[i];
+        }
+        c.psu_offset_v = psu_offset;
+        c.scope_valid = c.psu_valid = true;
+    }
 }
 
 void App::pollDevice()
@@ -234,8 +289,8 @@ void App::pollDevice()
     // Connection is driven by MainActivity (USB attach intents + fd injection);
     // just track transitions so post-connect init runs, as in Brent's app.
     bool now_connected = librador_is_connected() && librador_iso_thread_is_active();
-    if (now_connected && !connected && m_active_frontend)
-        m_active_frontend->onDeviceConnected(*this);
+    if (now_connected && !connected)
+        onBoardConnected();
     connected = now_connected;
     m_device_present = connected;
     return;
@@ -315,14 +370,13 @@ void App::pollDevice()
     // Such a board is still there for the user to update: the layouts say so
     // and keep Reflash firmware available (boardNeedsFirmware()).
     m_board_needs_firmware = held && !connected;
-    // Every new connection gets onDeviceConnected, which re-sends the
-    // generators, the input mode and the gain the board forgot when it
-    // rebooted, whoever connected librador to it: this poll's
+    // Every new connection gets onBoardConnected, which has everything sent
+    // again that the board forgot when it rebooted, whoever connected librador to it: this poll's
     // librador_connect(), or a flash or recovery worker, which leaves librador
     // connected to the board it has just flashed (the update dialog's flash
     // left both generators off, #507).
-    if (connected && !was_connected && m_active_frontend)
-        m_active_frontend->onDeviceConnected(*this);
+    if (connected && !was_connected)
+        onBoardConnected();
 #endif
 }
 
@@ -500,7 +554,7 @@ void App::Update()
 #endif
 
     // Ensure the frontend for the resolved layout exists before polling, so
-    // pollDevice's onDeviceConnected hook has a live frontend to notify.
+    // pollDevice finds the instruments' state (onBoardConnected).
     ensureFrontend();
 
     pollDevice();
@@ -650,6 +704,13 @@ void App::Update()
     // under the control tiles on desktop builds — it has no View menu.)
     m_active_frontend->update(*this);
 
+    // What the user changed this frame goes to the board here, whichever
+    // layout it was changed in. Not while a flash or recovery worker owns USB,
+    // nor to a board on other firmware (connected is false for that one).
+    m_board.applyCalibration(m_state->calibration);
+    if (connected && !m_flashing)
+        m_board.update(*m_state, m_board_borrowed);
+
     // Re-apply the theme every frame (wins over any mid-frame style mutation,
     // e.g. PreviewStyle).
     {
@@ -750,9 +811,7 @@ void App::ShutDown()
         m_active_frontend->saveSettings(m_settings);
     m_settings.save();
 
-    // Frontend cleanup (turns off the signal generators for instrument UIs)
-    if (m_active_frontend)
-        m_active_frontend->shutDown(*this);
+    m_board.shutDown(); // the generators off
 
     if (m_flash_thread.joinable())
         m_flash_thread.join();

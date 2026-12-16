@@ -5,15 +5,15 @@
 #include <chrono>
 #include "imgui_internal.h"
 #include "virtual_transform_ui.h"
+#include "state/InstrumentState.h"
 
 
 void virtualTransformUI::draw(float width_pixels, inputsUI* inputs_ui)
 {
     ImGuiStyle& style = ImGui::GetStyle();
 
-    for (int ch : {1,2}) {
-        both_ch_settings[ch-1].is_paused = librador_get_paused(ch); // could have been set to true by a singleshot trigger
-    }
+    ChannelState& ch = state->ch[ch_sel-1];
+
 //                 if(xy && j==2) // sync ch1 and ch2 pause states in xy mode
 //                     *(checkbox_bool[j] + (i+1)%2) = *(checkbox_bool[j] + i);
 
@@ -41,7 +41,7 @@ void virtualTransformUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::RadioButton("2", &ch_sel, 2); 
         ImGui::TableNextColumn();
         ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2((ImGui::GetContentRegionAvail().x - CHECKBOX_SIZE - ImGui::CalcTextSize("||").x - style.ItemInnerSpacing.x)/2.,0.f));
-        ImGui::Checkbox("||", &curr_ch_settings->is_paused);
+        ImGui::Checkbox("||", &ch.paused);
         ImGui::EndTable();
     }
 
@@ -52,7 +52,7 @@ void virtualTransformUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::PushItemWidth(-1); 
-        ImGui::custom_SliderFloat("##offset", "V", &curr_ch_settings->offset, -20.f, 20.f, "%.1f V", ImGuiSliderFlags_ClampOnInput);
+        ImGui::custom_SliderFloat("##offset", "V", &ch.offset_v, -20.f, 20.f, "%.1f V", ImGuiSliderFlags_ClampOnInput);
         SKOIA;
         ImGui::TableNextColumn();
         ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() - ImVec2(style.CellPadding.x,0.f));
@@ -66,25 +66,34 @@ void virtualTransformUI::draw(float width_pixels, inputsUI* inputs_ui)
         ImGui::TableNextColumn();
 //         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {style.FramePadding.x/4.f,style.FramePadding.y});
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - style.FramePadding.x - ImGui::CalcTextSize("Gain").x);
-        ImGui::Combo("Gain", &curr_ch_settings->gain_sel, gain_labels, IM_COUNTOF(gain_labels));
+        // The other layouts set an attenuation, which this is the inverse of: whatever it is set
+        // to there is shown here, and these are the three to pick from.
+        char gain_label[24];
+        snprintf(gain_label, sizeof gain_label, "%.4gx", 1.f / ch.attenuation);
+        if(ImGui::BeginCombo("Gain", gain_label)) {
+            for(int gain : gains) {
+                const float attenuation = 1.f / gain;
+                char label[8];
+                snprintf(label, sizeof label, "%dx", gain);
+                if(ImGui::Selectable(label, ch.attenuation == attenuation))
+                    ch.attenuation = attenuation;
+            }
+            ImGui::EndCombo();
+        }
 //         ImGui::PopStyleVar();
         ImGui::TableNextColumn();
         ImGui::SetCursorScreenPos(ImGui::GetCursorScreenPos() + ImVec2((ImGui::GetContentRegionAvail().x - CHECKBOX_SIZE - ImGui::CalcTextSize("AC").x - style.ItemInnerSpacing.x)/2.,0.f));
-        ImGui::Checkbox("AC", &curr_ch_settings->is_ac);
+        ImGui::Checkbox("AC", &ch.ac_coupled);
         ImGui::EndTable();
     }
     ImGui::PopStyleVar(); //iteminnerspacing
     ImGui::EndGroup();
 
-    curr_ch_settings = &both_ch_settings[ch_sel-1];
     ImVec2 p0 = ImGui::GetItemRectMin();
     ImVec2 p1 = ImGui::GetItemRectMax();
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     draw_list->AddRect(p0, p1, IM_COL32(90, 90, 120, 255),0,0,2);
     ImGui::EndGroup();
-    librador_set_virtual_transform_settings(ch_sel, 
-            (o1buffer::virtual_transform_settings) 
-            {.offset=curr_ch_settings->offset, .gain=gains[curr_ch_settings->gain_sel], .is_ac=curr_ch_settings->is_ac, .is_paused=curr_ch_settings->is_paused}); 
 }
 
 int virtualTransformUI::get_height()
