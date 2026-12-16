@@ -33,6 +33,7 @@ namespace
 {
 using Wave = SignalSpec::Wave;
 
+constexpr int DEVICE_MODE_SCOPE_LOGIC_DIAG = 1;
 constexpr double SETTLE_S = 0.5;          // after configuring the generators and scope
 constexpr size_t CSV_KEEP_ROWS = 5000;    // rows saved per CSV artifact
 // A soak judges the running stream one window at a time. A level asks for a number of clean
@@ -855,13 +856,10 @@ void Suite::wiring(TestContext& ctx, int ch)
     ctx.note("measured wiring: SG" + std::to_string(ch) + " -> CH" + std::to_string(ch));
 }
 
-// Diagnostic, not for merging: does the inputs' DC level land elsewhere when the input mode is set?
+// Diagnostic, not for merging: which step leaves the inputs' DC level somewhere else?
 void Suite::offsetShift(TestContext& ctx)
 {
     session();
-    applyPsu(PSU_MIN_V);
-    applySignal(1, SignalSpec::dc(1.5));
-    applySignal(2, SignalSpec::dc(1.5));
     const auto mean = [&ctx](int ch) {
         const std::vector<double>* v = librador_get_analog_data(ch, 0.02, 2000, 0, 0);
         if (v == nullptr || v->empty())
@@ -871,34 +869,71 @@ void Suite::offsetShift(TestContext& ctx)
             sum += x;
         return sum / static_cast<double>(v->size());
     };
-    const char* names[4] = {"CH1 alone", "CH1 of both", "CH2 of both", "CH1 at 750 kS/s"};
-    std::vector<double> levels[4];
-    for (int i = 0; i < 100; i++)
+    const SignalSpec dc = SignalSpec::dc(1.5);
+    const SignalSpec small_wave = SignalSpec::periodic(Wave::Sine, 831, 0.5, 1.4);
+    const SignalSpec big_wave = SignalSpec::periodic(Wave::Sine, 831, 2, 0.5);
+    const char* names[5] = {"supply sent again", "supply from 8 V", "through scope + logic", "supply, then new waves",
+                            "everything"};
+    for (int k = 0; k < 5; k++)
     {
-        session().configureScope(ScopeMode::Ch1, 4, 0.3);
-        levels[0].push_back(mean(1));
-        session().configureScope(ScopeMode::Ch1Ch2, 4, 0.3);
-        levels[1].push_back(mean(1));
-        levels[2].push_back(mean(2));
-        session().configureScope(ScopeMode::Ch1Fast, 4, 0.3);
-        levels[3].push_back(mean(1));
-    }
-    for (int k = 0; k < 4; k++)
-    {
-        std::string all;
-        for (const double x : levels[k])
-            all += " " + std::to_string(static_cast<int>(std::lround(x * 1000)));
-        ctx.note(std::string(names[k]) + ", mV:" + all);
-        std::vector<double> v = levels[k];
-        std::sort(v.begin(), v.end());
-        const double middle = v[v.size() / 2];
-        int shifted = 0;
-        for (const double x : v)
-            shifted += std::fabs(x - middle) > 0.1 ? 1 : 0;
-        ctx.measure(std::string(names[k]) + ": middle", "V", middle);
-        ctx.measure(std::string(names[k]) + ": lowest", "V", v.front());
-        ctx.measure(std::string(names[k]) + ": highest", "V", v.back());
-        ctx.measure(std::string(names[k]) + ": times over 0.1 V from the middle (of 100)", "", shifted);
+        applyPsu(PSU_MIN_V);
+        applySignal(1, dc);
+        applySignal(2, dc);
+        session().configureScope(ScopeMode::Ch1Ch2, 4, 1.0);
+        std::vector<double> levels[2];
+        for (int i = 0; i < 60; i++)
+        {
+            if (k == 1)
+            {
+                applyPsu(8);
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            if (k == 2 || k == 4)
+            {
+                if (librador_set_device_mode(DEVICE_MODE_SCOPE_LOGIC_DIAG) != 0)
+                    ctx.fail("the board rejected the scope + logic mode");
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            if (k >= 3)
+            {
+                applyPsu(PSU_MIN_V);
+                applySignal(1, i % 2 ? big_wave : small_wave);
+                applySignal(2, SignalSpec::off());
+                session().configureScope(ScopeMode::Ch1Ch2, 4, 0.3);
+            }
+            if (k != 2)
+                applyPsu(PSU_MIN_V);
+            if (k >= 3)
+            {
+                applySignal(1, dc);
+                applySignal(2, dc);
+            }
+            session().configureScope(ScopeMode::Ch1Ch2, 4, 0.5);
+            levels[0].push_back(mean(1));
+            levels[1].push_back(mean(2));
+        }
+        for (int c = 0; c < 2; c++)
+        {
+            const std::string name = std::string(names[k]) + ", CH" + std::to_string(c + 1);
+            std::string all;
+            for (const double x : levels[c])
+                all += " " + std::to_string(static_cast<int>(std::lround(x * 1000)));
+            ctx.note(name + " mV:" + all);
+            std::vector<double> v = levels[c];
+            std::sort(v.begin(), v.end());
+            const double middle = v[v.size() / 2];
+            int shifted = 0, moved = 0;
+            for (const double x : v)
+            {
+                shifted += std::fabs(x - middle) > 0.1 ? 1 : 0;
+                moved += std::fabs(x - middle) > 0.015 ? 1 : 0;
+            }
+            ctx.measure(name + ": middle", "V", middle);
+            ctx.measure(name + ": lowest", "V", v.front());
+            ctx.measure(name + ": highest", "V", v.back());
+            ctx.measure(name + ": over 15 mV from the middle (of 60)", "", moved);
+            ctx.measure(name + ": over 0.1 V from the middle (of 60)", "", shifted);
+        }
     }
 }
 
