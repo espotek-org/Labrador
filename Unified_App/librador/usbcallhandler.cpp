@@ -1823,6 +1823,10 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     int delay_including_trigger;
     bool single_shot_reached = false;
     int trigger_delay = 0;
+    // A single shot on the trigger channel freezes the other channel at the same sample.  That
+    // is the only time a fetch may touch the other channel's pause: a frontend fetches every
+    // frame, and o1buffer::setPaused(false) releases a pause, so calling it whenever no shot
+    // fired undid every pause on the other channel, the single shot's own one frame later.
     switch(deviceMode){
     case 0:
         if(channel == 1) {
@@ -1833,17 +1837,20 @@ std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, d
     case 1:
         if(channel == 1) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
             temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
         }
         break;
     case 2:
         if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && ((channel==1) || ((channel == 2) && !internal_o1_buffer_375_CHB->getPaused()))) {
             delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay,true); // only relevant when single-shot triggering
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true);
         } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled() && ((channel==2) || ((channel == 1) && !internal_o1_buffer_375_CHA->getPaused()))) {
             delay_including_trigger = internal_o1_buffer_375_CHB->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            internal_o1_buffer_375_CHA->setPaused(single_shot_reached,-trigger_delay,true);// only relevant when single-shot triggering
+            if(single_shot_reached)
+                internal_o1_buffer_375_CHA->setPaused(true, -trigger_delay, true);
         } else {
             delay_including_trigger = delay_sample;
         }
@@ -1877,11 +1884,15 @@ std::vector<double> * usbCallHandler::getMany_singleBit(int channel, int numToGe
         if(channel == 2) 
         {
             int delay_including_trigger;
-            if(internal_o1_buffer_375_CHA->isTriggeringEnabled()) {
+            // A paused CH2 is read as it was frozen, without CH1's trigger delay, as a paused
+            // channel is in the two-channel mode: that delay changes every frame, and with it
+            // the frozen record was drawn at an offset that kept moving.
+            if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && !internal_o1_buffer_375_CHB->getPaused()) {
                 bool single_shot_reached = false;
                 int trigger_delay = 0;
                 delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
-                internal_o1_buffer_375_CHB->setPaused(single_shot_reached,-trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
+                if(single_shot_reached) // as in getMany_double: nothing else here may touch CH2's pause
+                    internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
             } else {
                 delay_including_trigger = delay_subsamples;
             }
