@@ -784,7 +784,18 @@ void AutoQa::writeReport(bool complete)
         if (!file)
             throw std::runtime_error("writing " + tmp + " failed");
     }
-    if (!SDL_RenamePath(tmp.c_str(), path.c_str()))
-        throw std::runtime_error("cannot rename " + tmp + ": " + SDL_GetError());
+    // Windows can't replace a file while another process has it open (the QA tester's guest
+    // copies report.json with robocopy every 30 s, and Defender scans new files), and says
+    // "Access is denied" or "being used by another process"; it ended the hardware tests of
+    // three Windows runs in December 2026. Those holds last milliseconds, so a refused rename is
+    // tried again for up to 2 s, and its error is thrown after that.
+    const double give_up = nowSeconds() + 2.0;
+    while (!SDL_RenamePath(tmp.c_str(), path.c_str())) {
+        const std::string error = SDL_GetError();
+        if (nowSeconds() >= give_up)
+            throw std::runtime_error("cannot rename " + tmp + ": " + error);
+        log("renaming " + tmp + " failed, trying again: " + error);
+        SDL_Delay(50);
+    }
 }
 } // namespace autoqa
