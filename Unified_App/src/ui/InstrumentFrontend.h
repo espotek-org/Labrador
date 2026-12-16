@@ -46,6 +46,8 @@ class InstrumentFrontend : public Frontend
     void onDeviceConnected(App& app) override;
     void loadSettings(Settings& s) override;
     void saveSettings(Settings& s) override;
+    void singleShotQaStep(int step) override { m_qa_step_requested = step; }
+    const char* scopeRunState() const override { return OSCWidget.Paused ? "stopped" : "running"; }
 
   protected:
     // The concrete widget arrangement for this form factor. Called inside an
@@ -61,6 +63,11 @@ class InstrumentFrontend : public Frontend
     void renderHelpWindow(bool* p_open);
 
     bool showHelpWindow = false;
+
+    // The single-shot check (qa/single-shot-all-layouts): each step applied once.
+    int m_qa_step_requested = 0;
+    int m_qa_step_applied = 0;
+    virtual void applySingleShotQaStep(int step);
     const float min_widget_width = 420.0f;
 
     // Widget set — identical construction to the Monash app

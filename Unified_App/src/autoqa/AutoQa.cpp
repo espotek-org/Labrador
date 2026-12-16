@@ -69,6 +69,27 @@ static const char* PAGE_EXPECT[] = {
     "the Analysis page with the spectrum and network analyser controls",
 };
 
+// The single-shot check's steps (InstrumentFrontend::applySingleShotQaStep).
+static const char* const SINGLE_SHOT_STEP[] = {
+    "SG1 off, trigger CH1 Rising 1.5 V, Single Shot off",
+    "Single Shot on, armed on a flat line",
+    "SG1 starts and the first edge fires the single shot",
+    "Run pressed: armed again, the running sine fires it at once",
+};
+static const char* const SINGLE_SHOT_EXPECT[] = {
+    "The scope is running with the trigger on (CH1 Rising, Auto Level off, level 1.50 V) and Single Shot off. "
+    "CH1 is a flat line at about 0 V (SG1 is off).",
+    "As step 1 but with Single Shot on; the scope is still running (nothing has crossed 1.5 V) and CH1 is "
+    "still flat.",
+    "The scope has stopped itself (Run/Stop shows stopped). On the left CH1 is flat at about 0 V; the 891 Hz "
+    "sine between about 0.5 and 2.5 V begins at or shortly before the trigger marker (the shot fires on the "
+    "newest edge of the first display frame that sees the sine, so up to a frame's worth of cycles, about "
+    "16 ms, may come before the marker), a rising edge crosses 1.5 V at the marker, and the sine runs on to "
+    "the right edge of the plot.",
+    "The scope has stopped itself again. CH1 shows the 891 Hz sine on both sides of the trigger marker, a "
+    "rising edge crossing 1.5 V at the marker.",
+};
+
 struct Shot
 {
     App::LayoutMode layout;
@@ -78,10 +99,16 @@ struct Shot
     int page;
     float font_scale;
     bool board;
+    int single_shot = 0; // step of the single-shot check, 0 for none
 
     std::string id() const
     {
         char text[160];
+        if (single_shot > 0)
+        {
+            std::snprintf(text, sizeof text, "gui.single_shot.%s.step%d", layout_name, single_shot);
+            return text;
+        }
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::string page_part = panel ? std::string(".") + PAGES[page] : std::string();
         std::transform(page_part.begin(), page_part.end(), page_part.begin(), ::tolower);
@@ -94,6 +121,13 @@ struct Shot
     std::string caption() const
     {
         char text[240];
+        if (single_shot > 0)
+        {
+            std::snprintf(text, sizeof text, "single shot step %d: %s; %s layout at %dx%d, %s theme",
+                          single_shot, SINGLE_SHOT_STEP[single_shot - 1], layout_name, width, height,
+                          THEMES[theme][1]);
+            return text;
+        }
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s, text size %g, %s", layout_name,
                       width, height, THEMES[theme][1], panel ? ", " : "", panel ? (std::string(PAGES[page]) + " page").c_str() : "",
@@ -103,6 +137,18 @@ struct Shot
 
     std::string expect() const
     {
+        if (single_shot > 0)
+        {
+            std::string where = layout == App::LayoutMode::Compact
+                ? "The compact touch layout; the RUNNING/STOPPED button says which."
+                : "The " + std::string(layout_name) + " layout's Scope page, whose Trigger section has a Single Shot "
+                  "toggle below Auto Level; the toolbar's Run/Stop button says which.";
+            if (layout == App::LayoutMode::Compact && single_shot == 4)
+                where += " The Trigger panel is open over the plot with a CONTINUOUS / SINGLE SHOT row, SINGLE "
+                         "SHOT selected.";
+            return where + " " + SINGLE_SHOT_EXPECT[single_shot - 1] +
+                   " No label is cut off and no widget overlaps another or spills out of its frame.";
+        }
         const std::string theme = THEMES[theme_index()][1];
         const std::string id = THEMES[theme_index()][0];
         const std::string style = id.rfind("classic", 0) == 0 ? "plain bordered panels"
@@ -164,6 +210,13 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, true});
     shots.push_back({L::Tablet, "tablet", 1280, 720, 5, 1, 1.0f, true});
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, true});
+    // the single-shot check, in order, in each layout that has the new toggle
+    for (int step = 1; step <= 4; step++)
+        shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, true, step});
+    for (int step = 1; step <= 4; step++)
+        shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, true, step});
+    for (int step = 1; step <= 4; step++)
+        shots.push_back({L::Compact, "compact", 800, 480, 0, 0, 1.0f, true, step});
     // and the same app with USB switched off
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 2, 1, 1.0f, false});
@@ -550,6 +603,8 @@ void AutoQa::shotFrame(App& app)
         app.setFontScale(shot.font_scale);
         app.setWindowSize(shot.width, shot.height);
         app.showSidePanelPage(shot.page);
+        if (shot.single_shot > 0)
+            app.singleShotQaStep(shot.single_shot);
         m_step = ShotStep::Settle;
         m_step_start = nowSeconds();
         m_step_frames = 0;
@@ -561,6 +616,8 @@ void AutoQa::shotFrame(App& app)
         // The side panel page needs the frontend for this layout, which exists
         // from the first frame after the layout switch.
         app.showSidePanelPage(shot.page);
+        if (shot.single_shot > 0)
+            app.singleShotQaStep(shot.single_shot);
         m_step_frames++;
         int w, h;
         app.windowPixelSize(&w, &h);
@@ -638,6 +695,8 @@ void AutoQa::evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, i
         m_board_seen_streaming = true;
     for (const char* flag : {"safety_mode", "uninitialised_mode", "flashing"})
         ctx.measure(std::string(flag) + " warning", "", std::stod(fields.at(flag)), 0, 0, 0);
+    if (shot.single_shot > 0)
+        ctx.measureText("scope", fields.at("scope"), shot.single_shot >= 3 ? "stopped" : "running");
     if (fields.count("frames_dropped"))
         ctx.measure("USB frames dropped since connecting", "", std::stod(fields.at("frames_dropped")));
 
