@@ -80,8 +80,11 @@ Controls for *how you look at* signals.
 * **Display** — show/hide Channel 1 (OSC1) / Channel 2 (OSC2) (`C` / `V`),
   the two cursors, and Signal Properties.
 * **Trigger** — on/off, **Type** (`CH1 Rising`, `CH1 Falling`, `CH2 Rising`,
-  `CH2 Falling`), **Level** in volts, and **Auto Level** (tracks the signal's
-  midpoint automatically — leave it on until you have a reason not to).
+  `CH2 Falling`), **Level** in volts (1.65 V when the app starts), **Auto
+  Level** (off when the app starts; on, the level follows the signal's
+  midpoint) and **Single Shot** (stops the scope at the next trigger; press
+  Run to wait for another). If a wave won't stand still, it probably never
+  crosses the level: set one inside the wave's range, or turn Auto Level on.
   The trigger is what makes a repeating wave stand still: each sweep starts
   when the chosen channel crosses the level in the chosen direction.
 * **Probes** — per-channel attenuation (**1x / 5x / 10x**) if you use divider

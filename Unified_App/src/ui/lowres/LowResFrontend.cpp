@@ -677,6 +677,12 @@ void LowResFrontend::renderPanels(App& app)
                       ImVec2(w, row_h), constants::GEN_ACCENT)
                 == 1;
 
+            // Single shot: the next trigger stops the scope (RUNNING arms it again)
+            static const char* shot_modes[2] = { "CONTINUOUS", "SINGLE SHOT" };
+            OSCWidget.SingleShot = Segmented("trig_shot", shot_modes, 2, OSCWidget.SingleShot ? 1 : 0,
+                                       ImVec2(w, row_h), constants::GEN_ACCENT)
+                == 1;
+
             static const char* types[4] = { "CH1 \xe2\x86\x91", "CH1 \xe2\x86\x93",
                 "CH2 \xe2\x86\x91", "CH2 \xe2\x86\x93" };
             OSCWidget.TriggerTypeComboCurrentItem = Segmented("trig_type", types, 4,
