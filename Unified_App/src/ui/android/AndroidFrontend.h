@@ -32,6 +32,7 @@ class AndroidFrontend : public Frontend
     void startUp(App& app) override;
     void update(App& app) override;
     void shutDown(App& app) override;
+    void showHowtoStep(int step) override { m_howto_requested = step; }
 
   private:
     // Brent's widgets — previously the globals defined in settings_panel.cpp.
@@ -51,6 +52,14 @@ class AndroidFrontend : public Frontend
         &psu_ui, &logic_decode_ui, &daq_ui, &layout_sel_ui};
 
     bool m_style_tightened = false; // one-time WindowPadding halving (Brent)
+
+    // Single-shot how-to (qa/single-shot-howto): the step asked for, the one
+    // applied, and the tile selector popup opened/closed as a tap would.
+    int m_howto_requested = 0;
+    int m_howto_applied = 0;
+    bool m_howto_open_selector = false;
+    bool m_howto_close_selector = false;
+    void applyHowtoStep(int step);
 
     // Per-connect board init (Brent's main.cpp need_board_init state machine).
     bool need_board_init = true;

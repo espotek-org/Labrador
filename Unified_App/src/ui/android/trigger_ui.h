@@ -13,5 +13,11 @@ public:
     triggerUI() : UI_tile("Trigger","Trigger",UI_tile::Width::duplex, 5) {};
     void draw(float width, inputsUI* inputs_ui = nullptr) override;
     int get_height() override;
+    // Select channel `ch` and set its trigger, as a user would in the tile.
+    void preset(int ch, o1buffer::trigger_settings settings)
+    {
+        ch_sel = ch;
+        both_ch_trigger_settings[ch - 1] = settings;
+    }
 };
 #endif

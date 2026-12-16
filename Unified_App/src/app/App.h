@@ -38,6 +38,8 @@ class App : public AppBase
     void enableUsb();
     // Show a side-panel page in layouts that have one (desktop, tablet).
     void showSidePanelPage(int page);
+    // Step `step` of the single-shot how-to, in the mobile layout.
+    void showHowtoStep(int step);
     // End the run with this exit code.
     void finishAutoQa(int exit_code);
     // One line for --auto-qa's checks: layout, theme, text size, board state

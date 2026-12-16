@@ -69,6 +69,26 @@ static const char* PAGE_EXPECT[] = {
     "the Analysis page with the spectrum and network analyser controls",
 };
 
+// The single-shot how-to's steps (AndroidFrontend::applyHowtoStep does each).
+static const char* const HOWTO_STEP[] = {
+    "the tile selector open, Trigger and Virtual Transforms ticked",
+    "Trigger tile set to CH 1, Rising, 1.0 V, Single shot ticked, armed",
+    "a 20 Hz pulse train arrives on CH1 and the single shot fires",
+    "\"||\" unticked in Virtual Transforms to arm it again, and it fires again",
+};
+static const char* const HOWTO_EXPECT[] = {
+    "A \"Select tiles\" popup lists the tiles with Trigger and Virtual Transforms ticked. CH1's trace is a "
+    "flat line at about 0 V.",
+    "The Trigger tile has CH 1 selected, Rising selected, the level at 1.0 V and Single shot ticked. CH1's "
+    "trace is still a flat line at about 0 V (SG1 is off, nothing has triggered yet) and the Virtual "
+    "Transforms tile's \"||\" box is not ticked.",
+    "The single shot has fired on SG1's first rising edge: CH1's trace is frozen and the Virtual "
+    "Transforms tile's \"||\" box for CH 1 is ticked. Whether the plot shows the pulses after the edge "
+    "or only the flat line before it is what this shot is for.",
+    "The shot has fired again on a later rising edge: CH1's frozen trace shows the 20 Hz square (0.2 to "
+    "1.7 V) across the window and \"||\" is ticked again.",
+};
+
 struct Shot
 {
     App::LayoutMode layout;
@@ -78,10 +98,16 @@ struct Shot
     int page;
     float font_scale;
     bool board;
+    int howto = 0; // step of the single-shot how-to (mobile layout), 0 for none
 
     std::string id() const
     {
         char text[160];
+        if (howto > 0)
+        {
+            std::snprintf(text, sizeof text, "gui.howto_single_shot.step%d", howto);
+            return text;
+        }
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::string page_part = panel ? std::string(".") + PAGES[page] : std::string();
         std::transform(page_part.begin(), page_part.end(), page_part.begin(), ::tolower);
@@ -94,6 +120,13 @@ struct Shot
     std::string caption() const
     {
         char text[240];
+        if (howto > 0)
+        {
+            std::snprintf(text, sizeof text, "single-shot how-to step %d: %s; mobile layout at %dx%d, %s theme, "
+                          "board connected, SG1 looped back to CH1", howto, HOWTO_STEP[howto - 1], width, height,
+                          THEMES[theme][1]);
+            return text;
+        }
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s, text size %g, %s", layout_name,
                       width, height, THEMES[theme][1], panel ? ", " : "", panel ? (std::string(PAGES[page]) + " page").c_str() : "",
@@ -103,6 +136,11 @@ struct Shot
 
     std::string expect() const
     {
+        if (howto > 0)
+            return std::string("The mobile tile layout in landscape, the plot on the left and the control tiles on "
+                               "the right, including the Trigger and Virtual Transforms tiles. ") +
+                   HOWTO_EXPECT[howto - 1] +
+                   " No label is cut off and no widget overlaps another or spills out of its frame.";
         const std::string theme = THEMES[theme_index()][1];
         const std::string id = THEMES[theme_index()][0];
         const std::string style = id.rfind("classic", 0) == 0 ? "plain bordered panels"
@@ -164,6 +202,8 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, true});
     shots.push_back({L::Tablet, "tablet", 1280, 720, 5, 1, 1.0f, true});
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, true});
+    for (int step = 1; step <= 4; step++) // the single-shot how-to, in order
+        shots.push_back({L::Mobile, "mobile", 1280, 720, 0, 0, 1.0f, true, step});
     // and the same app with USB switched off
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 2, 1, 1.0f, false});
@@ -550,6 +590,8 @@ void AutoQa::shotFrame(App& app)
         app.setFontScale(shot.font_scale);
         app.setWindowSize(shot.width, shot.height);
         app.showSidePanelPage(shot.page);
+        if (shot.howto > 0)
+            app.showHowtoStep(shot.howto);
         m_step = ShotStep::Settle;
         m_step_start = nowSeconds();
         m_step_frames = 0;
@@ -561,6 +603,8 @@ void AutoQa::shotFrame(App& app)
         // The side panel page needs the frontend for this layout, which exists
         // from the first frame after the layout switch.
         app.showSidePanelPage(shot.page);
+        if (shot.howto > 0)
+            app.showHowtoStep(shot.howto);
         m_step_frames++;
         int w, h;
         app.windowPixelSize(&w, &h);

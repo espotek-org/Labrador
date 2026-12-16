@@ -19,6 +19,8 @@
 
 #include <cmath>  // fmax / fmin
 #include <cstring> // strcpy
+#include <stdexcept>
+#include <string>
 
 // remove gaps between ui_tile groups so taps on the background don't land
 // between tiles (this ItemSpacing is re-added inside each tile's group). See
@@ -230,7 +232,9 @@ int AndroidFrontend::get_selector_popup_width()
 
 void AndroidFrontend::draw_selector_popup(bool landscape, bool orientation_changed)
 {
-    if (maybe_clicked_background || (orientation_changed && ImGui::IsPopupOpen("config_settings"))) {
+    if (maybe_clicked_background || m_howto_open_selector
+        || (orientation_changed && ImGui::IsPopupOpen("config_settings"))) {
+        m_howto_open_selector = false;
         ImVec2 main_window_bottom_right = ImGui::GetWindowPos() + ImGui::GetWindowSize();
         ImVec2 centered_selector_window_bottom_right
             = settings_window_center + ImVec2(get_selector_popup_width(), get_selector_popup_height()) / 2.;
@@ -247,6 +251,10 @@ void AndroidFrontend::draw_selector_popup(bool landscape, bool orientation_chang
         maybe_clicked_background = false;
     }
     if (ImGui::BeginPopup("config_settings")) {
+        if (m_howto_close_selector) {
+            ImGui::CloseCurrentPopup();
+            m_howto_close_selector = false;
+        }
         ImGui::Text("Select tiles");
         ImGui::Separator();
         for (int i = 0; i < n_tiles; i++) {
@@ -356,6 +364,10 @@ void AndroidFrontend::update(App& app)
         librador_set_oscilloscope_gain(4.);
         need_board_init = false;
     }
+    if (m_howto_requested != m_howto_applied && iso_thread_active) {
+        applyHowtoStep(m_howto_requested);
+        m_howto_applied = m_howto_requested;
+    }
 
     // --- Orientation (from App's content rect, which excludes system bars) ---
     const float content_w = app.contentW();
@@ -405,6 +417,45 @@ void AndroidFrontend::update(App& app)
     draw_collapse_button(landscape, dataWindowBottomLeft, dataWindowBottomRight);
 
     ImGui::End();
+}
+
+// The single-shot how-to, one step per screenshot, each doing what a user
+// would do by hand. SG1 (looped back to CH1) stands in for a pulse train: it
+// is flat at 0 V until step 3, when it starts a 20 Hz square from 0.2 to 1.7 V
+// (inside the mobile plot's default -2..2 V).
+void AndroidFrontend::applyHowtoStep(int step)
+{
+    switch (step) {
+    case 1: // tap the tile panel's background: the tile selector, Trigger and Virtual Transforms ticked
+        sig_gen_ui.setChannel(1, 1, 20.f, 0.f, 0.f);
+        sig_gen_ui.usb_send_data(1);
+        trigger_ui.is_visible = true;
+        trigger_ui.next_is_expanded = true;
+        virtual_transform_ui.is_visible = true;
+        virtual_transform_ui.next_is_expanded = true;
+        m_howto_open_selector = true;
+        break;
+    case 2: { // in the Trigger tile: CH 1, Rising, level 1.0 V, Single shot ticked
+        m_howto_close_selector = true;
+        o1buffer::trigger_settings settings;
+        settings.trigger_type = o1buffer::TriggerType::Rising;
+        settings.trigger_level = 1.0f;
+        settings.is_single_shot = true;
+        trigger_ui.preset(1, settings);
+        break;
+    }
+    case 3: // the pulses arrive
+        sig_gen_ui.setChannel(1, 1, 20.f, 1.5f, 0.2f);
+        sig_gen_ui.usb_send_data(1);
+        break;
+    case 4: { // untick "||" in Virtual Transforms (CH 1) to arm it again
+        o1buffer::virtual_transform_settings unpaused;
+        librador_set_virtual_transform_settings(1, unpaused);
+        break;
+    }
+    default:
+        throw std::logic_error("the single-shot how-to has no step " + std::to_string(step));
+    }
 }
 
 void AndroidFrontend::shutDown(App& app)

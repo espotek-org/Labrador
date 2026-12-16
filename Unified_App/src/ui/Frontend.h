@@ -43,4 +43,8 @@ class Frontend
     // Show side-panel page `page` (0 Scope ... 6 Analysis), for layouts that have
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
+
+    // Put the UI in step `step` of the single-shot how-to (qa/single-shot-howto's
+    // screenshots only; the mobile layout is the one with a single shot).
+    virtual void showHowtoStep(int step) {}
 };

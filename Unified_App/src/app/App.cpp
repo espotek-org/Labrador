@@ -766,6 +766,12 @@ void App::showSidePanelPage(int page)
         m_active_frontend->showSidePanelPage(page);
 }
 
+void App::showHowtoStep(int step)
+{
+    if (m_active_frontend)
+        m_active_frontend->showHowtoStep(step);
+}
+
 void App::finishAutoQa(int exit_code)
 {
     m_exit_code = exit_code;
