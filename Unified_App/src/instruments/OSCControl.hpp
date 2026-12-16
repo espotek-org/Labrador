@@ -40,7 +40,7 @@ public:
     SIValue TriggerLevel = SIValue("##trigger1_level", "Level",
         3.3 / 2, -20.0, 20.0, "V",
         constants::volt_prefs, constants::volt_formats);
-    bool  AutoTriggerLevel = true;
+    bool  AutoTriggerLevel = false;
     float TriggerHysteresis = 0.25f;
     // Single shot (Qt's singleShotCheckBox): the first frame whose trigger
     // search finds a crossing stops the scope; Run arms it again.
