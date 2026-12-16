@@ -115,6 +115,7 @@ chmod +x package_mac.sh
 - **Trigger**:
   - Aligns a 'trigger' event with the left most point in the plot window (e.g. OSC1 Rising)
   - **Level**: Sets the voltage level for triggering
+  - **Single Shot**: Stops the scope at the next trigger, so a one-off event stays on screen. Press Run to wait for the next one.
 - **Export**
   - To clipboard: Copies current data in time window to clipboard, can be easily pasted into Excel.
   - To CSV: Saves current data in time window to selected directory. Press Export button to choose directory.

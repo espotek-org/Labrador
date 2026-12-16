@@ -54,7 +54,9 @@ multimeter (differential, CH1 minus CH2).
    interactive** — users can still pan/zoom through the frozen capture in
    full detail. Pausing is not "losing the data".
 9. **The trigger makes repeating waves stand still.** Default: type
-   "CH1 Rising" with "Auto Level" ON (level tracks the signal midpoint).
+   "CH1 Rising" at a fixed level of 1.65 V, with "Auto Level" OFF. A wave
+   that never crosses the level drifts: tell the user to set a level inside
+   its range, or to turn "Auto Level" on (level tracks the signal midpoint).
    An untriggered scope shows a drifting/jittery wave — that is expected
    behaviour, not a bug.
 10. **Esc resets the USB connection** in this app. Don't tell users to press
