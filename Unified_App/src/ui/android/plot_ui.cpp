@@ -60,45 +60,25 @@ void get_ref_line_label(char * label, int size, char X_or_Y, ImPlotAxis ax, doub
 
 void plotUI::draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled, bool chB_enabled, double data_width, double plot_height)
 {
-    std::vector<double> *from_librador_chA;
-    std::vector<double> *from_librador_chB;
-    std::vector<double> blank_data{};
-    std::vector<double> time_array;
+    std::vector<double> time_ch[2], data_ch[2];
 
     if(iso_thread_active){
-        time_array = librador_get_time_array(delay, time_window, GRAPH_SAMPLES);
-        switch(mode) {
-        case inputsUI::Mode::Ch1Scope:
-            from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
-            break;
-        case inputsUI::Mode::ScopeLogic:
-            from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
-            from_librador_chB = librador_get_digital_data(2,time_window,GRAPH_SAMPLES,delay);
-            break;
-        case inputsUI::Mode::ScopeScope:
-            from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
-            from_librador_chB = librador_get_analog_data(2,time_window,GRAPH_SAMPLES,delay, 0);
-            break;
-        case inputsUI::Mode::Ch1Logic:
-            from_librador_chA = librador_get_digital_data(1,time_window,GRAPH_SAMPLES,delay);
-            break;
-        case inputsUI::Mode::LogicLogic:
-            from_librador_chA = librador_get_digital_data(1,time_window,GRAPH_SAMPLES,delay);
-            from_librador_chB = librador_get_digital_data(2,time_window,GRAPH_SAMPLES,delay);
-            break;
-        case inputsUI::Mode::None:
-            break;
-        case inputsUI::Mode::Scope750:
-            from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
-            break;
-        case inputsUI::Mode::Multimeter:
-            from_librador_chA = librador_get_analog_data(1,time_window,GRAPH_SAMPLES,delay, 0);
-            break;
+        // The trigger's edge goes to the right-hand end of the axis, and the
+        // newest sample to time 0 while there is none. A paused trace stays
+        // where it is as the axis pans over it.
+        const bool running = (chA_enabled && !librador_get_paused(1)) || (chB_enabled && !librador_get_paused(2));
+        if(running)
+            t_trigger = -delay;
+        const librador_view_request axis{-(delay + time_window), -delay, t_trigger, 0.};
+        librador_view view;
+        if(librador_update_view(&axis, &view) == 0) {
+            const double sample_rate_hz = GRAPH_SAMPLES / time_window;
+            for(int ch : {1, 2}) {
+                // a channel is an analog or a logic input, depending on the mode
+                if(librador_get_view_analog(ch, axis.t_min, axis.t_max, sample_rate_hz, &time_ch[ch-1], &data_ch[ch-1]) != 0)
+                    librador_get_view_digital(ch, axis.t_min, axis.t_max, sample_rate_hz, &time_ch[ch-1], &data_ch[ch-1]);
+            }
         }
-    } else {
-        from_librador_chA = &blank_data;
-        from_librador_chB = &blank_data;
-        time_array = blank_data;
     }
 
     ImGui::BeginChild("plot",ImVec2(data_width, plot_height));
@@ -115,9 +95,9 @@ void plotUI::draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled,
             ImPlotSpec spec = ImPlotSpec();
             spec.LineWeight = 2;
             if(chA_enabled)
-                ImPlot::PlotLine("CH1", time_array.data(), from_librador_chA->data(), from_librador_chA->size(), spec);
+                ImPlot::PlotLine("CH1", time_ch[0].data(), data_ch[0].data(), data_ch[0].size(), spec);
             if(chB_enabled)
-                ImPlot::PlotLine("CH2", time_array.data(), from_librador_chB->data(), from_librador_chB->size(), spec);
+                ImPlot::PlotLine("CH2", time_ch[1].data(), data_ch[1].data(), data_ch[1].size(), spec);
 
             ImGuiContext& g = *GImGui;
 

@@ -167,7 +167,7 @@ int librador_capture_around_trigger(const librador_capture_request* req, librado
     // Never scan from before pre_n so the pre-trigger history is guaranteed to exist.
     uint64_t scan = std::max<uint64_t>(count, (uint64_t) pre_n);
     uint64_t last_count = count;
-    bool armed = false;
+    EdgeDetector<double> edge{req->rising, req->level_v, req->hysteresis_v};
     bool found = false;
     uint64_t trigger_index = 0;
     const auto t0 = clock::now();
@@ -188,10 +188,7 @@ int librador_capture_around_trigger(const librador_capture_request* req, librado
         rc = usb->get_analog_window(ch, scan, n, chunk.data());
         if(rc != 0) return rc;
         for(int i = 0; i < n && !found; i++){
-            const double v = chunk[i];
-            if(!armed){
-                armed = req->rising ? (v < req->level_v - req->hysteresis_v) : (v > req->level_v + req->hysteresis_v);
-            } else if(req->rising ? (v >= req->level_v) : (v <= req->level_v)){
+            if(edge.step(chunk[i])){
                 found = true;
                 trigger_index = scan + i;
             }
@@ -272,23 +269,6 @@ std::vector<double> * librador_get_analog_data_by_rate(int channel, double timeW
     int numToGet = round(timeWindow_seconds * samples_per_second)/interval_samples;
     return internal_librador_object->usb_driver->getMany_double(channel, numToGet, interval_samples, delay_samples, filter_mode);
 }
-
-// int librador_setTriggerType(int channel, o1buffer::TriggerType trigger_type)
-// {
-//     CHECK_API_INITIALISED
-//     return internal_librador_object->usb_driver->setTriggerType(channel, trigger_type);
-// }
-
-std::vector<double> librador_get_time_array(double delay, double timeWindow_seconds, int n_samples) {
-    std::vector<double> time_array(n_samples,0);
-    double sample_period = timeWindow_seconds / (n_samples - 1);
-    double* data = time_array.data();
-    for(int i=0; i < n_samples; i++) {
-        data[i] = -delay - i * sample_period;
-    }
-    return time_array;
-}
-
 
 std::vector<double> * librador_get_digital_data(int channel, double timeWindow_seconds, int numToGet, double delay_seconds, bool daq){
     VECTOR_API_INIT_CHECK
@@ -593,10 +573,43 @@ static void std_logger(void * userdata, const int level, const char * format, va
 	vfprintf((level > LOG_ERROR) ?  stdout : stderr , format, ap);
 }
 
-void librador_set_trigger_settings(int channel, o1buffer::trigger_settings new_trigger_settings)
+void librador_set_view_trigger(const librador_view_trigger* trigger)
 {
     if(!internal_librador_object) return;
-    return internal_librador_object->usb_driver->setTriggerSettings(channel, new_trigger_settings);
+    internal_librador_object->usb_driver->set_view_trigger(*trigger);
+}
+
+int librador_update_view(const librador_view_request* request, librador_view* view)
+{
+    CHECK_API_INITIALISED
+    CHECK_USB_INITIALISED
+    return internal_librador_object->usb_driver->update_view(*request, view);
+}
+
+int librador_get_view_analog(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double>* t, std::vector<double>* volts)
+{
+    t->clear();
+    volts->clear();
+    CHECK_API_INITIALISED
+    CHECK_USB_INITIALISED
+    return internal_librador_object->usb_driver->get_view_analog(channel, t_min, t_max, sample_rate_hz, *t, *volts);
+}
+
+int librador_get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double>* t, std::vector<double>* levels)
+{
+    t->clear();
+    levels->clear();
+    CHECK_API_INITIALISED
+    CHECK_USB_INITIALISED
+    return internal_librador_object->usb_driver->get_view_digital(channel, t_min, t_max, sample_rate_hz, *t, *levels);
+}
+
+int librador_find_view_edges(int channel, bool rising, double level_v, double t_min, double t_max, std::vector<double>* t)
+{
+    t->clear();
+    CHECK_API_INITIALISED
+    CHECK_USB_INITIALISED
+    return internal_librador_object->usb_driver->find_view_edges(channel, rising, level_v, t_min, t_max, *t);
 }
 
 void librador_set_virtual_transform_settings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings)

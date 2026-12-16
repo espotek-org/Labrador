@@ -1816,121 +1816,54 @@ void usbCallHandler::drive_daq(int channel, int numToGet, int interval_samples, 
         librador_get_host_hooks().daq_file_written(filepath);
 }
 
+// The newest samples, less delay_sample, whatever the scope view's trigger is doing.
 std::vector<double>* usbCallHandler::getMany_double(int channel, int numToGet, double interval_samples, int delay_sample, int filter_mode, bool daq) {
-    std::vector<double>* temp_to_return = nullptr;
-    if(!daq)
-        buffer_read_write_mutex.lock(); //daq uses its own buffer (TODO: same for paused state?)
-    int delay_including_trigger;
-    bool single_shot_reached = false;
-    int trigger_delay = 0;
-    // A single shot on the trigger channel freezes the other channel at the same sample.  That
-    // is the only time a fetch may touch the other channel's pause: a frontend fetches every
-    // frame, and o1buffer::setPaused(false) releases a pause, so calling it whenever no shot
-    // fired undid every pause on the other channel, the single shot's own one frame later.
-    switch(deviceMode){
-    case 0:
-        if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        }
-        break;
-    case 1:
-        if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            if(single_shot_reached)
-                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        }
-        break;
-    case 2:
-        if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && ((channel==1) || ((channel == 2) && !internal_o1_buffer_375_CHB->getPaused()))) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            if(single_shot_reached)
-                internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true);
-        } else if (internal_o1_buffer_375_CHB->isTriggeringEnabled() && ((channel==2) || ((channel == 1) && !internal_o1_buffer_375_CHA->getPaused()))) {
-            delay_including_trigger = internal_o1_buffer_375_CHB->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq, &single_shot_reached, &trigger_delay);
-            if(single_shot_reached)
-                internal_o1_buffer_375_CHA->setPaused(true, -trigger_delay, true);
-        } else {
-            delay_including_trigger = delay_sample;
-        }
-        if(channel == 1) temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        else if (channel == 2) temp_to_return = internal_o1_buffer_375_CHB->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        break;
-    case 6:
-        if(channel == 1){
-            delay_including_trigger = internal_o1_buffer_750->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_750->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, false, daq);
-        }
-        break;
-    case 7:
-        if(channel == 1) {
-            delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(delay_sample, round(interval_samples * numToGet), daq);
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_double(numToGet, interval_samples, delay_including_trigger, filter_mode, true, daq);
-        }
-        break;
-    }
-    if(!daq)
-        buffer_read_write_mutex.unlock();
-    return temp_to_return;
+    std::unique_lock<std::mutex> lock(buffer_read_write_mutex, std::defer_lock);
+    if(!daq) lock.lock(); //daq uses its own buffer (TODO: same for paused state?)
+    o1buffer *buf = analog_buffer(channel);
+    if(!buf) return nullptr;
+    return buf->getMany_double(numToGet, interval_samples, delay_sample, filter_mode, deviceMode == 7, daq);
 }
 
 std::vector<double> * usbCallHandler::getMany_singleBit(int channel, int numToGet, double interval_subsamples, int delay_subsamples, bool daq){
-    std::vector<double>* temp_to_return = nullptr;
-    if(!daq) // daq uses its own buffer
-        buffer_read_write_mutex.lock();
-    switch(deviceMode){
-    case 1:
-        if(channel == 2) 
-        {
-            int delay_including_trigger;
-            // A paused CH2 is read as it was frozen, without CH1's trigger delay, as a paused
-            // channel is in the two-channel mode: that delay changes every frame, and with it
-            // the frozen record was drawn at an offset that kept moving.
-            if(internal_o1_buffer_375_CHA->isTriggeringEnabled() && !internal_o1_buffer_375_CHB->getPaused()) {
-                bool single_shot_reached = false;
-                int trigger_delay = 0;
-                delay_including_trigger = internal_o1_buffer_375_CHA->getDelayIncludingFromTrigger(static_cast<int>(round(delay_subsamples/8.)), round(interval_subsamples/8. * numToGet), daq, &single_shot_reached, &trigger_delay) * 8;
-                if(single_shot_reached) // as in getMany_double: nothing else here may touch CH2's pause
-                    internal_o1_buffer_375_CHB->setPaused(true, -trigger_delay, true); // dont multiply trigger_delay by 8 b/c each sample of the buffer is 8 subsamples
-            } else {
-                delay_including_trigger = delay_subsamples;
-            }
+    std::unique_lock<std::mutex> lock(buffer_read_write_mutex, std::defer_lock);
+    if(!daq) lock.lock(); // daq uses its own buffer
+    o1buffer *buf = digital_buffer(channel);
+    if(!buf) return nullptr;
+    std::vector<double> *samples = buf->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
+    run_decoders(channel);
+    return samples;
+}
 
-            temp_to_return = internal_o1_buffer_375_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_including_trigger, daq);
-            internal_o1_buffer_375_CHB->UartDecode();
-        }
-        break;
-    case 3:
-        if(channel == 1)
-        {
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHA->UartDecode();
-        }
-        break;
-    case 4:
-        if(channel == 1){
-            temp_to_return = internal_o1_buffer_375_CHA->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHA->UartDecode();
-        }
-        else if (channel == 2){
-            temp_to_return = internal_o1_buffer_375_CHB->getMany_singleBit(numToGet, interval_subsamples, delay_subsamples, daq);
-            internal_o1_buffer_375_CHB->UartDecode();
-        }
-        try
-        {
-            m_i2c_decoder->run();
-        }
-        catch(...)
-        {
-            LIBRADOR_LOG(LOG_DEBUG, "Resetting I2C");
-            m_i2c_decoder->reset();
-        }
-        break;
+// The decoders run as the logic input is read.  Caller must hold buffer_read_write_mutex.
+void usbCallHandler::run_decoders(int channel){
+    digital_buffer(channel)->UartDecode();
+    if(deviceMode != 4) return;
+    try
+    {
+        m_i2c_decoder->run();
     }
-    if(!daq)
-        buffer_read_write_mutex.unlock();
-    return temp_to_return;
+    catch(...)
+    {
+        LIBRADOR_LOG(LOG_DEBUG, "Resetting I2C");
+        m_i2c_decoder->reset();
+    }
+}
+
+o1buffer *usbCallHandler::analog_buffer(int channel) const {
+    if(channel == 1){
+        if(deviceMode == 6) return internal_o1_buffer_750;
+        if(deviceMode == 0 || deviceMode == 1 || deviceMode == 2 || deviceMode == 7) return internal_o1_buffer_375_CHA;
+    } else if(channel == 2 && deviceMode == 2){
+        return internal_o1_buffer_375_CHB;
+    }
+    return nullptr;
+}
+
+o1buffer *usbCallHandler::digital_buffer(int channel) const {
+    if(channel == 1 && (deviceMode == 3 || deviceMode == 4)) return internal_o1_buffer_375_CHA;
+    if(channel == 2 && (deviceMode == 1 || deviceMode == 4)) return internal_o1_buffer_375_CHB;
+    return nullptr;
 }
 
 char * usbCallHandler::getUart_String(int channel, bool* parity_check)
@@ -2034,11 +1967,10 @@ int usbCallHandler::set_device_mode(int mode){
 void usbCallHandler::reset_scope_buffers(){
     std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
     internal_o1_buffer_375_CHA->reset(false);
-    internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     internal_o1_buffer_375_CHB->reset(false);
-    internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
     internal_o1_buffer_750->reset(false);
-    internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
+    view_edges.restart(0);
+    view_shot_from = 0;
 }
 
 // Oscilloscope calibration, ported from the Qt app's 3-stage wizard
@@ -2071,15 +2003,6 @@ int usbCallHandler::set_channel_calibration(int channel, double vref, double gai
         return -1; //Invalid channel
     }
     buffer_read_write_mutex.unlock();
-
-    // ADC-unit trigger levels are derived from the conversion constants
-    // (inverseSampleConvert); recompute them like setSettingsForChannel does.
-    if(channel == 1){
-        internal_o1_buffer_375_CHA->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        internal_o1_buffer_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    } else {
-        internal_o1_buffer_375_CHB->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    }
     return 0;
 }
 
@@ -2470,18 +2393,30 @@ int usbCallHandler::set_synchronous_pause_state(bool newState){
 
 int usbCallHandler::setPaused(int channel, bool is_paused)
 {
+    if(channel != 1 && channel != 2) return 1;
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    pause_channel(channel, is_paused);
+    return 0;
+}
+
+// Caller must hold buffer_read_write_mutex.
+void usbCallHandler::pause_channel(int channel, bool is_paused)
+{
+    if(getPaused(channel) && !is_paused){
+        // Running again, a single shot waits for an edge still to come.
+        const o1buffer *trigger_channel = analog_buffer(view_trigger.channel);
+        if(trigger_channel) view_shot_from = trigger_channel->total_samples_added;
+    }
     if(channel==1){
         // CH1 owns two capture buffers (375 kSps and the mode-6 750 kSps).
-        // Drive both in lockstep, like setSettingsForChannel, so a pause set
-        // in one mode can't leave the other buffer stranded frozen after a
-        // device-mode change.
-        int ret_750 = internal_o1_buffer_750->setPaused(is_paused);
-        int ret_375 = internal_o1_buffer_375_CHA->setPaused(is_paused);
-        return ret_750 ? ret_750 : ret_375;
-    } else if (channel == 2){
-        return internal_o1_buffer_375_CHB->setPaused(is_paused);
+        // Drive both in lockstep, like setVirtualTransformSettings, so a
+        // pause set in one mode can't leave the other buffer stranded frozen
+        // after a device-mode change.
+        internal_o1_buffer_750->setPaused(is_paused);
+        internal_o1_buffer_375_CHA->setPaused(is_paused);
+    } else {
+        internal_o1_buffer_375_CHB->setPaused(is_paused);
     }
-    return 1;
 }
 
 bool usbCallHandler::getPaused(int channel)
@@ -2497,14 +2432,197 @@ bool usbCallHandler::getPaused(int channel)
     return 1;
 }
 
-void usbCallHandler::setTriggerSettings(int channel, o1buffer::trigger_settings new_trigger_settings)
-{
-    setSettingsForChannel(channel, new_trigger_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setTriggerSettings);
-}
-
 void usbCallHandler::setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings)
 {
-    setSettingsForChannel(channel, new_virtual_transform_settings, internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750, &o1buffer::setVirtualTransformSettings);
+    if(channel != 1 && channel != 2) return;
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    pause_channel(channel, new_virtual_transform_settings.is_paused);
+    if(channel == 1){
+        internal_o1_buffer_375_CHA->setVirtualTransformSettings(new_virtual_transform_settings);
+        internal_o1_buffer_750->setVirtualTransformSettings(new_virtual_transform_settings);
+    } else {
+        internal_o1_buffer_375_CHB->setVirtualTransformSettings(new_virtual_transform_settings);
+    }
+}
+
+void usbCallHandler::set_view_trigger(const librador_view_trigger &trigger)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    view_trigger = trigger;
+}
+
+// A trigger is looked for over the axis's length before the place it would be
+// shown, and over at least this long, so that a wave slower than the axis is
+// wide holds still too.
+static constexpr double kViewSearchSeconds = 0.2;
+
+// Settles which sample is at time 0 of the view for the frame about to be
+// drawn, once for both channels: the samples that arrive while the frame is
+// being read cannot move one channel against the other.
+int usbCallHandler::update_view(const librador_view_request &request, librador_view *view)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    *view = librador_view{};
+
+    std::vector<o1buffer*> shown;
+    for(int channel : {1, 2}){
+        if(o1buffer *buf = analog_buffer(channel)) shown.push_back(buf);
+        if(o1buffer *buf = digital_buffer(channel)) shown.push_back(buf);
+    }
+    if(shown.empty()) return -1;
+
+    const double rate = shown[0]->m_samples_per_second;
+    const auto samples = [rate](double seconds){ return (int64_t) llround(seconds * rate); };
+    const int64_t span = samples(std::max(kViewSearchSeconds, request.t_max - request.t_min));
+
+    // Samples of a channel that was paused before the view ever showed it.
+    for(o1buffer *buf : shown){
+        if(buf->getPaused() && !buf->view_origin_valid){
+            buf->view_origin = (int64_t) buf->recordEnd() - 1 - samples(request.t_newest);
+            buf->view_origin_valid = true;
+        }
+    }
+
+    o1buffer *const source = analog_buffer(view_trigger.channel);
+    const int level = source ? source->triggerLevel(view_trigger.level_v, deviceMode == 7) : 0;
+    const int level_shown = source ? level + source->triggerAcOffset(view_trigger.level_v, deviceMode == 7) : 0;
+    const bool same_edge = view_trigger.channel == view_trigger_seen.channel && view_trigger.rising == view_trigger_seen.rising;
+    const bool running = std::any_of(shown.begin(), shown.end(), [](const o1buffer *buf){ return !buf->getPaused(); });
+
+    if(running){
+        const int64_t newest = (int64_t) shown[0]->total_samples_added - 1;
+        int64_t origin = newest - samples(request.t_newest);
+        view_triggered = false;
+        if(source){
+            // The last place an edge can be shown: where t_trigger is while
+            // the newest sample is at t_newest.
+            const int64_t bound = newest + std::min<int64_t>(0, samples(request.t_trigger - request.t_newest));
+            const uint64_t oldest = (uint64_t) std::max<int64_t>((int64_t) source->liveBegin(), bound - span);
+            // A level that moves by less than an ADC step (Auto Level follows
+            // the signal's noise) does not change which edges there are.
+            const bool same_level = std::abs(level - view_level) < trigger_steps_per_lsb();
+            if(!same_edge || !same_level || (view_trigger.single_shot && !view_trigger_seen.single_shot)){
+                view_shot_from = source->total_samples_added;
+            }
+            // A single shot also needs what arrived since it last looked, so
+            // that a frame that took long passes over no edge.
+            const uint64_t needed = view_trigger.single_shot
+                ? std::max(source->liveBegin(), std::min(oldest, view_shot_from)) : oldest;
+            if(!same_edge || !same_level || view_edges.begin() > needed || view_edges.end() < needed
+               || view_edges.end() > source->total_samples_added){
+                view_edges.restart(needed);
+                view_level = level;
+            }
+            view_edges.scan(source->total_samples_added, view_trigger.rising, level_shown, trigger_steps_per_lsb(),
+                [source](uint64_t k){ return source->liveSample(k); });
+
+            int64_t edge = -1;
+            for(const uint64_t e : view_edges.edges()){
+                if((int64_t) e > bound) break;
+                if(e >= oldest) edge = (int64_t) e;
+                if(view_trigger.single_shot && e >= view_shot_from){
+                    edge = (int64_t) e;
+                    view->shot = true;
+                    break;
+                }
+            }
+            view_edges.forgetBefore(oldest);
+            view_shot_from = std::max(view_shot_from, std::min((uint64_t) std::max<int64_t>(0, bound + 1), view_edges.end()));
+            if(edge >= 0){
+                view_triggered = true;
+                origin = edge - samples(request.t_trigger);
+            }
+            if(view->shot){
+                // Both channels stop with the axis filled up to t_newest.
+                const uint64_t end = (uint64_t) std::max<int64_t>(edge, origin + samples(request.t_newest)) + 1;
+                for(o1buffer *buf : {internal_o1_buffer_375_CHA, internal_o1_buffer_375_CHB, internal_o1_buffer_750}){
+                    buf->freeze(end);
+                    buf->view_origin_valid = false;
+                }
+                for(o1buffer *buf : shown){
+                    buf->view_origin = origin;
+                    buf->view_origin_valid = true;
+                }
+            }
+        }
+        for(o1buffer *buf : shown){
+            if(buf->getPaused()) continue;
+            buf->view_origin = origin;
+            buf->view_origin_valid = true;
+        }
+    } else if(source){
+        // Both paused: the view stays on the samples it shows, except that
+        // they move with the trigger's marker, and that a trigger changed
+        // meanwhile goes to the nearest edge the record holds.
+        const int64_t marker = source->view_origin + samples(request.t_trigger);
+        int64_t shift = view_triggered ? samples(view_t_trigger) - samples(request.t_trigger) : 0;
+        if(!same_edge || level != view_level){
+            const int64_t from = std::max((int64_t) source->recordBegin(), marker - span);
+            const int64_t to = std::min((int64_t) source->recordEnd(), marker + span);
+            view_triggered = false;
+            shift = 0;
+            if(from < to){
+                EdgeFinder record;
+                record.restart((uint64_t) from);
+                record.scan((uint64_t) to, view_trigger.rising, level_shown, trigger_steps_per_lsb(),
+                    [source](uint64_t k){ return source->recordSample(k); });
+                int64_t nearest = -1;
+                for(const uint64_t e : record.edges()){
+                    if(nearest < 0 || std::abs((int64_t) e - marker) < std::abs(nearest - marker)) nearest = (int64_t) e;
+                }
+                if(nearest >= 0){
+                    view_triggered = true;
+                    shift = nearest - marker;
+                }
+            }
+            view_level = level;
+        }
+        for(o1buffer *buf : shown) buf->view_origin += shift;
+    } else {
+        view_triggered = false;
+    }
+
+    view_trigger_seen = view_trigger;
+    view_t_trigger = request.t_trigger;
+    view->triggered = view_triggered;
+    return 0;
+}
+
+int usbCallHandler::get_view_analog(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    o1buffer *buf = analog_buffer(channel);
+    if(!buf) return -1;
+    buf->getViewVolts(t_min, t_max, sample_rate_hz, deviceMode == 7, t, v);
+    return 0;
+}
+
+int usbCallHandler::get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    o1buffer *buf = digital_buffer(channel);
+    if(!buf) return -1;
+    buf->getViewBits(t_min, t_max, sample_rate_hz, t, v);
+    run_decoders(channel);
+    return 0;
+}
+
+int usbCallHandler::find_view_edges(int channel, bool rising, double level_v, double t_min, double t_max, std::vector<double> &t)
+{
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+    t.clear();
+    o1buffer *buf = analog_buffer(channel);
+    if(!buf) return -1;
+    const double rate = buf->m_samples_per_second;
+    const int64_t from = std::max<int64_t>((int64_t) buf->recordBegin(), buf->view_origin + llround(t_min * rate));
+    const int64_t to = std::min<int64_t>((int64_t) buf->recordEnd(), buf->view_origin + llround(t_max * rate) + 1);
+    if(from >= to) return 0;
+    EdgeFinder edges;
+    edges.restart((uint64_t) from);
+    edges.scan((uint64_t) to, rising, buf->triggerLevel(level_v, deviceMode == 7) + buf->triggerAcOffset(level_v, deviceMode == 7),
+        trigger_steps_per_lsb(), [buf](uint64_t k){ return buf->recordSample(k); });
+    for(const uint64_t e : edges.edges()) t.push_back((double)((int64_t) e - buf->view_origin) / rate);
+    return 0;
 }
 
 void usbCallHandler::setUartDecodeSettings(int channel, UartSettings new_settings)

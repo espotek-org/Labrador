@@ -179,8 +179,6 @@ LIBRADORSHARED_EXPORT int librador_capture_around_trigger(const librador_capture
 LIBRADORSHARED_EXPORT int librador_daq(int channel, int numToGet, int interval_samples, usbCallHandler::daqUnitOptions units_sel[2], const char* filename);
 LIBRADORSHARED_EXPORT bool librador_poll_daq_status();
 
-LIBRADORSHARED_EXPORT std::vector<double> librador_get_time_array(double delay, double timeWindow_seconds, int n_samples);
-
 //TODO: flashFirmware();
 
 
@@ -196,7 +194,28 @@ LIBRADORSHARED_EXPORT void librador_logger_set(void * userdata, librador_logger_
 LIBRADORSHARED_EXPORT librador_logger_p librador_logger_get(void);
 LIBRADORSHARED_EXPORT void * librador_logger_get_userdata(void);
 
-LIBRADORSHARED_EXPORT void librador_set_trigger_settings(int ch, o1buffer::trigger_settings new_trigger_settings);
+// --- The scope view ---
+// What every layout's plot shows.  Each frame: librador_set_view_trigger() if
+// the trigger changed, librador_update_view(), which settles once, for both
+// channels, which samples are on the axis, and then the reads, in seconds on
+// that axis.  A trigger edge is the first sample to reach the level after the
+// signal has been past it, on the other side, by a quarter of its height and
+// at least 4 ADC steps.  Every sample is looked at, however few are drawn.
+//
+// While both channels are paused the view stays on the same samples, so an
+// axis that pans or zooms moves over the record; a paused channel keeps its
+// place while the other one runs.  A single shot pauses both at the first edge
+// after it was set (or after the pause ended) once the axis is filled.
+LIBRADORSHARED_EXPORT void librador_set_view_trigger(const librador_view_trigger* trigger);
+// 0, or -1 if the mode streams nothing to show.
+LIBRADORSHARED_EXPORT int librador_update_view(const librador_view_request* request, librador_view* view);
+// The samples from t_min to t_max, oldest first, with their times; fewer where
+// the record ends.  0, or -1 (both emptied) if the channel has no such input
+// in this mode.  The digital read also runs the decoders.
+LIBRADORSHARED_EXPORT int librador_get_view_analog(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double>* t, std::vector<double>* volts);
+LIBRADORSHARED_EXPORT int librador_get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double>* t, std::vector<double>* levels);
+// The times of all the edges of `channel` from t_min to t_max, oldest first.
+LIBRADORSHARED_EXPORT int librador_find_view_edges(int channel, bool rising, double level_v, double t_min, double t_max, std::vector<double>* t);
 LIBRADORSHARED_EXPORT void librador_set_virtual_transform_settings(int ch, o1buffer::virtual_transform_settings new_virtual_transform_settings);
 
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();

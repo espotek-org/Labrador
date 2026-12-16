@@ -27,6 +27,8 @@ class plotUI
     bool enable_x_ref_lines = false;
     bool enable_y_ref_lines = false;
 
+    double t_trigger = 0.; // where the trigger's edge is on the time axis
+
 public:
     void recompute_x_bounds(bool mode_changed, inputsUI::Mode mode);
     void draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled, bool chB_enabled, double data_width, double plot_height);
