@@ -1613,15 +1613,27 @@ public:
 		// sets trigger variable for each osc (this is a bit hacky but whatever)
 		OSC1Data->SetTriggerOn(osc_control->Trigger);
 		OSC2Data->SetTriggerOn(osc_control->Trigger);
+		OscData* trigger_data = nullptr;
 		if (trigger_channel == constants::Channel::OSC1)
-		{
-			trigger_time = OSC1Data->GetTriggerTime(osc_control->Trigger, trigger_type,
-				osc_control->TriggerLevel.getValue(), osc_control->TriggerHysteresis);
-		}
+			trigger_data = OSC1Data;
 		if (trigger_channel == constants::Channel::OSC2)
+			trigger_data = OSC2Data;
+		if (trigger_data)
 		{
-			trigger_time = OSC2Data->GetTriggerTime(osc_control->Trigger, trigger_type,
+			trigger_time = trigger_data->GetTriggerTime(osc_control->Trigger, trigger_type,
 				osc_control->TriggerLevel.getValue(), osc_control->TriggerHysteresis);
+			// Single shot (Qt isoDriver: singleShotEnabled && triggerDelay != 0
+			// ticks the pause boxes): the first running frame that finds a
+			// crossing stops the scope. The record is frozen here rather than
+			// by the Run/Stop sync at the top of the next frame, so it ends as
+			// close as possible to the samples this crossing was found in.
+			if (osc_control->Trigger && osc_control->SingleShot && !osc_control->Paused
+				&& trigger_data->TriggerFound())
+			{
+				osc_control->Paused = true;
+				librador_set_paused(1, true);
+				librador_set_paused(2, true);
+			}
 		}
 		// sets the trigger time for both oscs
 		OSC1Data->SetTriggerTime(trigger_time);
