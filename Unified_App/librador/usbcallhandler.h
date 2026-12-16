@@ -40,7 +40,7 @@ extern "C"
 // set_psu_voltage refuses anything outside it, and the UIs and the CLI take
 // their limits from here.
 constexpr double LIBRADOR_PSU_MIN_V = 4.5;
-constexpr double LIBRADOR_PSU_MAX_V = 11.0;
+constexpr double LIBRADOR_PSU_MAX_V = 12.0;
 
 // AIO (variant 3) firmware transport layout: three interfaces, each with
 // alt setting 0 = no endpoints and alt setting 1 = the streaming endpoints.

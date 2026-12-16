@@ -37,7 +37,7 @@ multimeter (differential, CH1 minus CH2).
    1; multimeter = 2. Consequence: the multimeter and the oscilloscope can
    never run simultaneously; the app switches device modes explicitly.
 4. **Live app limits vs. old spec-sheet numbers** (answer with the live
-   values): PSU slider is **4.5–11.0 V** (spec page says 12 V); SG amplitude
+   values): PSU slider is **4.5–12.0 V**; SG amplitude
    slider is **0.15–9.0 V** peak-to-peak (spec page says 9.5 V).
 5. **SG output ceiling tracks the PSU setting**: peak output ≈ PSU voltage
    − 1.18 V. If a user's amplitude is clamped, tell them to raise the PSU
@@ -78,7 +78,7 @@ multimeter (differential, CH1 minus CH2).
 | Scope hardware gain | 0.5×,1×,2×,4×,8×,16×,32×,64×; full-scale ≈ 1.65 V ± 23.65/gain; "Auto" available; Up/Down keys step it |
 | Probe attenuation (display) | 1x, 5x, 10x per channel + display offset −20…+20 V |
 | Waveform generator | 2 ch; Sine/Square/Sawtooth/Triangle + arbitrary (.tlw: DC, PRBS5 bundled); Vpp 0.15–9.0 V; freq 1 Hz–250 kHz (Square to 500 kHz); Vbase 0–9 V; phase 0–360°; square duty 1–100 %; 8-bit, 1 MSa/s, 512-sample buffer/ch; 50 Ω out; source ≤ 10 mA (sink ≈ Vout/1 kΩ + 50 µA) |
-| Power supply | 4.5–11.0 V; ≤ 0.75 W; ripple ≈ ±300 mV @10 V/10 mA, ±700 mV @10 V/100 mA; closed-loop (negligible source impedance); resets to 4.5 V every app start (deliberately not persisted) |
+| Power supply | 4.5–12.0 V; ≤ 0.75 W; ripple ≈ ±300 mV @10 V/10 mA, ±700 mV @10 V/100 mA; closed-loop (negligible source impedance); resets to 4.5 V every app start (deliberately not persisted) |
 | Logic analyzer | 2 ch; 3 MSa/s/ch; tolerates 3.3/5/12 V logic |
 | Digital outputs | DO1–DO4; 3.3 V through 50 Ω; power up low |
 | Multimeter | ±20 V; 12-bit; ranges (ref-resistor dependent): I ≈ 100 µA–10 A, R ≈ 1 Ω–100 kΩ, C ≈ 10 nF–1 mF |

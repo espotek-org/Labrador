@@ -132,13 +132,13 @@ Notes:
 
 ## Page 3 — PSU (Power Supply)
 
-One slider: **4.5–11 V** onto the *Power Supply (Positive)* pin, up to
+One slider: **4.5–12 V** onto the *Power Supply (Positive)* pin, up to
 0.75 W. Use it to power the circuit you're probing.
 
 ![PSU page](images/docs_page_psu.png)
 
 The setting deliberately resets to 4.5 V every time the app starts, so a
-forgotten 11 V setting can't surprise the next circuit you plug in. Remember
+forgotten 12 V setting can't surprise the next circuit you plug in. Remember
 the ripple is not lab-grade (±hundreds of mV under load) — fine for powering
 logic and LEDs, not a precision reference.
 

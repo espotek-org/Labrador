@@ -60,7 +60,7 @@ constexpr double SIGGEN_PSU_HEADROOM_V = 1.18;
 // threading headers) finds this file, so it must stay free of anything that
 // includes those headers in turn.
 constexpr double PSU_MIN_V = 4.5;
-constexpr double PSU_MAX_V = 11.0;
+constexpr double PSU_MAX_V = 12.0;
 // The generators' range (SignalType.hpp: 0.15-9 Vpp and 0-9 V base; librador's
 // 9.6 V output limit). 100 kHz still leaves the DAC (1 MS/s, at most 512
 // samples a period) ten samples per period.

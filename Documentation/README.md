@@ -7,7 +7,7 @@ or Android phone into a five-in-one electronics lab bench:
 |---|---|
 | **Oscilloscope** (2 channels) | Draws a graph of voltage over time, so you can *see* signals |
 | **Arbitrary waveform generator** (2 channels) | Produces sine, square, triangle, sawtooth or custom waves |
-| **Power supply** | A programmable 4.5–11 V supply for powering your circuits |
+| **Power supply** | A programmable 4.5–12 V supply for powering your circuits |
 | **Logic analyzer** (2 channels) | Captures digital signals and decodes UART and I²C |
 | **Multimeter** | Measures voltage, current, resistance and capacitance |
 
@@ -39,7 +39,7 @@ oscilloscope before.
 |---|---|
 | Oscilloscope | 2 ch, −20 V to +20 V, 1 MΩ input, 375 kSa/s per channel (750 kSa/s single-channel), ~100 kHz usable bandwidth |
 | Waveform generator | 2 ch, 0.15–9 V peak-to-peak, 1 Hz – 250 kHz (square to 500 kHz), 8-bit / 1 MSa/s / 512-sample buffer, 50 Ω output |
-| Power supply | 4.5–11 V, up to 0.75 W |
+| Power supply | 4.5–12 V, up to 0.75 W |
 | Logic analyzer | 2 ch, 3 MSa/s per channel, tolerant of 3.3 / 5 / 12 V logic |
 | Digital outputs | 4 pins, 3.3 V, 50 Ω source impedance |
 | Multimeter | ±20 V; current, resistance and capacitance measured with an external reference resistor |
