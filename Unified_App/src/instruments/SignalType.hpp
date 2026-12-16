@@ -16,14 +16,17 @@
 class GenericSignal
 {
 public:
-	GenericSignal(const std::string& label, float* preview)
-	    : GenericSignal(label, preview, 100.f, 1.0f, 1e6f)
+	// The procedural shapes: 1 Hz up to the highest frequency librador plays
+	// them at (LIBRADOR_SIGGEN_MAX_HZ; the square passes its own, higher one).
+	// The range used to end at 1 MHz, which librador refuses.
+	GenericSignal(const std::string& label, float* preview,
+	    float freq_max = static_cast<float>(LIBRADOR_SIGGEN_MAX_HZ))
+	    : GenericSignal(label, preview, 100.f, 1.0f, freq_max)
 	{
 	}
 
 	// Overload used by ArbitrarySignal: .tlw files carry per-file frequency
-	// limits (see WaveformFile). The procedural shapes keep the historical
-	// 1 Hz - 1 MHz range via the delegating constructor above.
+	// limits (see WaveformFile).
 	GenericSignal(const std::string& label, float* preview, float freq_default,
 	    float freq_min, float freq_max)
 	    : label(label)
@@ -367,7 +370,8 @@ class SquareSignal : public GenericSignal
 {
 public:
 	SquareSignal(const std::string& label)
-	    : GenericSignal(label, constants::square_preview)
+	    : GenericSignal(label, constants::square_preview,
+	          static_cast<float>(LIBRADOR_SIGGEN_SQUARE_MAX_HZ))
 	{
 	}
 

@@ -23,7 +23,7 @@ void psuUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::SameLine();
     ImGui::SetCursorScreenPos(slider_loc); 
     ImGui::PushItemWidth(width_pixels - psu_button_width - 2 * style.ItemInnerSpacing.x - 1 - close_button_width);  // -1 to give space for bounding rect
-    if(ImGui::custom_SliderFloat("##psu_slider", "V", &psu, 4.5f, 12.0f, "%.1f V", ImGuiSliderFlags_ClampOnInput) || ImGui::IsItemDeactivatedAfterEdit()) {
+    if(ImGui::custom_SliderFloat("##psu_slider", "V", &psu, static_cast<float>(LIBRADOR_PSU_MIN_V), static_cast<float>(LIBRADOR_PSU_MAX_V), "%.1f V", ImGuiSliderFlags_ClampOnInput) || ImGui::IsItemDeactivatedAfterEdit()) {
         need_usb_send = true;
     }
     SKOIA;

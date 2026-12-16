@@ -787,11 +787,12 @@ void LowResFrontend::renderPanels(App& app)
                 = StepperRow("psu_v", "Voltage", v, w, row_h, &tapped, constants::PSU_ACCENT);
             if (step != 0)
                 PSUWidget.voltage
-                    = std::clamp(PSUWidget.voltage + 0.1f * (float)step, 4.5f, 11.0f);
+                    = std::clamp(PSUWidget.voltage + 0.1f * (float)step,
+                        static_cast<float>(LIBRADOR_PSU_MIN_V), static_cast<float>(LIBRADOR_PSU_MAX_V));
             if (tapped)
             {
                 PSUControl* psu = &PSUWidget;
-                openKeypad("PSU voltage (V)", 4.5, 11.0, { { "V", 1.0 } },
+                openKeypad("PSU voltage (V)", LIBRADOR_PSU_MIN_V, LIBRADOR_PSU_MAX_V, { { "V", 1.0 } },
                     [psu](double nv) { psu->voltage = (float)nv; });
             }
             PushTouchFont(0.72f);

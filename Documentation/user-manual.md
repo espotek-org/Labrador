@@ -112,9 +112,10 @@ Per generator:
   Triangle**, plus arbitrary waveforms (**DC**, **PRBS5**) loaded from
   `.tlw` files.
 * **Vpeak-peak** — amplitude, 0.15–9 V.
-* **Frequency** — 1 Hz to 1 MHz. (The wave is built from up to 512 samples
-  played at up to 1 MSa/s, so very high frequencies have fewer points per
-  cycle.)
+* **Frequency** — 1 Hz to 250 kHz, and to 500 kHz for Square. (The wave is
+  built from up to 512 samples played at up to 1 MSa/s, so very high
+  frequencies have fewer points per cycle: four at 250 kHz, and a square's
+  two at 500 kHz.)
 * **Vbase** — the voltage of the wave's **lowest point** (not its average!).
   Vbase 0 with 2 Vpp gives a wave from 0 V to 2 V.
 * **Phase** (0–360°) and, for Square, **Duty Cycle**.
@@ -131,13 +132,13 @@ Notes:
 
 ## Page 3 — PSU (Power Supply)
 
-One slider: **4.5–11 V** onto the *Power Supply (Positive)* pin, up to
+One slider: **4.5–12 V** onto the *Power Supply (Positive)* pin, up to
 0.75 W. Use it to power the circuit you're probing.
 
 ![PSU page](images/docs_page_psu.png)
 
 The setting deliberately resets to 4.5 V every time the app starts, so a
-forgotten 11 V setting can't surprise the next circuit you plug in. Remember
+forgotten 12 V setting can't surprise the next circuit you plug in. Remember
 the ripple is not lab-grade (±hundreds of mV under load) — fine for powering
 logic and LEDs, not a precision reference.
 
