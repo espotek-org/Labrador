@@ -754,13 +754,13 @@ void Suite::offsetShift(TestContext& ctx)
         std::vector<double> v = levels[k];
         std::sort(v.begin(), v.end());
         const double middle = v[v.size() / 2];
-        int far = 0;
+        int shifted = 0;
         for (const double x : v)
-            far += std::fabs(x - middle) > 0.1 ? 1 : 0;
+            shifted += std::fabs(x - middle) > 0.1 ? 1 : 0;
         ctx.measure(std::string(names[k]) + ": middle", "V", middle);
         ctx.measure(std::string(names[k]) + ": lowest", "V", v.front());
         ctx.measure(std::string(names[k]) + ": highest", "V", v.back());
-        ctx.measure(std::string(names[k]) + ": cycles over 0.1 V from the middle (of 60)", "", far);
+        ctx.measure(std::string(names[k]) + ": cycles over 0.1 V from the middle (of 60)", "", shifted);
     }
 }
 
