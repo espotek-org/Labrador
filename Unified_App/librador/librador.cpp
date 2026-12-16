@@ -469,6 +469,15 @@ int send_convenience_waveform(int channel, double frequency_Hz, double amplitude
         return -3;
         //Invalid channel
     }
+    // Two samples a period always play as a two-level square wave (a sine
+    // sampled at 0 and pi is flat), so every other shape needs more than two,
+    // which the even rounding below makes four.  At a sample every 1 us that
+    // is the limit for each (librador.h).  Written so that NaN is refused too.
+    const double max_Hz = (sample_generator == generator_square) ? LIBRADOR_SIGGEN_SQUARE_MAX_HZ : LIBRADOR_SIGGEN_MAX_HZ;
+    if(!(frequency_Hz > 0 && frequency_Hz <= max_Hz)){
+        return -5;
+        //Frequency out of range
+    }
     int num_samples = fmin(1000000.0/frequency_Hz, 512);
     //The maximum number of samples that Labrador's buffer holds is 512.
     //The minimum time between samples is 1us.  Using T=1/f, this gives a maximum sample number of 10^6/f.

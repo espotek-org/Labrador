@@ -929,7 +929,7 @@ void DesktopFrontend::renderPSUPanel()
     PSUWidget.renderControl();
     ImGui::Spacing();
     ImGui::TextColored(constants::GRAY_TEXT,
-        "4.5 - 11 V programmable supply on the PSU pin.");
+        "4.5 - 12 V programmable supply on the PSU pin.");
     ImGui::TextColored(constants::GRAY_TEXT,
         "Also limits the signal generators' output range.");
 }

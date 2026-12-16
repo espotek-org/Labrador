@@ -56,7 +56,7 @@ oscilloscope, and power supply:
 
 | Pin | Function |
 |---|---|
-| Power Supply (Positive) | The programmable 4.5–11 V output |
+| Power Supply (Positive) | The programmable 4.5–12 V output |
 | Power Supply (GND) | Ground return for the supply |
 
 On a breadboard, run these to the **side power rails** rather than the main
@@ -99,7 +99,7 @@ physical connection point for the same channel.
 | Oscilloscope input range | **−20 V to +20 V**, 1 MΩ input impedance |
 | Logic analyzer inputs | 3.3 / 5 / 12 V logic |
 | Signal generator output | 0.15–9 V peak-to-peak, ≤ 10 mA, 50 Ω output impedance; the output ceiling also tracks the PSU setting (max ≈ PSU voltage − 1.2 V) |
-| Power supply output | 4.5–11 V, ≤ 0.75 W total; ripple grows with load (≈ ±300 mV at 10 V/10 mA, ±700 mV at 10 V/100 mA) |
+| Power supply output | 4.5–12 V, ≤ 0.75 W total; ripple grows with load (≈ ±300 mV at 10 V/10 mA, ±700 mV at 10 V/100 mA) |
 | Digital outputs | 3.3 V through 50 Ω |
 | +3V3 Out | Shares the USB power budget (≈ 400 mA fuse for the whole board) |
 | Multimeter | ±20 V; current ≈ 100 µA–10 A, resistance ≈ 1 Ω–100 kΩ, capacitance ≈ 10 nF–1 mF, all depending on your reference resistor |

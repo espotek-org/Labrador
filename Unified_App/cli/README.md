@@ -81,7 +81,7 @@ generators with the same syntax, matching the app's Signals page:
 
 The generators' output stage runs from the power supply rail, so a signal's
 peak (BASE + VPP) must stay 1.18 V below the PSU voltage, set with
-`--psu VOLTS` (4.5 to 11, default 4.5, the supply's minimum and the app's
+`--psu VOLTS` (4.5 to 12, default 4.5, the supply's minimum and the app's
 default). A request the PSU cannot support is refused before anything is sent:
 
 ```
@@ -139,7 +139,7 @@ labrador-cli measure [options]
   --seconds S    length of the window, up to 9.5 (4.5 in scope1-750k); default 0.1
   --sg1 SPEC     drive signal generator 1; default off
   --sg2 SPEC     drive signal generator 2; default off
-  --psu VOLTS    power supply voltage, 4.5 to 11; default 4.5
+  --psu VOLTS    power supply voltage, 4.5 to 12; default 4.5
   --mode MODE    scope1 (CH1 only), scope2 (CH1 and CH2, 375 kS/s each) or
                  scope1-750k (CH1 only at 750 kS/s); default scope2
   --gain G       hardware gain 0.5, 1, 2, 4, 8, 16, 32 or 64; default 4
