@@ -745,8 +745,9 @@ std::string App::statusLine()
             librador_get_active_transport(), (unsigned long long)ok, (unsigned long long)bad,
             (unsigned long long)dropped);
     }
-    snprintf(text + n, sizeof text - n, " safety_mode=%d uninitialised_mode=%d flashing=%d",
+    n += snprintf(text + n, sizeof text - n, " safety_mode=%d uninitialised_mode=%d flashing=%d",
         safety_mode ? 1 : 0, uninitialised_mode ? 1 : 0, m_flashing ? 1 : 0);
+    snprintf(text + n, sizeof text - n, " scope=%s", m_active_frontend ? m_active_frontend->scopeRunState() : "none");
     return text;
 }
 
@@ -796,6 +797,12 @@ void App::showSidePanelPage(int page)
 {
     if (m_active_frontend)
         m_active_frontend->showSidePanelPage(page);
+}
+
+void App::singleShotQaStep(int step)
+{
+    if (m_active_frontend)
+        m_active_frontend->singleShotQaStep(step);
 }
 
 void App::finishAutoQa(int exit_code)

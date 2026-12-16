@@ -44,4 +44,9 @@ class Frontend
     // Show side-panel page `page` (0 Scope ... 6 Analysis), for layouts that have
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
+
+    // qa/single-shot-all-layouts verification only: put the scope in step
+    // `step` of the single-shot check, and say whether it runs or is stopped.
+    virtual void singleShotQaStep(int step) {}
+    virtual const char* scopeRunState() const { return "none"; }
 };

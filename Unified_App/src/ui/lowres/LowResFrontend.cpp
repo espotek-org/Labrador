@@ -599,6 +599,13 @@ static const char* PanelPopupId(int p)
     return ids[p];
 }
 
+void LowResFrontend::applySingleShotQaStep(int step)
+{
+    InstrumentFrontend::applySingleShotQaStep(step);
+    if (step == 4) // show the Trigger panel with SINGLE SHOT selected
+        requestPanel(Panel::Trig);
+}
+
 void LowResFrontend::renderPanels(App& app)
 {
     (void)app;
