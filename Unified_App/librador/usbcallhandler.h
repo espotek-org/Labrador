@@ -7,6 +7,7 @@ extern "C"
     #include "libdfuprog.h"
 }
 #include "o1buffer.h"
+#include "viewtrigger.h"
 #include "uartstyledecoder.h"
 #include "i2cdecoder.h"
 #include <thread>
@@ -217,10 +218,13 @@ public:
     int set_synchronous_pause_state(bool newState);
     int setPaused(int channel, bool is_paused);
     bool getPaused(int channel);
-    void setTriggerSettings(int channel, o1buffer::trigger_settings new_trigger_settings);
     void setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings);
-    template <typename T>
-    void setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1_375, o1buffer* ch2_375, o1buffer* ch1_750, bool (o1buffer::*setSettings)(T));
+    // --- The scope view; see librador.h ---
+    void set_view_trigger(const librador_view_trigger &trigger);
+    int update_view(const librador_view_request &request, librador_view *view);
+    int get_view_analog(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v);
+    int get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v);
+    int find_view_edges(int channel, bool rising, double level_v, double t_min, double t_max, std::vector<double> &t);
     void setUartDecodeSettings(int channel, UartSettings new_settings);
     char * getUart_String(int channel, bool* parity_check);
     char * getI2c_String();
@@ -498,6 +502,18 @@ private:
     double current_scope_gain = 1;
     // o1buffer units per ADC step at the gain set now (the trigger's hysteresis is in ADC steps).
     int trigger_steps_per_lsb() const { return (int)(o1buffer::kNormalisedScopeGain / current_scope_gain); }
+    // The scope view's trigger (update_view), all under buffer_read_write_mutex.
+    librador_view_trigger view_trigger;
+    librador_view_trigger view_trigger_seen; // at the last update_view()
+    int view_level = 0;                      // its level in the channel's stored units
+    double view_t_trigger = 0;               // the last frame's t_trigger
+    bool view_triggered = false;
+    EdgeFinder view_edges;                   // in the trigger channel's live samples
+    uint64_t view_shot_from = 0;             // a single shot takes no edge before this sample
+    o1buffer *analog_buffer(int channel) const;  // what `channel` streams in this mode, or nullptr
+    o1buffer *digital_buffer(int channel) const;
+    void pause_channel(int channel, bool is_paused);
+    void run_decoders(int channel);
     bool synchronous_pause_state = false;
     i2c::i2cDecoder* m_i2c_decoder;
 
@@ -589,21 +605,4 @@ private:
     static SDL_IOStream* open_file(const char * filepath);
 };
 
-template <typename T>
-void usbCallHandler::setSettingsForChannel(int ch, T channel_scope_settings, o1buffer* ch1_375, o1buffer* ch2_375, o1buffer* ch1_750, bool (o1buffer::*setSettings)(T))
-{
-    bool trigger_reset_needed;
-    if(ch==1) {
-        trigger_reset_needed = (ch1_375->*setSettings)(channel_scope_settings);
-        if(trigger_reset_needed)
-            ch1_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-        trigger_reset_needed = (ch1_750->*setSettings)(channel_scope_settings);
-        if(trigger_reset_needed)
-            ch1_750->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    } else if (ch==2) {
-        trigger_reset_needed = (ch2_375->*setSettings)(channel_scope_settings);
-        if(trigger_reset_needed)
-            ch2_375->resetTrigger(trigger_steps_per_lsb(), deviceMode==7);
-    }
-}
 #endif // USBCALLHANDLER_H

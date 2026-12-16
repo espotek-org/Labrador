@@ -13,7 +13,7 @@ void triggerUI::draw(float width_pixels, inputsUI* inputs_ui)
     for (int ch:{1,2})
     {
         if(!enable_helper[ch-1]) {
-            both_ch_trigger_settings[ch-1] = o1buffer::trigger_settings();
+            both_ch_trigger_settings[ch-1] = trigger_settings();
         }
     }
     ImGuiStyle& style = ImGui::GetStyle();
@@ -21,6 +21,7 @@ void triggerUI::draw(float width_pixels, inputsUI* inputs_ui)
     standard_header(width_pixels);
     if(!is_expanded)
     {
+        send(); // an input switched off above takes its trigger with it
         ImGui::EndGroup();
         return;
     }
@@ -85,14 +86,25 @@ void triggerUI::draw(float width_pixels, inputsUI* inputs_ui)
     draw_list->AddRect(p0, p1, IM_COL32(90, 90, 120, 255));
     ImGui::EndGroup();
 
-    if(curr_ch_trigger_settings->trigger_type != o1buffer::TriggerType::Disabled)
+    if(curr_ch_trigger_settings->trigger_type != TriggerType::Disabled)
+        both_ch_trigger_settings[ch_sel%2].trigger_type = TriggerType::Disabled;
+    send();
+}
+
+void triggerUI::send()
+{
+    librador_view_trigger trigger;
+    for (int ch:{1,2})
     {
-        both_ch_trigger_settings[ch_sel%2].trigger_type = o1buffer::TriggerType::Disabled;
-        librador_set_trigger_settings(ch_sel%2+1, both_ch_trigger_settings[ch_sel%2]);
+        const trigger_settings& s = both_ch_trigger_settings[ch-1];
+        if(s.trigger_type == TriggerType::Disabled)
+            continue;
+        trigger.channel = ch;
+        trigger.rising = s.trigger_type == TriggerType::Rising;
+        trigger.level_v = s.trigger_level;
+        trigger.single_shot = s.is_single_shot;
     }
-
-    librador_set_trigger_settings(ch_sel, both_ch_trigger_settings[ch_sel-1]);
-
+    librador_set_view_trigger(&trigger);
 }
 
 int triggerUI::get_height() 
@@ -111,7 +123,7 @@ int triggerUI::get_height()
 //     for (int ch:{1,2})
 //     {
 //         if(!enable_helper[ch-1]) {
-//             both_ch_trigger_settings[ch-1] = o1buffer::trigger_settings();
+//             both_ch_trigger_settings[ch-1] = trigger_settings();
 //         }
 //     }
 //     ImGuiStyle& style = ImGui::GetStyle();
@@ -195,13 +207,9 @@ int triggerUI::get_height()
 //     draw_list = ImGui::GetWindowDrawList();
 //     draw_list->AddRect(p0, p1, IM_COL32(90, 90, 120, 255));
 // 
-//     if(curr_ch_trigger_settings->trigger_type != o1buffer::TriggerType::Disabled)
-//     {
-//         both_ch_trigger_settings[ch_sel%2].trigger_type = o1buffer::TriggerType::Disabled;
-//         librador_set_trigger_settings(ch_sel%2+1, both_ch_trigger_settings[ch_sel%2]);
-//     }
-// 
-//     librador_set_trigger_settings(ch_sel, both_ch_trigger_settings[ch_sel-1]);
+//     if(curr_ch_trigger_settings->trigger_type != TriggerType::Disabled)
+//         both_ch_trigger_settings[ch_sel%2].trigger_type = TriggerType::Disabled;
+//     send();
 //     ImGui::EndGroup();
 // }
 

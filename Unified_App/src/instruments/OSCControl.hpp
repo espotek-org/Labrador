@@ -41,7 +41,6 @@ public:
         3.3 / 2, -20.0, 20.0, "V",
         constants::volt_prefs, constants::volt_formats);
     bool  AutoTriggerLevel = false;
-    float TriggerHysteresis = 0.25f;
     // Single shot (Qt's singleShotCheckBox): the first frame whose trigger
     // search finds a crossing stops the scope; Run arms it again.
     bool  SingleShot = false;
@@ -125,8 +124,6 @@ public:
     bool Cursor1toggle = false;
     bool Cursor2toggle = false;
     bool SignalPropertiesToggle = false;
-    bool AutoTriggerHysteresisToggle = true;
-    bool HysteresisDisplayOptionEnabled = false;
 
     // ===== Math Mode =====
     struct MathControls
@@ -364,17 +361,6 @@ public:
                 ImGui::TableNextColumn(); ImGui::Text("Auto Gain");
                 ImGui::TableNextColumn();
                 ToggleSwitch((label + "Auto_gain_toggle").c_str(), &AutoGain, GenColour);
-            }
-
-            // Optional hysteresis UI
-            if (HysteresisDisplayOptionEnabled)
-            {
-                ImGui::Text("Hysteresis Level");
-                ImGui::TableNextColumn();
-                ImGui::Text("Auto"); ImGui::SameLine(); ImGui::Text("ON"); ImGui::SameLine();
-                ToggleSwitch((label + "Auto_trigger1_hysteresis_toggle").c_str(),
-                    &AutoTriggerHysteresisToggle, GenColour);
-                ImGui::SameLine(); ImGui::Text("OFF");
             }
 
             ImGui::EndTable();
