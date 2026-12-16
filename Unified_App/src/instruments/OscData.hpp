@@ -222,6 +222,7 @@ public:
 		double trigger_level, double trigger_hysteresis)
 	{
 		trigger_on = trigger;
+		trigger_found = false;
 		double sample_rate_hz = extended_data_sample_rate_hz;
 		int trigger_start_index = 0;
 		int trigger_end_index = 0;
@@ -293,6 +294,7 @@ public:
 						}
 						if (trigger_flag&& temp_data[(size_t)i] < hysteresis_level)
 						{
+							trigger_found = true;
 							return trigger_time_since_ext_start;
 						}
 					}
@@ -312,6 +314,7 @@ public:
 						}
 						if (trigger_flag && temp_data[(size_t)i] > hysteresis_level)
 						{
+							trigger_found = true;
 							return trigger_time_since_ext_start;
 						}
 					}
@@ -335,6 +338,12 @@ public:
 		return trigger_time_since_ext_start;
 	}
 
+	// Whether the last GetTriggerTime found a crossing (the other returns
+	// place the trace "as late as possible" with no trigger behind it).
+	bool TriggerFound() const
+	{
+		return trigger_found;
+	}
 	void SetTriggerTime(double trigger_time)
 	{
 		this->trigger_time_since_ext_start = trigger_time;
@@ -1048,6 +1057,7 @@ private:
 	double delay_s = 0;
 	bool trigger_on = true;
 	double trigger_timeout = 0.2; // seconds
+	bool trigger_found = false; // set by GetTriggerTime
 	double trigger_time_since_ext_start = 0; // seconds, relative to start of extended_data vector
 	double trigger_time_plot = 0; // seconds, time that trigger shows on plot
 	double extended_data_sample_rate_hz = 0;

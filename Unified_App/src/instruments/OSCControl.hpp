@@ -42,6 +42,9 @@ public:
         constants::volt_prefs, constants::volt_formats);
     bool  AutoTriggerLevel = true;
     float TriggerHysteresis = 0.25f;
+    // Single shot (Qt's singleShotCheckBox): the first frame whose trigger
+    // search finds a crossing stops the scope; Run arms it again.
+    bool  SingleShot = false;
 
     // ===== Hardware gain (scope ADC frontend) =====
     // Same gain table as the Qt app's Oscilloscope Gain menu
@@ -289,8 +292,11 @@ public:
         refreshAccentCache(); // accents are theme-written
 
         const float width = ImGui::GetContentRegionAvail().x * 0.95f;
-        float labWidth = ImGui::CalcTextSize("HW Gain").x + 14.0f;
-        float labWidth2 = ImGui::CalcTextSize("Auto Level").x + 14.0f;
+        // "Single Shot" can land in either label column (which one depends
+        // on include_gain and on the narrow layout below)
+        const float singleShotWidth = ImGui::CalcTextSize("Single Shot").x;
+        float labWidth = std::max(ImGui::CalcTextSize("HW Gain").x, singleShotWidth) + 14.0f;
+        float labWidth2 = std::max(ImGui::CalcTextSize("Auto Level").x, singleShotWidth) + 14.0f;
 
         // The Type combo must fit its longest entry — in a narrow panel
         // (compact 800x480, or large text) the two-pairs-per-row grid can't,
@@ -340,6 +346,10 @@ public:
             // Auto level toggle
             ImGui::TableNextColumn(); ImGui::Text("Auto Level");
             ImGui::TableNextColumn(); ToggleSwitch("##Auto1", &AutoTriggerLevel, GenColour);
+
+            // Single shot: stop on the next trigger
+            ImGui::TableNextColumn(); ImGui::Text("Single Shot");
+            ImGui::TableNextColumn(); ToggleSwitch((label + "SingleShot_toggle").c_str(), &SingleShot, GenColour);
 
             if (include_gain)
             {
