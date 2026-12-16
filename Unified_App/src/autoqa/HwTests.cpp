@@ -710,11 +710,13 @@ void Suite::wiring(TestContext& ctx, int ch)
     ctx.note("measured wiring: SG" + std::to_string(ch) + " -> CH" + std::to_string(ch));
 }
 
-// Diagnostic, not for merging: does the inputs' DC level sit at another value now and then?
+// Diagnostic, not for merging: does the inputs' DC level land elsewhere when the input mode is set?
 void Suite::offsetShift(TestContext& ctx)
 {
     session();
     applyPsu(PSU_MIN_V);
+    applySignal(1, SignalSpec::dc(1.5));
+    applySignal(2, SignalSpec::dc(1.5));
     const auto mean = [&ctx](int ch) {
         const std::vector<double>* v = librador_get_analog_data(ch, 0.02, 2000, 0, 0);
         if (v == nullptr || v->empty())
@@ -724,33 +726,24 @@ void Suite::offsetShift(TestContext& ctx)
             sum += x;
         return sum / static_cast<double>(v->size());
     };
+    const char* names[4] = {"CH1 alone", "CH1 of both", "CH2 of both", "CH1 at 750 kS/s"};
     std::vector<double> levels[4];
-    for (int i = 0; i < 60; i++)
+    for (int i = 0; i < 100; i++)
     {
-        const double hz = i % 2 ? 831 : 2237;
-        applySignal(1, SignalSpec::periodic(Wave::Sine, hz, 2, 0.5));
-        applySignal(2, SignalSpec::periodic(Wave::Triangle, hz, 2, 0.5));
+        session().configureScope(ScopeMode::Ch1, 4, 0.3);
+        levels[0].push_back(mean(1));
         session().configureScope(ScopeMode::Ch1Ch2, 4, 0.3);
-        applySignal(1, SignalSpec::dc(1.5));
-        applySignal(2, SignalSpec::dc(1.5));
-        session().configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
-        const double a1 = mean(1), a2 = mean(2);
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
-        const double b1 = mean(1), b2 = mean(2);
-        applySignal(1, SignalSpec::periodic(Wave::Sine, hz, 0.5, 1.4));
-        applySignal(2, SignalSpec::off());
-        session().configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
-        const double c1 = mean(1), c2 = mean(2);
-        ctx.note("cycle " + std::to_string(i) + ": dc " + num(a1) + " " + num(a2) + ", 0.7 s later " + num(b1) + " " +
-                 num(b2) + "; small sine " + num(c1) + ", SG2 off " + num(c2));
-        levels[0].push_back(a1);
-        levels[1].push_back(a2);
-        levels[2].push_back(c1);
-        levels[3].push_back(c2);
+        levels[1].push_back(mean(1));
+        levels[2].push_back(mean(2));
+        session().configureScope(ScopeMode::Ch1Fast, 4, 0.3);
+        levels[3].push_back(mean(1));
     }
-    const char* names[4] = {"CH1 at 1.5 V", "CH2 at 1.5 V", "CH1 on the small sine", "CH2 with SG2 off"};
     for (int k = 0; k < 4; k++)
     {
+        std::string all;
+        for (const double x : levels[k])
+            all += " " + std::to_string(static_cast<int>(std::lround(x * 1000)));
+        ctx.note(std::string(names[k]) + ", mV:" + all);
         std::vector<double> v = levels[k];
         std::sort(v.begin(), v.end());
         const double middle = v[v.size() / 2];
@@ -760,7 +753,7 @@ void Suite::offsetShift(TestContext& ctx)
         ctx.measure(std::string(names[k]) + ": middle", "V", middle);
         ctx.measure(std::string(names[k]) + ": lowest", "V", v.front());
         ctx.measure(std::string(names[k]) + ": highest", "V", v.back());
-        ctx.measure(std::string(names[k]) + ": cycles over 0.1 V from the middle (of 60)", "", shifted);
+        ctx.measure(std::string(names[k]) + ": times over 0.1 V from the middle (of 100)", "", shifted);
     }
 }
 
