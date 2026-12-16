@@ -188,8 +188,42 @@ void InstrumentFrontend::startUp(App& app)
     }
 }
 
+// SG1 (looped back to CH1) is the tour's 891 Hz sine from 0.5 to 2.5 V; off,
+// it sits at 0 V. The trigger is CH1 Rising at 1.5 V.
+void InstrumentFrontend::applySingleShotQaStep(int step)
+{
+    switch (step)
+    {
+    case 1: // SG1 off, trigger set, single shot not yet on
+        SG1Widget.setActive(false);
+        OSCWidget.Trigger = true;
+        OSCWidget.TriggerTypeComboCurrentItem = 0;
+        OSCWidget.AutoTriggerLevel = false;
+        OSCWidget.TriggerLevel.setLevel(1.5f);
+        OSCWidget.SingleShot = false;
+        OSCWidget.Paused = false;
+        break;
+    case 2: // Single Shot on: armed on a flat line
+        OSCWidget.SingleShot = true;
+        break;
+    case 3: // SG1 starts: the first edge fires it
+        SG1Widget.setActive(true);
+        break;
+    case 4: // Run: armed again, the running sine fires it at once
+        OSCWidget.Paused = false;
+        break;
+    default:
+        throw std::logic_error("the single-shot check has no step " + std::to_string(step));
+    }
+}
+
 void InstrumentFrontend::update(App& app)
 {
+    if (m_qa_step_requested != m_qa_step_applied)
+    {
+        applySingleShotQaStep(m_qa_step_requested);
+        m_qa_step_applied = m_qa_step_requested;
+    }
     handleShortcuts(app);
     renderLayout(app);
 

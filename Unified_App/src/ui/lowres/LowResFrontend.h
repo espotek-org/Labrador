@@ -26,6 +26,7 @@ class LowResFrontend : public InstrumentFrontend
 
   protected:
     void renderLayout(App& app) override;
+    void applySingleShotQaStep(int step) override;
 
   private:
     // Full-screen page: the scope screen, the menu grid, or one classic
