@@ -11,8 +11,6 @@
 
 
 //TODO: incorporate mostRecentAddressPaused into getSinceLast?
-//TODO: triggering is finicky when the trigger level is ~0 b/c m_triggerSensitivity becomes too small?
-std::mutex buffer_mutex2;
 
 //o1buffer is an object that has o(1) access times for its elements.
 //At the moment it's basically an array, but I'm keeping it as an object so it can be changed to something more memory efficient later.
@@ -22,7 +20,6 @@ o1buffer::o1buffer(double sps)
     buffer = (int *) (malloc(sizeof(int)*NUM_SAMPLES_PER_CHANNEL));
     buffer_paused = (int *) (malloc(sizeof(int)*NUM_SAMPLES_PER_CHANNEL));
     buffer_daq = (int *) (malloc(sizeof(int)*NUM_SAMPLES_PER_CHANNEL));
-    m_is_triggered = (bool *) (malloc(sizeof(bool)*NUM_SAMPLES_PER_CHANNEL));
     m_samples_per_second = sps;
     m_uart_decoder = new uartStyleDecoder(this);
 }
@@ -31,7 +28,6 @@ o1buffer::~o1buffer(){
     free(buffer);
     free(buffer_paused);
     free(buffer_daq);
-    free(m_is_triggered);
     delete m_uart_decoder;
 }
 
@@ -39,6 +35,7 @@ int o1buffer::reset(bool hard){
     mostRecentAddress = 0;
     total_samples_added = 0;
     stream_index_at_last_call = 0;
+    if(!m_virtual_transform_settings.is_paused) view_origin_valid = false;
     if(hard){
         for (int i=0; i<NUM_SAMPLES_PER_CHANNEL; i++){
             buffer[i] = 0;
@@ -65,26 +62,20 @@ void o1buffer::add(int value, int address){
 int o1buffer::addVector(int *firstElement, int numElements){
     int currentAddress = mostRecentAddress;
 
-    buffer_mutex2.lock();
     for(int i=0; i< numElements; i++){
         currentAddress = (currentAddress + 1) % NUM_SAMPLES_PER_CHANNEL;
         add(firstElement[i], currentAddress);
-        checkTriggered(currentAddress);
     }
-    buffer_mutex2.unlock();
     return 0;
 }
 
 int o1buffer::addVector(unsigned char *firstElement, int numElements){
     int currentAddress = mostRecentAddress;
 
-    buffer_mutex2.lock();
     for(int i=0; i< numElements; i++){
         currentAddress = (currentAddress + 1) % NUM_SAMPLES_PER_CHANNEL;
         add(firstElement[i], currentAddress);
-        checkTriggered(currentAddress);
     }
-    buffer_mutex2.unlock();
     return 0;
 }
 
@@ -135,9 +126,6 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
         if(tempAddress < 0)
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
         window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), twelve_bit_multimeter, daq);
-        m_ac_offset_adc_units = inverseSampleConvert(window_mean + (twelve_bit_multimeter ? 0 : voltage_ref), twelve_bit_multimeter);
-    } else {
-        m_ac_offset_adc_units = 0;
     }
 
     for(int i=0;i<numToGet;i++){
@@ -285,7 +273,7 @@ double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size
     }
 }
 
-double o1buffer::sampleConvert(int sample, bool twelve_bit_multimeter) const {
+double o1buffer::sampleConvert(double sample, bool twelve_bit_multimeter) const {
     double voltageLevel;
     double TOP;
 
@@ -293,7 +281,7 @@ double o1buffer::sampleConvert(int sample, bool twelve_bit_multimeter) const {
         TOP = 2048;
     } else TOP = 128;
 
-    voltageLevel = ((double)sample * (vcc/2)) / (frontendGain * kNormalisedScopeGain * TOP);
+    voltageLevel = (sample * (vcc/2)) / (frontendGain * kNormalisedScopeGain * TOP);
     if (!twelve_bit_multimeter) voltageLevel += voltage_ref;
 
     return voltageLevel;
@@ -313,96 +301,109 @@ int o1buffer::inverseSampleConvert(double voltageLevel, bool twelve_bit_multimet
     return sample;
 }
 
-// gets called by setsettingsforchannel in usbcallhandler.h
-void o1buffer::resetTrigger(int steps_per_lsb, bool twelve_bit_multimeter)
-{
-    double TOP;
-
-    if(twelve_bit_multimeter){
-        TOP = 2048;
-    } else TOP = 128;
-
-    // user sets m_trigger_settings.trigger_level based on what they see in the waveform that includes virtual transforms; these transforms are compensated for in actual_trigger_level
-    double actual_trigger_level = (m_trigger_settings.trigger_level - m_virtual_transform_settings.offset)/m_virtual_transform_settings.gain;
-
-    int new_triggerLevelADC = inverseSampleConvert(actual_trigger_level, twelve_bit_multimeter);
-    buffer_mutex2.lock();
-    memset(m_is_triggered, false, sizeof(bool) * NUM_SAMPLES_PER_CHANNEL);
-    m_triggerSeekState = TriggerSeekState::Invalid;
-    m_triggerLevelADC = new_triggerLevelADC;
-    m_triggerSensitivity = static_cast<int>((1 + abs(actual_trigger_level * kTriggerSensitivityMultiplier )) * TOP / 128.) * steps_per_lsb;
-    buffer_mutex2.unlock();
-
-    LIBRADOR_LOG(LOG_DEBUG, "Trigger Level: %d", m_triggerLevelADC);
-    LIBRADOR_LOG(LOG_DEBUG, "Trigger sensitivity: %d", m_triggerSensitivity);
-}
-
-
-void o1buffer::checkTriggered(int mostRecentAddress) {
-    if (m_trigger_settings.trigger_type == TriggerType::Disabled)
-        return;
-    m_is_triggered[mostRecentAddress] = false;
-
-    if (buffer[mostRecentAddress] >= ((m_triggerLevelADC + m_ac_offset_adc_units) + m_triggerSensitivity))
-    {
-        // Rising Edge
-        if((m_triggerSeekState == TriggerSeekState::BelowTriggerLevel) && (m_trigger_settings.trigger_type == TriggerType::Rising))
-            m_is_triggered[mostRecentAddress] = true;
-        m_triggerSeekState = TriggerSeekState::AboveTriggerLevel;
-    }
-    else if (buffer[mostRecentAddress] < ((m_triggerLevelADC + m_ac_offset_adc_units) - m_triggerSensitivity))
-    {
-        // Falling Edge
-        if((m_triggerSeekState == TriggerSeekState::AboveTriggerLevel) && (m_trigger_settings.trigger_type == TriggerType::Falling))
-            m_is_triggered[mostRecentAddress] = true;
-        m_triggerSeekState = TriggerSeekState::BelowTriggerLevel;
-    } 
-}
-
-int o1buffer::getDelayIncludingFromTrigger(int delay_samples, int window_samples, bool daq, bool* single_shot_reached, int* trigger_delay_out) {
-    int tempAddress = mostRecentAddress - delay_samples;
-    if((m_trigger_settings.trigger_type == TriggerType::Disabled) || (m_virtual_transform_settings.is_paused) || daq)
-        return delay_samples;
-//     for (int i=0; i<(NUM_SAMPLES_PER_CHANNEL - delay_samples - window_samples); i++) {
-    for (int trigger_delay=0; trigger_delay<window_samples ; trigger_delay++) {
-        if(tempAddress < 0)
-            tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        if(m_is_triggered[tempAddress])
-        {
-            if(m_trigger_settings.is_single_shot)
-            {
-                if(!(single_shot_reached == nullptr)) {
-                    *single_shot_reached = true;
-                }
-                if(!(trigger_delay_out == nullptr)) {
-                    *trigger_delay_out = trigger_delay;
-                }
-                setPaused(true, -trigger_delay);
-                return delay_samples;
-            } else {
-                return delay_samples + trigger_delay;
-            }
-        }
-        tempAddress = tempAddress - 1;
-    }
-    return delay_samples; // triggering enabled but no trigger point found
-}
-
-// mostRecentAddressDelta is useful for single-shot triggering: makes sure that, immediately after the single-shot trigger, getDelayIncludingFromTrigger can set trigger_delay = 0 and the trigger point will be on the rhs of the screen.  Then, the user can pan around freely while getDelayIncludingFromTrigger continues to set trigger_delay = 0.  As a side-effect, this causes the initial mostRecentAddressDelta samples to be plotted as though they occurred ~10s (or whatever the max window is) previously, but this is not a huge price to pay.  TODO : instead of using this approach, instead snap delay_samples s.t. the trigger point appears on the rhs of the screen?
-int o1buffer::setPaused(bool is_paused, int mostRecentAddressDelta, bool hard){
-    if(is_paused && (!m_virtual_transform_settings.is_paused || hard)) {
-        buffer_mutex2.lock();
-        m_virtual_transform_settings.is_paused = is_paused;
-        memcpy(buffer_paused, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
-        mostRecentAddressPaused = mostRecentAddress + mostRecentAddressDelta;
-        buffer_mutex2.unlock();
-    } else if(!is_paused) {
-        // Historically only setVirtualTransformSettings could unpause (it
-        // assigns the whole settings struct); through this setter a pause
-        // could be engaged but never released.
+int o1buffer::setPaused(bool is_paused){
+    if(!is_paused){
         m_virtual_transform_settings.is_paused = false;
+    } else if(!m_virtual_transform_settings.is_paused){
+        freeze(total_samples_added);
     }
     return 0;
+}
+
+void o1buffer::freeze(uint64_t end){
+    end = std::min(end, total_samples_added);
+    memcpy(buffer_paused, buffer, sizeof(int)*NUM_SAMPLES_PER_CHANNEL);
+    m_frozen_begin = liveBegin();
+    m_frozen_end = std::max(end, m_frozen_begin);
+    int64_t newest = (int64_t) mostRecentAddress - (int64_t)(total_samples_added - m_frozen_end);
+    if(newest < 0) newest += NUM_SAMPLES_PER_CHANNEL;
+    mostRecentAddressPaused = (int) newest;
+    m_virtual_transform_settings.is_paused = true;
+}
+
+uint64_t o1buffer::liveBegin() const {
+    return total_samples_added > (uint64_t) NUM_SAMPLES_PER_CHANNEL ? total_samples_added - NUM_SAMPLES_PER_CHANNEL : 0;
+}
+
+uint64_t o1buffer::recordBegin() const {
+    return m_virtual_transform_settings.is_paused ? m_frozen_begin : liveBegin();
+}
+
+uint64_t o1buffer::recordEnd() const {
+    return m_virtual_transform_settings.is_paused ? m_frozen_end : total_samples_added;
+}
+
+int o1buffer::liveSample(uint64_t k) const {
+    int64_t address = (int64_t) mostRecentAddress - (int64_t)(total_samples_added - 1 - k);
+    if(address < 0) address += NUM_SAMPLES_PER_CHANNEL;
+    return buffer[address];
+}
+
+int o1buffer::recordSample(uint64_t k) const {
+    if(!m_virtual_transform_settings.is_paused) return liveSample(k);
+    int64_t address = (int64_t) mostRecentAddressPaused - (int64_t)(m_frozen_end - 1 - k);
+    if(address < 0) address += NUM_SAMPLES_PER_CHANNEL;
+    return buffer_paused[address];
+}
+
+// The multiples of `interval` from origin + t_min * rate to origin + t_max * rate
+// that lie in [begin, end), as the first and last multiple.  Counting from the
+// origin keeps the samples picked the same ones relative to the trigger in
+// every frame.
+static void grid_in_record(double t_min, double t_max, double rate, int64_t interval, int64_t origin,
+                           int64_t begin, int64_t end, int64_t &first, int64_t &last){
+    const double step = (double) interval;
+    first = (int64_t) ceil(std::max(t_min * rate, (double)(begin - origin)) / step);
+    last = (int64_t) floor(std::min(t_max * rate, (double)(end - 1 - origin)) / step);
+}
+
+void o1buffer::getViewVolts(double t_min, double t_max, double sample_rate_hz, bool twelve_bit_multimeter, std::vector<double> &t, std::vector<double> &v){
+    t.clear();
+    v.clear();
+    const double rate = m_samples_per_second;
+    const int64_t interval = std::max<int64_t>(1, llround(rate / sample_rate_hz));
+    const int64_t begin = (int64_t) recordBegin(), end = (int64_t) recordEnd();
+    int64_t first, last;
+    grid_in_record(t_min, t_max, rate, interval, view_origin, begin, end, first, last);
+
+    const double gain = m_virtual_transform_settings.gain, offset = m_virtual_transform_settings.offset;
+    m_view_ac_mean = 0;
+    if(m_virtual_transform_settings.is_ac && first <= last){
+        double sum = 0;
+        const int64_t from = view_origin + first * interval, to = view_origin + last * interval;
+        for(int64_t k = from; k <= to; k++) sum += recordSample((uint64_t) k);
+        m_view_ac_mean = sampleConvert(sum / (double)(to - from + 1), twelve_bit_multimeter);
+    }
+    for(int64_t i = first; i <= last; i++){
+        t.push_back((double)(i * interval) / rate);
+        v.push_back(gain * (sampleConvert(recordSample((uint64_t)(view_origin + i * interval)), twelve_bit_multimeter) - m_view_ac_mean) + offset);
+    }
+}
+
+//Reads each sample as 8 bools, the newest in bit 0.
+void o1buffer::getViewBits(double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v) const {
+    t.clear();
+    v.clear();
+    const double rate = m_samples_per_second * 8;
+    const int64_t interval = std::max<int64_t>(1, llround(rate / sample_rate_hz));
+    const int64_t origin = view_origin * 8;
+    int64_t first, last;
+    grid_in_record(t_min, t_max, rate, interval, origin, (int64_t) recordBegin() * 8, (int64_t) recordEnd() * 8, first, last);
+    for(int64_t i = first; i <= last; i++){
+        const int64_t bit = origin + i * interval;
+        const bool high = (recordSample((uint64_t)(bit / 8)) >> (7 - bit % 8)) & 1;
+        t.push_back((double)(i * interval) / rate);
+        v.push_back((high ? 1. : 0.) * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset);
+    }
+}
+
+int o1buffer::triggerLevel(double shown_volts, bool twelve_bit_multimeter) const {
+    return inverseSampleConvert((shown_volts - m_virtual_transform_settings.offset) / m_virtual_transform_settings.gain, twelve_bit_multimeter);
+}
+
+int o1buffer::triggerAcOffset(double shown_volts, bool twelve_bit_multimeter) const {
+    const double volts = (shown_volts - m_virtual_transform_settings.offset) / m_virtual_transform_settings.gain;
+    return inverseSampleConvert(volts + m_view_ac_mean, twelve_bit_multimeter) - inverseSampleConvert(volts, twelve_bit_multimeter);
 }
 
 void o1buffer::copy_to_daq(){
@@ -425,30 +426,13 @@ bool o1buffer::copyWindow(uint64_t start, int num, int *out) const {
     return true;
 }
 
-bool o1buffer::getPaused(){
+bool o1buffer::getPaused() const {
     return m_virtual_transform_settings.is_paused;
 }
 
-bool o1buffer::setTriggerSettings(o1buffer::trigger_settings new_trigger_settings){
-    bool update_trigger = 
-         !(m_trigger_settings.trigger_type == new_trigger_settings.trigger_type) ||
-         !(m_trigger_settings.trigger_level == new_trigger_settings.trigger_level);
-    m_trigger_settings = new_trigger_settings;
-    return update_trigger;
-}
-
-bool o1buffer::setVirtualTransformSettings(o1buffer::virtual_transform_settings new_virtual_transform_settings){
-    bool update_trigger =  // purposely omitting is_paused
-         !(m_virtual_transform_settings.offset == new_virtual_transform_settings.offset) ||
-         !(m_virtual_transform_settings.gain == new_virtual_transform_settings.gain) ||
-         !(m_virtual_transform_settings.is_ac == new_virtual_transform_settings.is_ac);
+void o1buffer::setVirtualTransformSettings(o1buffer::virtual_transform_settings new_virtual_transform_settings){
     setPaused(new_virtual_transform_settings.is_paused);
     m_virtual_transform_settings = new_virtual_transform_settings;
-    return update_trigger;
-}
-
-bool o1buffer::isTriggeringEnabled() {
-    return !(m_trigger_settings.trigger_type == o1buffer::TriggerType::Disabled);
 }
 
 void o1buffer::UartDecode()

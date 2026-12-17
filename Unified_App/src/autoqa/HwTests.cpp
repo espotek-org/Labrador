@@ -85,14 +85,19 @@ const Wave WAVES[] = {Wave::Sine, Wave::Square, Wave::Triangle, Wave::Sawtooth};
 constexpr double BASE_HZ = 2237;
 constexpr double ODD_HZ = 831.0;
 // The hw.pause tests read the scope the way a layout does once a display frame
-// (src/ui/android/plot_ui.cpp): the newest VIEW_WINDOW_S of each input as VIEW_SAMPLES
-// points, CH1 before CH2, once the stream has moved on by a frame's worth of samples. A
-// pause has to hold through PAUSE_FRAMES of those.
+// (src/ui/android/plot_ui.cpp): librador_update_view with an axis of VIEW_WINDOW_S that
+// ends at the trigger, then each input as VIEW_SAMPLES points, CH1 before CH2, once the
+// stream has moved on by a frame's worth of samples. A pause has to hold through
+// PAUSE_FRAMES of those. The hw.view_trigger tests read it the same way on other axes.
 constexpr double VIEW_WINDOW_S = 0.5;
 constexpr int VIEW_SAMPLES = 512;
 constexpr int VIEW_FRAME_SAMPLES = 6250; // 1/60 s at 375 kS/s
 constexpr int PAUSE_FRAMES = 30;
 constexpr double VIEW_TRIGGER_V = 1.5;
+constexpr double VIEW_RECORD_S = 2.5; // what the longest axis and its search go back over
+constexpr int VIEW_TRIGGER_FRAMES = 30;
+constexpr int VIEW_STEADY_FRAMES = 180; // 3 s
+constexpr double VIEW_SMALL_VPP = 0.5;
 // How long the stream may take to deliver a frame's samples before a hw.pause test gives
 // up: far longer than the 0.1 to 0.9 s a hypervisor now and then leaves the board unserviced.
 constexpr double VIEW_FRAME_TIMEOUT_S = 5;
@@ -603,20 +608,19 @@ class Suite
         ctx.artifact(png, "png", label + ": captured waveform (blue), best fit (red) and expected (green dashed)");
     }
 
-    // --- hw.pause: the view trigger and the pause of each input ----------------
-    // librador has two triggers. The hw.trigger tests judge librador_capture_around_trigger.
-    // These judge the other one, the view trigger set with librador_set_trigger_settings,
-    // which shifts what librador_get_analog_data returns and, as a single shot, pauses both
-    // inputs: the mobile layout's Trigger tile. They make the calls that layout makes.
+    // --- hw.view_trigger and hw.pause: the trigger every layout's plot uses, and the pause
+    // of each input --------------------------------------------------------------
+    // The hw.trigger tests judge librador_capture_around_trigger (labrador-cli's capture).
+    // These judge what a layout draws: the trigger set with librador_set_view_trigger, which
+    // librador_update_view places on the axis and, as a single shot, pauses both inputs with.
 
     // Both inputs running and no view trigger, whatever a test set and wherever it stopped.
     static void resetView()
     {
+        const librador_view_trigger off;
+        librador_set_view_trigger(&off);
         for (int ch = 1; ch <= 2; ch++)
-        {
-            librador_set_trigger_settings(ch, o1buffer::trigger_settings{});
             librador_set_virtual_transform_settings(ch, o1buffer::virtual_transform_settings{});
-        }
     }
     struct ViewGuard
     {
@@ -624,16 +628,17 @@ class Suite
         ~ViewGuard() { resetView(); }
     };
 
-    // The Trigger tile: rising through VIEW_TRIGGER_V on `ch`, the other input's trigger off.
-    static void setViewTrigger(int ch, bool single_shot)
+    static void setViewTrigger(int ch, bool rising, double level_v, bool single_shot)
     {
-        librador_set_trigger_settings(ch == 1 ? 2 : 1, o1buffer::trigger_settings{});
-        o1buffer::trigger_settings s;
-        s.trigger_type = o1buffer::TriggerType::Rising;
-        s.trigger_level = static_cast<float>(VIEW_TRIGGER_V);
-        s.is_single_shot = single_shot;
-        librador_set_trigger_settings(ch, s);
+        librador_view_trigger t;
+        t.channel = ch;
+        t.rising = rising;
+        t.level_v = level_v;
+        t.single_shot = single_shot;
+        librador_set_view_trigger(&t);
     }
+    // The hw.pause tests' trigger: rising through VIEW_TRIGGER_V on `ch`.
+    static void setViewTrigger(int ch, bool single_shot) { setViewTrigger(ch, true, VIEW_TRIGGER_V, single_shot); }
 
     // The "||" box of the Virtual Transforms tile, which sends the input's whole settings.
     static void setPauseBox(int ch, bool paused)
@@ -649,19 +654,66 @@ class Suite
                (librador_get_paused(2) ? "paused" : "running");
     }
 
+    // Settles what is on the axis this frame, as a layout does before it reads the inputs.
+    static librador_view updateView(TestContext& ctx, const librador_view_request& axis)
+    {
+        librador_view view;
+        const int rc = librador_update_view(&axis, &view);
+        if (rc != 0)
+            ctx.fail("librador_update_view returned " + std::to_string(rc));
+        return view;
+    }
+    // The axis of the hw.pause tests: the trigger, or the newest sample, at its right-hand end.
+    static librador_view_request pauseAxis() { return {-VIEW_WINDOW_S, 0, 0, 0}; }
+
     // What a layout draws of one input this frame. `logic` reads CH2 as the logic input.
     std::vector<double> viewFetch(TestContext& ctx, int ch, bool logic)
     {
-        const std::vector<double>* v = logic ? librador_get_digital_data(ch, VIEW_WINDOW_S, VIEW_SAMPLES, 0)
-                                             : librador_get_analog_data(ch, VIEW_WINDOW_S, VIEW_SAMPLES, 0, 0);
-        if (v == nullptr || v->size() != static_cast<size_t>(VIEW_SAMPLES))
-            ctx.fail("librador returned no " + std::string(logic ? "logic" : "scope") + " samples for CH" +
-                     std::to_string(ch));
-        return *v;
+        std::vector<double> t, v;
+        const double rate = VIEW_SAMPLES / VIEW_WINDOW_S;
+        const int rc = logic ? librador_get_view_digital(ch, -VIEW_WINDOW_S, 0, rate, &t, &v)
+                             : librador_get_view_analog(ch, -VIEW_WINDOW_S, 0, rate, &t, &v);
+        if (rc != 0 || v.size() < static_cast<size_t>(VIEW_SAMPLES))
+            ctx.fail("librador returned " + std::to_string(v.size()) + " " + (logic ? "logic" : "scope") +
+                     " samples for CH" + std::to_string(ch) + " (code " + std::to_string(rc) + ")");
+        return v;
     }
 
-    // Waits until the stream has delivered a display frame's worth of new samples.
-    void nextViewFrame(TestContext& ctx)
+    // Waits until the stream has delivered a display frame's worth of new samples, then
+    // settles what that frame shows.
+    librador_view nextViewFrame(TestContext& ctx) { return nextViewFrame(ctx, pauseAxis()); }
+    // Waits until CH1 has `seconds` of samples since its input mode was set: a trace only goes
+    // back as far as that.
+    void waitForRecord(TestContext& ctx, double seconds)
+    {
+        const uint64_t wanted = static_cast<uint64_t>(seconds * librador_get_samples_per_second());
+        uint64_t have = 0;
+        const double t0 = nowSeconds();
+        while (librador_get_analog_sample_count(1, &have) == 0 && have < wanted)
+        {
+            if (nowSeconds() - t0 > seconds + VIEW_FRAME_TIMEOUT_S)
+                ctx.fail("the stream delivered " + std::to_string(have) + " samples in " +
+                         num(seconds + VIEW_FRAME_TIMEOUT_S) + " s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    // The input's mean, lowest and highest over the axis, recorded under `name`.
+    double traceLevels(TestContext& ctx, int ch, const librador_view_request& axis, const std::string& name)
+    {
+        std::vector<double> t, v;
+        if (librador_get_view_analog(ch, axis.t_min, axis.t_max, librador_get_samples_per_second(), &t, &v) != 0 ||
+            v.empty())
+            ctx.fail("librador returned no samples for CH" + std::to_string(ch));
+        double mean = 0;
+        for (const double x : v)
+            mean += x / static_cast<double>(v.size());
+        const auto range = std::minmax_element(v.begin(), v.end());
+        ctx.measure(name + ": mean", "V", mean);
+        ctx.measure(name + ": lowest", "V", *range.first);
+        ctx.measure(name + ": highest", "V", *range.second);
+        return mean;
+    }
+    librador_view nextViewFrame(TestContext& ctx, const librador_view_request& axis)
     {
         uint64_t start = 0, now = 0;
         if (librador_get_analog_sample_count(1, &start) != 0)
@@ -672,7 +724,7 @@ class Suite
             if (librador_get_analog_sample_count(1, &now) != 0 || now < start)
                 ctx.fail("the stream restarted while a pause was being checked");
             if (now - start >= static_cast<uint64_t>(VIEW_FRAME_SAMPLES))
-                return;
+                return updateView(ctx, axis);
             if (nowSeconds() - t0 > VIEW_FRAME_TIMEOUT_S)
                 ctx.fail("the stream delivered " + std::to_string(now - start) + " samples in " +
                          num(VIEW_FRAME_TIMEOUT_S) + " s");
@@ -726,6 +778,7 @@ class Suite
         const SignalOutput out1 = applySignal(1, trigger_ch == 1 ? trig : other);
         const SignalOutput out2 = applySignal(2, trigger_ch == 2 ? trig : other);
         s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+        waitForRecord(ctx, VIEW_RECORD_S);
         const std::string c = "trigger on CH" + std::to_string(trigger_ch) + ": ";
         ctx.measure(c + "SG1 realised frequency", "Hz", out1.frequency_hz);
         ctx.measure(c + "SG2 realised frequency", "Hz", out2.frequency_hz);
@@ -749,6 +802,10 @@ class Suite
     void triggerDc(TestContext& ctx);
     void pauseSingleShot(TestContext& ctx, double hz);
     void pauseBesideTrigger(TestContext& ctx, double hz);
+    void viewTriggerPlacement(TestContext& ctx, double hz);
+    void viewTriggerSmallWave(TestContext& ctx, double hz);
+    void viewTriggerRecord(TestContext& ctx, double hz);
+    void viewTriggerSteady(TestContext& ctx);
     void pauseScopeLogic(TestContext& ctx, double hz);
     void transportMeasure(TestContext& ctx, const std::string& t, double hz, bool gates_soak);
     void transportRestarts(TestContext& ctx, const std::string& t);
@@ -1283,6 +1340,183 @@ void Suite::triggerDc(TestContext& ctx)
     ctx.measure("librador_capture_around_trigger result (-5: no trigger)", "", rc, -5, -5, -5);
 }
 
+// One frame's trace of `ch` judged at the trigger's marker: how far the first sample from
+// the marker on is past the level, and the one before it short of it (both in the edge's
+// direction, so neither is negative on a clean signal).
+struct AtMarker
+{
+    double past = 0;
+    double before = 0;
+    bool filled = false; // the trace reaches both ends of the axis
+};
+static AtMarker readAtMarker(TestContext& ctx, int ch, const librador_view_request& axis, bool rising, double level)
+{
+    const double rate = librador_get_samples_per_second();
+    std::vector<double> t, v;
+    if (librador_get_view_analog(ch, axis.t_min, axis.t_max, rate, &t, &v) != 0 || t.empty())
+        ctx.fail("librador returned no samples for CH" + std::to_string(ch));
+    AtMarker m;
+    m.filled = t.front() < axis.t_min + 2 / rate && t.back() > axis.t_max - 2 / rate;
+    const size_t at = std::lower_bound(t.begin(), t.end(), axis.t_trigger - 0.5 / rate) - t.begin();
+    if (at == 0 || at >= t.size())
+        ctx.fail("the trigger's marker is not on the trace");
+    const double sign = rising ? 1 : -1;
+    m.past = sign * (v[at] - level);
+    m.before = sign * (level - v[at - 1]);
+    return m;
+}
+
+// The edge is on the level and at the marker in every frame, wherever the marker is and
+// however little of the wave the axis shows: the 1 ms axis is shorter than an 831 Hz period.
+// (The trigger used to fire past the level by its hysteresis, and only to look for an edge
+// over one axis's length, which missed it in most frames of an axis shorter than a period.)
+void Suite::viewTriggerPlacement(TestContext& ctx, double hz)
+{
+    for (int trig = 1; trig <= 2; trig++)
+    {
+        pauseSignals(ctx, trig, hz);
+        const ViewGuard guard;
+        for (const bool rising : {true, false})
+            for (const double width : {0.001, 0.02, 1.0})
+                for (const double place : {-0.4, 0.0, 0.4})
+                {
+                    const librador_view_request axis{-width / 2, width / 2, place * width, width / 2};
+                    setViewTrigger(trig, rising, VIEW_TRIGGER_V, false);
+                    int triggered = 0, filled = 0;
+                    std::vector<double> past, before;
+                    double least = 1e9;
+                    for (int i = 0; i < VIEW_TRIGGER_FRAMES; i++)
+                    {
+                        triggered += nextViewFrame(ctx, axis).triggered ? 1 : 0;
+                        const AtMarker m = readAtMarker(ctx, trig, axis, rising, VIEW_TRIGGER_V);
+                        filled += m.filled ? 1 : 0;
+                        past.push_back(m.past);
+                        before.push_back(m.before);
+                        least = std::min({least, m.past, m.before});
+                    }
+                    const std::string c = "CH" + std::to_string(trig) + (rising ? " rising" : " falling") + ", " +
+                                          num(width * 1000) + " ms axis, marker at " + num(place * width * 1000) + " ms: ";
+                    const std::string of = " (of " + std::to_string(VIEW_TRIGGER_FRAMES) + ")";
+                    measureCount(ctx, c + "frames with a trigger" + of, triggered, VIEW_TRIGGER_FRAMES);
+                    measureCount(ctx, c + "frames that fill the axis" + of, filled, VIEW_TRIGGER_FRAMES);
+                    // A sine of 2 Vpp moves at most pi * 2 V * hz between samples.
+                    const double step = M_PI * 2 * hz / librador_get_samples_per_second() + tol::TRIGGER_NOISE_V;
+                    // Over the frames' median: one of the input's own spikes can land on a frame's edge.
+                    const auto middle = [](std::vector<double>& v) {
+                        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                        return v[v.size() / 2];
+                    };
+                    ctx.measure(c + "sample at the marker, past the level by", "V", middle(past), 0, std::nullopt, step);
+                    ctx.measure(c + "sample before it, short of the level by", "V", middle(before), 0, std::nullopt, step);
+                    // the stored level is rounded to a gain-64 step, 1.4 mV
+                    ctx.measure(c + "either one on the wrong side of the level", "V", least, 0, -0.002);
+                }
+    }
+}
+
+// A wave of a tenth of the input's range at gain 4 still holds the trace. (0.7 Vpp was the
+// least that did.)
+void Suite::viewTriggerSmallWave(TestContext& ctx, double hz)
+{
+    for (int trig = 1; trig <= 2; trig++)
+    {
+        session();
+        applyPsu(PSU_MIN_V);
+        const SignalSpec wave = SignalSpec::periodic(Wave::Sine, hz, VIEW_SMALL_VPP, 1.4);
+        applySignal(1, trig == 1 ? wave : SignalSpec::off());
+        applySignal(2, trig == 2 ? wave : SignalSpec::off());
+        session().configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+        const ViewGuard guard;
+        waitForRecord(ctx, 0.5);
+        const librador_view_request axis{-0.005, 0.005, 0, 0.005};
+        const std::string c = "CH" + std::to_string(trig) + ", ";
+        // The level goes to the middle of the wave as it is measured.
+        nextViewFrame(ctx, axis);
+        const double level = traceLevels(ctx, trig, axis, c + "before");
+        setViewTrigger(trig, true, level, false);
+        int triggered = 0;
+        for (int i = 0; i < VIEW_TRIGGER_FRAMES; i++)
+            triggered += nextViewFrame(ctx, axis).triggered ? 1 : 0;
+        traceLevels(ctx, trig, axis, c + "after");
+        measureCount(ctx, c + num(VIEW_SMALL_VPP) + " Vpp: frames with a trigger (of " +
+                              std::to_string(VIEW_TRIGGER_FRAMES) + ")", triggered, VIEW_TRIGGER_FRAMES);
+    }
+}
+
+// What can be done with a single shot's record: the axis pans and zooms over it without
+// moving it, the marker carries it along, and a new level goes to the edge beside the old one.
+void Suite::viewTriggerRecord(TestContext& ctx, double hz)
+{
+    pauseSignals(ctx, 1, hz);
+    const ViewGuard guard;
+    const librador_view_request axis{-0.01, 0.01, 0, 0.01};
+    setViewTrigger(1, false);
+    for (int i = 0; i < 10; i++)
+        nextViewFrame(ctx, axis);
+    setViewTrigger(1, true);
+    int frames = 0;
+    bool shot = false;
+    while (!shot && frames++ < 60)
+        shot = nextViewFrame(ctx, axis).shot;
+    ctx.measure("frames read before the shot was taken", "", frames, 1, 1, 10);
+    const double rate = librador_get_samples_per_second();
+    const auto read = [&](int ch, double from, double to) {
+        std::vector<double> t, v;
+        if (librador_get_view_analog(ch, from, to, rate, &t, &v) != 0)
+            ctx.fail("librador returned no samples for CH" + std::to_string(ch));
+        return v;
+    };
+    const std::vector<double> shown[2] = {read(1, -0.01, 0.01), read(2, -0.01, 0.01)};
+    const double expected = 0.02 * rate;
+    ctx.measure("samples shown at the shot, both sides of the marker", "", static_cast<double>(shown[0].size()), expected,
+                expected - 2, expected + 2);
+
+    nextViewFrame(ctx, {-0.3, -0.1, 0, -0.1}); // pan back
+    ctx.measure("samples shown 100 to 300 ms before the shot", "", static_cast<double>(read(1, -0.3, -0.1).size()),
+                0.2 * rate, 0.2 * rate - 2, 0.2 * rate + 2);
+    nextViewFrame(ctx, axis);
+    ctx.measureText("after panning away and back",
+                    read(1, -0.01, 0.01) == shown[0] && read(2, -0.01, 0.01) == shown[1] ? "the same samples" : "moved",
+                    "the same samples");
+
+    const librador_view_request dragged{-0.01, 0.01, 0.004, 0.01};
+    nextViewFrame(ctx, dragged);
+    const AtMarker moved = readAtMarker(ctx, 1, dragged, true, VIEW_TRIGGER_V);
+    const double step = M_PI * 2 * hz / rate + tol::TRIGGER_NOISE_V;
+    ctx.measure("marker dragged by 4 ms: sample at the marker past the level", "V", moved.past, 0, -0.002, step);
+
+    setViewTrigger(1, true, VIEW_TRIGGER_V + 0.4, true);
+    updateView(ctx, dragged);
+    const AtMarker raised = readAtMarker(ctx, 1, dragged, true, VIEW_TRIGGER_V + 0.4);
+    ctx.measure("level raised by 0.4 V: sample at the marker past the new level", "V", raised.past, 0, -0.002, step);
+    ctx.measureText("through all of this", pausedText(), "CH1 paused, CH2 paused");
+}
+
+// A single shot waits: neither input's own noise around the level may fire it.
+void Suite::viewTriggerSteady(TestContext& ctx)
+{
+    session();
+    applyPsu(PSU_MIN_V);
+    for (int ch = 1; ch <= 2; ch++)
+        applySignal(ch, SignalSpec::dc(1.5));
+    session().configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+    for (int trig = 1; trig <= 2; trig++)
+    {
+        const ViewGuard guard;
+        // the level on the input's own mean, where its noise crosses it all the time
+        const librador_view_request axis{-0.01, 0.01, 0, 0.01};
+        nextViewFrame(ctx, axis);
+        const double mean = traceLevels(ctx, trig, axis, "CH" + std::to_string(trig) + ", before");
+        setViewTrigger(trig, true, mean, true);
+        int shots = 0;
+        for (int i = 0; i < VIEW_STEADY_FRAMES && shots == 0; i++)
+            shots += nextViewFrame(ctx, axis).shot ? 1 : 0;
+        traceLevels(ctx, trig, axis, "CH" + std::to_string(trig) + ", after");
+        measureCount(ctx, "CH" + std::to_string(trig) + ": single shots taken in " + std::to_string(VIEW_STEADY_FRAMES) +
+                              " frames", shots, 0);
+    }
+}
+
 // A single shot on one input pauses both at the shot, and both stay paused while a layout
 // keeps reading the scope. (The fetch that took the shot paused the other input, and every
 // fetch after it released that pause again: the trigger input stayed frozen and the other
@@ -1393,6 +1627,7 @@ void Suite::pauseScopeLogic(TestContext& ctx, double hz)
     if (rc != 0)
         ctx.fail("the board rejected the scope + logic mode (code " + std::to_string(rc) + ")");
     std::this_thread::sleep_for(std::chrono::duration<double>(SETTLE_S));
+    waitForRecord(ctx, VIEW_RECORD_S);
     ctx.measure("SG1 realised frequency", "Hz", out.frequency_hz);
     const ViewGuard guard;
     const std::string of = " (of " + std::to_string(PAUSE_FRAMES) + ")";
@@ -1859,6 +2094,14 @@ std::vector<HwTest> Suite::catalogue(Level level)
     {
         const std::string sfx = f == BASE_HZ ? "" : "_831hz";
         const std::string sine = f == BASE_HZ ? "a 2237 Hz sine" : "an 831 Hz sine";
+        add("hw.view_trigger.placement" + sfx,
+            "View trigger: the edge of " + sine + " is on the level and at the marker in every frame, on 1 ms to 1 s axes",
+            both, [f](Suite& s, TestContext& c) { s.viewTriggerPlacement(c, f); });
+        add("hw.view_trigger.small_wave" + sfx, "View trigger: " + sine + " of 0.5 Vpp at gain 4 triggers in every frame",
+            both, [f](Suite& s, TestContext& c) { s.viewTriggerSmallWave(c, f); });
+        add("hw.view_trigger.record" + sfx,
+            "View trigger: the record of a single shot on " + sine + " pans, follows the marker and takes a new level", both,
+            [f](Suite& s, TestContext& c) { s.viewTriggerRecord(c, f); });
         add("hw.pause.single_shot" + sfx,
             "Pause: a single shot of the view trigger on " + sine + " freezes both inputs, and they stay frozen",
             both, [f](Suite& s, TestContext& c) { s.pauseSingleShot(c, f); });
@@ -1870,6 +2113,8 @@ std::vector<HwTest> Suite::catalogue(Level level)
                 sine + ")",
             sg1, [f](Suite& s, TestContext& c) { s.pauseScopeLogic(c, f); });
     }
+    add("hw.view_trigger.steady", "View trigger: the noise of a steady input on the level takes no single shot", both,
+        [](Suite& s, TestContext& c) { s.viewTriggerSteady(c); });
     // The transport tests need the board and not hw.wiring's conditions: those are measured over
     // the default transport, and when that one is the broken transport these tests are what
     // shows it. Each measures both loopbacks over its own transport (and stops on a wiring

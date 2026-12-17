@@ -746,15 +746,15 @@ private:
 		stage = Stage::Failed;
 	}
 
-	/// <summary>Qt's workspace change also unchecks AC coupling, pause and
-	/// the trigger group; reset the librador-side equivalents so measurements
-	/// see raw DC-coupled data. (The desktop widgets keep these client-side,
-	/// so this is normally a no-op, but Brent-era layouts use them.)</summary>
+	/// <summary>Qt's workspace change also unchecks AC coupling and pause;
+	/// reset the librador-side equivalents so measurements see raw DC-coupled
+	/// data. (The desktop widgets keep these client-side, so this is normally
+	/// a no-op, but Brent-era layouts use them.) The trigger only places the
+	/// plot, never what is measured here.</summary>
 	static void neutraliseChannelView(int ch)
 	{
 		librador_set_virtual_transform_settings(
 		    ch, o1buffer::virtual_transform_settings{});
-		librador_set_trigger_settings(ch, o1buffer::trigger_settings{});
 	}
 
 	// ------------------------------------------------------------------

@@ -669,8 +669,8 @@ static bool ChannelPerfectlyFlat(int channel, bool* known)
 	// and its memory keeps what it held before: until the stream has
 	// refilled what this read reaches back over, some of it is not the
 	// board's capture in its present state (in a young process it is memory
-	// never written, perfectly constant). A triggered read starts up to one
-	// window before the newest sample, hence two windows.
+	// never written, perfectly constant). The read reaches back over one
+	// window; the second is margin.
 	uint64_t captured = 0;
 	if (librador_get_analog_samples_since_reset(channel, &captured) != 0
 		|| captured < 2 * time_window * librador_get_samples_per_second())

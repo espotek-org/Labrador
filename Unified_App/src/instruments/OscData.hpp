@@ -58,116 +58,23 @@ public:
 			    { return n++ * time_step; });
 		}
 	}
-	void SetExtendedData() // sets the extended_data vector to be used for plotting, extended meaning including the trigger timeout
-	{
-		// Runs while paused too: librador then serves its frozen snapshot
-		// (o1buffer buffer_paused), so re-fetching per frame is what lets the
-		// user pan/zoom through the captured record in full detail.
-		extended_data_sample_rate_hz = CalculateSampleRate();
-		double sample_rate_hz = extended_data_sample_rate_hz;
-		double ext_time_window = 0;
-		if (time_max < trigger_time_plot)
-		{
-			ext_time_window = trigger_timeout + trigger_time_plot - time_min;
-		}
-		else if (time_min > trigger_time_plot)
-		{
-			ext_time_window = time_max - trigger_time_plot + trigger_timeout;
-		}
-		else
-		{
-			ext_time_window = time_max - time_min + trigger_timeout;
-		}
-		// The o1buffer is circular and ~10 s deep; asking for more would wrap
-		// back into the newest samples (reachable when panning a paused
-		// record far into the past)
-		double sps = librador_get_samples_per_second();
-		if (sps > 0)
-		{
-			ext_time_window = std::min(ext_time_window, NUM_SAMPLES_PER_CHANNEL / sps);
-		}
-		std::vector<double>* extended_data_ptr = librador_get_analog_data_by_rate(channel,
-			ext_time_window, sample_rate_hz, delay_s, filter_mode);
-		if (extended_data_ptr)
-		{
-			extended_data = *extended_data_ptr;
-			std::reverse(extended_data.begin(), extended_data.end());
-			ApplyDisplayTransform(extended_data);
-		}
-		else
-		{
-			extended_data = {};
-		}
-	}
 	std::vector<double> GetData()
 	{
 		return data;
 	}
-	void SetData() // sets the data vector for plotting, this is exactly what is plotted
+	// Sets the data vector for plotting, this is exactly what is plotted: the
+	// samples librador_update_view put on the time axis, live or paused.
+	void SetData()
 	{
-		double sample_rate_hz = extended_data_sample_rate_hz;
-		if (paused && !trigger_on)
+		const double sample_rate_hz = CalculateSampleRate();
+		if (time_window <= 0
+		    || librador_get_view_analog(channel, time_min, time_max, sample_rate_hz, &time, &data) != 0)
 		{
-			// Free-run pause: scroll back through the frozen capture record
-			// instead of always showing its newest samples (Qt parity:
-			// DisplayControl's delay scrollback while properly paused)
-			SetFrozenRecordData();
-			return;
-		}
-		double time_start = time_min;
-		double step = time_window;
-		if (extended_data.size() == 0 || sample_rate_hz <= 0)
-		{
+			time = {};
 			data = {};
 		}
-		else if (trigger_on)
-		{
-			// While paused the view can pan anywhere over the frozen record,
-			// so the slice may run past either end of extended_data: clamp
-			// it and shift the time base by whatever was cut off the front.
-			const std::ptrdiff_t n = (std::ptrdiff_t)extended_data.size();
-			const std::ptrdiff_t want_begin = (std::ptrdiff_t)(
-			    (trigger_time_since_ext_start + time_min - trigger_time_plot) * sample_rate_hz);
-			const std::ptrdiff_t want_end = (std::ptrdiff_t)(
-			    (trigger_time_since_ext_start + time_min - trigger_time_plot + time_window) * sample_rate_hz);
-			const std::ptrdiff_t begin = std::clamp(want_begin, (std::ptrdiff_t)0, n);
-			const std::ptrdiff_t end = std::clamp(want_end, begin, n);
-			data = std::vector<double>(
-				extended_data.begin() + begin, extended_data.begin() + end);
-			time_start = time_min + (begin - want_begin) / sample_rate_hz;
-			step = 1 / sample_rate_hz;
-			// Plot-time of the newest sample in the record; keeps the
-			// free-run scrollback anchored if the trigger is switched off
-			// while paused
-			pause_anchor = trigger_time_plot
-			    + (n / sample_rate_hz - trigger_time_since_ext_start);
-		}
-		else
-		{
-			const std::ptrdiff_t n = (std::ptrdiff_t)extended_data.size();
-			const std::ptrdiff_t want = (std::ptrdiff_t)(time_window * sample_rate_hz);
-			if (want <= n)
-			{
-				data = std::vector<double>(extended_data.end() - want, extended_data.end());
-				step = time_window / data.size();
-			}
-			else
-			{
-				// View wider than the capture record (which SetExtendedData
-				// clamps to the o1buffer depth): the trace only fills the
-				// right edge of the axis
-				data = extended_data;
-				step = 1 / sample_rate_hz;
-				time_start = time_max - n * step;
-			}
-			// Free-running: the newest sample sits at the right edge
-			pause_anchor = time_max;
-		}
-		this->time_step = step;
-		time.resize(data.size());
-		std::generate(time.begin(), time.end(),
-		    [n = 0, &step, &time_start]() mutable
-		    { return n++ * step + time_start; });
+		ApplyDisplayTransform(data);
+		time_step = 1 / sample_rate_hz;
 	}
 	// SetData overload to set data directly (used for math channel).
 	// Not gated on pause: while paused the math trace is recomputed from the
@@ -191,6 +98,8 @@ public:
 	{
 		return time_step;
 	}
+	double GetTimeMin() const { return time_min; }
+	double GetTimeMax() const { return time_max; }
 	void SetTime(double time_min, double time_max)
 	{
 		this->time_min = time_min;
@@ -213,241 +122,71 @@ public:
 			this->time_step = 0;
 		}
 	}
-	void SetTriggerOn(bool trigger)
-	{
-		trigger_on = trigger;
-	}
-	double GetTriggerTime(bool trigger,
-		constants::TriggerType trigger_type,
-		double trigger_level, double trigger_hysteresis)
-	{
-		trigger_on = trigger;
-		trigger_found = false;
-		double sample_rate_hz = extended_data_sample_rate_hz;
-		int trigger_start_index = 0;
-		int trigger_end_index = 0;
-		std::vector<double> temp_data = {};
-		// Runs while paused too — extended_data is then the frozen record, so
-		// the search finds the same crossing every frame and the trace stays
-		// pinned to the marker as the user pans/zooms the paused view.
-		{
-			temp_data = extended_data;
-			if (time_max > trigger_time_plot)
-			{
-				trigger_start_index = (int)temp_data.size() - 1 - (int)((time_max - trigger_time_plot) * sample_rate_hz);
-			}
-			else
-			{
-				trigger_start_index = (int)temp_data.size() - 1;
-			}
-			trigger_end_index = trigger_start_index - (int)(trigger_timeout * sample_rate_hz) + 2; // keep original +2
-			// Unrestricted panning over a paused record can push the search
-			// window entirely before the record start; keep the crossing
-			// loops (which read index i-1) inside the buffer
-			trigger_end_index = std::max(trigger_end_index, 0);
-
-			if (trigger && time_window > 0 && !extended_data.empty())
-			{
-				// ---- Minimal additions begin ----
-				// Build the exact segment we search over (ensure i-1 safe at the end of the loop)
-				const int seg_begin = std::max(trigger_end_index - 1, 0);
-				const int seg_end = std::max(std::min(trigger_start_index, (int)temp_data.size() - 1), 0);
-				const int seg_len = seg_end - seg_begin + 1;
-
-				double vpp = 0.0;
-				if (seg_len >= 2) {
-					// Copy, denoise, compute Vpp on denoised
-					std::vector<double> seg;
-					seg.reserve((size_t)seg_len);
-					for (int i = seg_begin; i <= seg_end; ++i)
-						seg.push_back(temp_data[(size_t)i]);
-
-					const double lambda_tv = 0.12; // tune externally if desired
-					std::vector<double> seg_dn = tv_denoise(seg, lambda_tv);
-
-					auto mm = std::minmax_element(seg_dn.begin(), seg_dn.end());
-					vpp = std::max(1e-12, *mm.second - *mm.first);
-
-					// Write back denoised segment so the existing loop uses it unchanged
-					for (int j = 0; j < seg_len; ++j)
-						temp_data[(size_t)(seg_begin + j)] = seg_dn[(size_t)j];
-				}
-				else {
-					vpp = 1e-12; // degenerate window; avoid zero
-				}
-				// ---- Minimal additions end ----
-
-				switch (trigger_type)
-				{
-				case constants::TriggerType::RISING_EDGE:
-				{
-					// hysteresis is now a fraction of Vpp
-					double hysteresis_level = trigger_level - (trigger_hysteresis * vpp);
-					bool trigger_flag = false;
-					for (int i = trigger_start_index; i > trigger_end_index; i--)
-					{
-						if (temp_data[(size_t)i] > trigger_level
-							&& temp_data[(size_t)(i - 1)] < trigger_level)
-						{
-							trigger_time_since_ext_start = i / sample_rate_hz; // time in seconds after beginning of extended_data
-							trigger_flag = true;
-						}
-						if (trigger_flag&& temp_data[(size_t)i] < hysteresis_level)
-						{
-							trigger_found = true;
-							return trigger_time_since_ext_start;
-						}
-					}
-					break;
-				}
-				case constants::TriggerType::FALLING_EDGE:
-				{
-					// hysteresis is now a fraction of Vpp
-					double hysteresis_level = trigger_level + (trigger_hysteresis * vpp);
-					bool trigger_flag = false;
-					for (int i = trigger_start_index; i > trigger_end_index; i--)
-					{
-						if (temp_data[(size_t)i] < trigger_level && temp_data[(size_t)(i - 1)] > trigger_level)
-						{
-							trigger_time_since_ext_start = i / sample_rate_hz; // time in seconds after beginning of extended_data
-							trigger_flag = true;
-						}
-						if (trigger_flag && temp_data[(size_t)i] > hysteresis_level)
-						{
-							trigger_found = true;
-							return trigger_time_since_ext_start;
-						}
-					}
-					break;
-				}
-				default:
-				{
-					trigger_time_since_ext_start = trigger_start_index / sample_rate_hz;
-					return trigger_time_since_ext_start; // trigger as late as possible
-				}
-				}
-				trigger_time_since_ext_start = trigger_end_index / sample_rate_hz;
-				return trigger_time_since_ext_start; // trigger as late as possible
-			}
-			else
-			{
-				trigger_time_since_ext_start = trigger_start_index / sample_rate_hz;
-				return trigger_time_since_ext_start; // trigger as late as possible
-			}
-		}
-		return trigger_time_since_ext_start;
-	}
-
-	// Whether the last GetTriggerTime found a crossing (the other returns
-	// place the trace "as late as possible" with no trigger behind it).
-	bool TriggerFound() const
-	{
-		return trigger_found;
-	}
-	void SetTriggerTime(double trigger_time)
-	{
-		this->trigger_time_since_ext_start = trigger_time;
-	}
-	void SetTriggerTimeout(double trigger_timeout)
-	{
-		this->trigger_timeout = trigger_timeout;
-	}
-	void SetTriggerTimePlot(double trigger_time_plot)
-	{
-		this->trigger_time_plot = trigger_time_plot;
-	}
 	void SetPaused(bool paused)
 	{
 		this->paused = paused;
 	}
 	// ===== Eye diagram =====
-	// Builds up to max_traces overlaid sweeps of this channel from
-	// extended_data (already display-transformed, chronological), each
-	// aligned so a trigger crossing sits at t = 0. The crossing search is
-	// the same scheme as GetTriggerTime: level crossing re-armed at a
-	// hysteresis level expressed as a fraction of the (TV-denoised) Vpp;
-	// detection runs on the denoised copy while the traces themselves are
-	// cut from the real samples. Each sweep spans one estimated unit
-	// interval either side of its trigger (Qt's eye plots one symbol either
-	// side of the symbol boundary, isodriver.cpp plot()); the unit interval
-	// is estimated as the median spacing between consecutive triggers.
-	// Returns the number of traces built (newest trigger first). Call
+	// Builds up to max_traces overlaid sweeps of this channel, each aligned
+	// so a trigger edge sits at t = 0. The edges are librador's, found in the
+	// full-rate samples by the rule the plot's trigger uses. Each sweep spans
+	// one estimated unit interval either side of its edge (Qt's eye plots one
+	// symbol either side of the symbol boundary, isodriver.cpp plot()); the
+	// unit interval is estimated as the median spacing between edges.
+	// Returns the number of traces built (newest edge first). Call
 	// EyeTime()/EyeTraces() for the shared time base and the sweeps.
 	// When paused the previous eye is kept, like every other Set*/Get* here.
-	int GetEyeDiagram(constants::TriggerType trigger_type, double trigger_level,
-	    double trigger_hysteresis, int max_traces)
+	// input_level is in volts at the input (InputVolts).
+	int GetEyeDiagram(bool rising, double input_level, int max_traces)
 	{
 		if (!paused)
 		{
 			eye_time.clear();
 			eye_traces.clear();
-			const double sample_rate_hz = extended_data_sample_rate_hz;
-			const std::vector<double>& src = extended_data; // chronological
-			if (src.size() >= 8 && sample_rate_hz > 0 && max_traces > 0)
+			// Sweeps come from the time axis and a little before it, so a
+			// short axis still gives the eye plenty of them
+			const double t_first = time_min - eye_extra_time;
+			const double sample_rate_hz = CalculateSampleRate();
+			std::vector<double> src_time, src, edges;
+			if (max_traces > 0 && time_window > 0
+			    && librador_get_view_analog(channel, t_first, time_max, sample_rate_hz, &src_time, &src) == 0
+			    && librador_find_view_edges(channel, rising, input_level, t_first, time_max, &edges) == 0
+			    && src.size() >= 8 && edges.size() >= 2)
 			{
-				// Denoise for edge detection only (same lambda as the
-				// trigger search in GetTriggerTime)
-				const double lambda_tv = 0.12;
-				std::vector<double> dn = tv_denoise(src, lambda_tv);
-				auto mm = std::minmax_element(dn.begin(), dn.end());
-				const double vpp = std::max(1e-12, *mm.second - *mm.first);
-
-				// All hysteresis-validated trigger crossings, oldest first
+				ApplyDisplayTransform(src);
 				std::vector<int> trig_idx;
-				const bool rising = trigger_type != constants::TriggerType::FALLING_EDGE;
-				const double rearm_level = rising
-				    ? trigger_level - trigger_hysteresis * vpp
-				    : trigger_level + trigger_hysteresis * vpp;
-				bool armed = rising ? dn[0] < rearm_level : dn[0] > rearm_level;
-				for (size_t i = 1; i < dn.size(); i++)
+				for (double t : edges)
+					trig_idx.push_back((int)std::lround((t - src_time.front()) * sample_rate_hz));
+
+				// Unit-interval estimate: median edge-to-edge gap
+				std::vector<int> gaps;
+				gaps.reserve(trig_idx.size() - 1);
+				for (size_t i = 1; i < trig_idx.size(); i++)
+					gaps.push_back(trig_idx[i] - trig_idx[i - 1]);
+				std::nth_element(
+				    gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+				const int half_window = std::max(gaps[gaps.size() / 2], 2);
+				const int seg_len = 2 * half_window + 1;
+
+				// Shared time base centred on the trigger instant
+				eye_time.resize(seg_len);
+				for (int j = 0; j < seg_len; j++)
+					eye_time[j] = (j - half_window) / sample_rate_hz;
+
+				// Newest edges first, matching the plot trigger which
+				// locks onto the most recent one
+				for (auto it = trig_idx.rbegin();
+				     it != trig_idx.rend() && (int)eye_traces.size() < max_traces;
+				     ++it)
 				{
-					const bool crossed = rising
-					    ? (dn[i - 1] < trigger_level && dn[i] > trigger_level)
-					    : (dn[i - 1] > trigger_level && dn[i] < trigger_level);
-					if (armed && crossed)
-					{
-						trig_idx.push_back((int)i);
-						armed = false;
-					}
-					else if (!armed
-					    && (rising ? dn[i] < rearm_level : dn[i] > rearm_level))
-					{
-						armed = true;
-					}
+					const int c = *it;
+					if (c - half_window < 0 || c + half_window >= (int)src.size())
+						continue; // sweep would run off the buffer
+					eye_traces.emplace_back(src.begin() + (c - half_window),
+					    src.begin() + (c + half_window + 1));
 				}
-
-				if (trig_idx.size() >= 2)
-				{
-					// Unit-interval estimate: median trigger-to-trigger gap
-					std::vector<int> gaps;
-					gaps.reserve(trig_idx.size() - 1);
-					for (size_t i = 1; i < trig_idx.size(); i++)
-						gaps.push_back(trig_idx[i] - trig_idx[i - 1]);
-					std::nth_element(
-					    gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
-					const int half_window = std::max(gaps[gaps.size() / 2], 2);
-					const int seg_len = 2 * half_window + 1;
-
-					// Shared time base centred on the trigger instant
-					eye_time.resize(seg_len);
-					for (int j = 0; j < seg_len; j++)
-						eye_time[j] = (j - half_window) / sample_rate_hz;
-
-					// Newest triggers first, matching the plot trigger which
-					// locks onto the most recent crossing
-					for (auto it = trig_idx.rbegin();
-					     it != trig_idx.rend() && (int)eye_traces.size() < max_traces;
-					     ++it)
-					{
-						const int c = *it;
-						if (c - half_window < 0 || c + half_window >= (int)src.size())
-							continue; // sweep would run off the buffer
-						eye_traces.emplace_back(src.begin() + (c - half_window),
-						    src.begin() + (c + half_window + 1));
-					}
-					if (eye_traces.empty())
-						eye_time.clear();
-				}
+				if (eye_traces.empty())
+					eye_time.clear();
 			}
 		}
 		return (int)eye_traces.size();
@@ -467,6 +206,11 @@ public:
 	{
 		this->display_attenuation = attenuation;
 		this->display_offset = offset;
+	}
+	// The inverse: a displayed voltage (the trigger level) as volts at the input
+	double InputVolts(double displayed) const
+	{
+		return (displayed - display_offset) * display_attenuation;
 	}
 	int GetDataSize()
 	{
@@ -1046,7 +790,6 @@ private:
 	double time_step = 0;
 	std::vector<double> time = {};
 	std::vector<double> data = {};
-	std::vector<double> extended_data = {};
 	std::vector<double> periodic_data = {}; // i create this vector to just contain n periods
 	// eye diagram (see GetEyeDiagram): shared time base + overlaid sweeps
 	std::vector<double> eye_time = {};
@@ -1055,12 +798,7 @@ private:
 	int channel;
 	int filter_mode = 0;
 	double delay_s = 0;
-	bool trigger_on = true;
-	double trigger_timeout = 0.2; // seconds
-	bool trigger_found = false; // set by GetTriggerTime
-	double trigger_time_since_ext_start = 0; // seconds, relative to start of extended_data vector
-	double trigger_time_plot = 0; // seconds, time that trigger shows on plot
-	double extended_data_sample_rate_hz = 0;
+	double eye_extra_time = 0.2; // seconds
 	int max_plot_samples = 2048;
 	double max_sample_rate = 375000;
 	// spectrum analyser
@@ -1094,11 +832,6 @@ private:
 	
 	// osc control parameters
 	bool paused = false;
-	// Plot-time of the newest sample in the capture record, maintained by
-	// SetData every frame. While paused it maps the (frozen) record onto the
-	// time axis so panning left of it reads progressively older samples —
-	// the Qt app's "inspect the whole buffer while paused" behaviour.
-	double pause_anchor = 0;
 	// display transform (probe attenuation divisor + additive volt offset),
 	// see SetDisplayTransform
 	double display_attenuation = 1.0;
@@ -1113,44 +846,6 @@ private:
 		{
 			s = s / display_attenuation + display_offset;
 		}
-	}
-	// Free-run paused view: fetch the [lo, hi] slice of the frozen record
-	// that intersects the current time axis. pause_anchor marks the newest
-	// frozen sample, so the fetch delay grows as the user pans left, and the
-	// sample rate follows the zoom — full detail anywhere in the ~10 s
-	// record (Qt: isoBuffer readBuffer(window, ..., delay) while paused).
-	void SetFrozenRecordData()
-	{
-		double sample_rate_hz = extended_data_sample_rate_hz;
-		double sps = librador_get_samples_per_second();
-		double hi = std::min(time_max, pause_anchor);
-		// The record only reaches this far back; requests beyond it would
-		// wrap around librador's circular buffer
-		double lo = std::max(time_min, pause_anchor - (sps > 0 ? NUM_SAMPLES_PER_CHANNEL / sps : 0));
-		if (sample_rate_hz <= 0 || sps <= 0 || hi <= lo)
-		{
-			data = {};
-			time = {};
-			return;
-		}
-		std::vector<double>* fetched = librador_get_analog_data_by_rate(
-		    channel, hi - lo, sample_rate_hz, pause_anchor - hi, filter_mode);
-		if (fetched)
-		{
-			data = *fetched;
-			std::reverse(data.begin(), data.end());
-			ApplyDisplayTransform(data);
-		}
-		else
-		{
-			data = {};
-		}
-		this->time_step = 1 / sample_rate_hz;
-		double step = this->time_step;
-		time.resize(data.size());
-		std::generate(time.begin(), time.end(),
-		    [n = 0, &step, &lo]() mutable
-		    { return n++ * step + lo; });
 	}
 	double CalculateSampleRate()
 	{

@@ -424,9 +424,8 @@ public:
 					}
 				}
 
-				// Sweeps are aligned by the existing trigger machinery
-				// (OscData::GetEyeDiagram reuses the GetTriggerTime crossing
-				// search), so the eye only exists while the trigger is on.
+				// Sweeps are aligned on librador's trigger edges, so the eye
+				// only exists while the trigger is on.
 				// The sweeps always show OSC1 (Qt's eye is CH1-only); the
 				// edge type follows the trigger combo.
 				int eye_count = 0;
@@ -434,9 +433,10 @@ public:
 				{
 					constants::TriggerType eye_trigger_type
 					    = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).trigger_type;
-					eye_count = OSC1Data->GetEyeDiagram(eye_trigger_type,
-					    osc_control->TriggerLevel.getValue(),
-					    osc_control->TriggerHysteresis, osc_control->EyeTraces);
+					eye_count = OSC1Data->GetEyeDiagram(
+					    eye_trigger_type != constants::TriggerType::FALLING_EDGE,
+					    OSC1Data->InputVolts(osc_control->TriggerLevel.getValue()),
+					    osc_control->EyeTraces);
 				}
 				const std::vector<double>& eye_time = OSC1Data->EyeTime();
 				const std::vector<std::vector<double>>& eye_traces = OSC1Data->EyeTraces();
@@ -1600,44 +1600,32 @@ public:
 		// trigger and analysis all see displayed volts (Qt isodriver parity)
 		OSC1Data->SetDisplayTransform(osc_control->getAttenuationCH1(), osc_control->OffsetCH1);
 		OSC2Data->SetDisplayTransform(osc_control->getAttenuationCH2(), osc_control->OffsetCH2);
-		// sets the time that the trigger on the plot will trigger (basically the time where the trigger marker on the plot is; defaults at 0)
-		OSC1Data->SetTriggerTimePlot(trigger_time_plot);
-		OSC2Data->SetTriggerTimePlot(trigger_time_plot);
-		// sets the entire vector which will be used to plot (including part cut off due to trigger)
-		OSC1Data->SetExtendedData();
-		OSC2Data->SetExtendedData();
+		// librador finds the trigger and settles which samples are on the time
+		// axis, for both channels at once. Channel, edge and level are sent
+		// every frame; the level is displayed volts, librador's is at the input.
 		constants::Channel trigger_channel = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).channel;
 		constants::TriggerType trigger_type = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).trigger_type;
-		// calculates the time that the trigger occurs in the extended_data vector depending on which channel is triggering
-		double trigger_time = 0;
-		// sets trigger variable for each osc (this is a bit hacky but whatever)
-		OSC1Data->SetTriggerOn(osc_control->Trigger);
-		OSC2Data->SetTriggerOn(osc_control->Trigger);
-		OscData* trigger_data = nullptr;
-		if (trigger_channel == constants::Channel::OSC1)
-			trigger_data = OSC1Data;
-		if (trigger_channel == constants::Channel::OSC2)
-			trigger_data = OSC2Data;
-		if (trigger_data)
+		const OscData* trigger_data = trigger_channel == constants::Channel::OSC2 ? OSC2Data : OSC1Data;
+		librador_view_trigger trigger;
+		trigger.channel = osc_control->Trigger ? trigger_data->GetChannel() : 0;
+		trigger.rising = trigger_type != constants::TriggerType::FALLING_EDGE;
+		trigger.level_v = trigger_data->InputVolts(osc_control->TriggerLevel.getValue());
+		trigger.single_shot = osc_control->SingleShot;
+		librador_set_view_trigger(&trigger);
+		librador_view_request axis;
+		axis.t_min = OSC1Data->GetTimeMin();
+		axis.t_max = OSC1Data->GetTimeMax();
+		axis.t_trigger = trigger_time_plot;
+		axis.t_newest = axis.t_max; // free-running, the newest sample is at the right edge
+		librador_view view;
+		// Single shot (Qt isoDriver: singleShotEnabled && triggerDelay != 0
+		// ticks the pause boxes): librador has stopped the scope.
+		if (librador_update_view(&axis, &view) == 0 && view.shot)
 		{
-			trigger_time = trigger_data->GetTriggerTime(osc_control->Trigger, trigger_type,
-				osc_control->TriggerLevel.getValue(), osc_control->TriggerHysteresis);
-			// Single shot (Qt isoDriver: singleShotEnabled && triggerDelay != 0
-			// ticks the pause boxes): the first running frame that finds a
-			// crossing stops the scope. The record is frozen here rather than
-			// by the Run/Stop sync at the top of the next frame, so it ends as
-			// close as possible to the samples this crossing was found in.
-			if (osc_control->Trigger && osc_control->SingleShot && !osc_control->Paused
-				&& trigger_data->TriggerFound())
-			{
-				osc_control->Paused = true;
-				librador_set_paused(1, true);
-				librador_set_paused(2, true);
-			}
+			osc_control->Paused = true;
+			OSC1Data->SetPaused(true);
+			OSC2Data->SetPaused(true);
 		}
-		// sets the trigger time for both oscs
-		OSC1Data->SetTriggerTime(trigger_time);
-		OSC2Data->SetTriggerTime(trigger_time);
 		// sets the data vector that will be plotted
 		OSC1Data->SetData();
 		OSC2Data->SetData();
