@@ -48,6 +48,9 @@ LIBRADORSHARED_EXPORT int librador_get_active_transport();
 LIBRADORSHARED_EXPORT int librador_get_frame_stats(uint64_t* frames_ok,
     uint64_t* frames_bad_checksum, uint64_t* frames_dropped, uint64_t* frames_unvalidated);
 LIBRADORSHARED_EXPORT int librador_reset_frame_stats();
+// True after 2000 distinct frame reports without acquisition DMA progress.
+// Starting a stream clears this independently of the frame statistics.
+LIBRADORSHARED_EXPORT bool librador_acquisition_stalled();
 // On-device calibration storage (EEPROM; firmware >= 0x000A).  Values use
 // the same semantics as librador_set_channel_calibration /
 // librador_set_psu_calibration_offset.  A DFU chip erase wipes EEPROM, so
