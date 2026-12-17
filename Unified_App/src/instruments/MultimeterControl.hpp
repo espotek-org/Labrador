@@ -2,6 +2,7 @@
 #include "ControlWidget.hpp"
 #include "InputsControl.hpp"
 #include "librador.h"
+#include "state/Board.h"
 #include "util.h"
 #include <algorithm>
 #include <cmath>
@@ -23,16 +24,17 @@ class MultimeterControl : public ControlWidget
 {
 public:
 	// Values match the Qt multimeterType_enum (isodriver.h)
-	enum class MeterMode : int
-	{
-		V = 0,
-		I = 1,
-		R = 2,
-		C = 3,
-	};
+	using MeterMode = MeterState::Mode;
 
-	MultimeterControl(std::string label, ImVec2 size, const float* accentColour)
+	MultimeterControl(std::string label, ImVec2 size, const float* accentColour, InstrumentState& state, const Board& board)
 	    : ControlWidget(label, size, accentColour)
+	    , state(state)
+	    , board(board)
+	    , meter_mode(state.meter.mode)
+	    , range_sel(state.meter.range)
+	    , series_resistance(state.meter.series_ohms)
+	    , rsource_idx(state.meter.source)
+	    , paused(state.ch[0].paused)
 	{}
 
 	/// <summary>
@@ -170,7 +172,7 @@ public:
 		}
 
 		// Pause freezes the mode-7 buffer (readings hold their last value)
-		ImGui::Checkbox("Pause##mm", &paused_request);
+		ImGui::Checkbox("Pause##mm", &paused);
 
 		// Primary readout
 		ImGui::Dummy(ImVec2(0.0f, 5.0f));
@@ -218,17 +220,7 @@ public:
 		if (!active)
 		{
 			// Qt's rSource(255) path re-enables the SG/PSU panels without
-			// touching their outputs, so there is no drive signal to undo —
-			// but release our pause hold so the scope's CH1 is not frozen
-			if (was_active && paused_applied)
-			{
-				paused_applied = false;
-				paused_request = false;
-				if (librador_set_paused(1, false))
-				{
-					return false; // board vanished mid-switch
-				}
-			}
+			// touching their outputs, so there is no drive signal to undo
 			was_active = false;
 			return true;
 		}
@@ -244,32 +236,18 @@ public:
 			estimated_resistance = 0.0;
 		}
 
-		// Push the pause state on change only
-		if (paused_request != paused_applied)
-		{
-			int error = librador_set_paused(1, paused_request);
-			if (error)
-			{
-#ifndef NDEBUG
-				printf("librador_set_paused FAILED with error code %d\n", error);
-#endif
-				return false;
-			}
-			paused_applied = paused_request;
-		}
-
 		// Source-signal upkeep (Qt MainWindow::rSourceIndexChanged +
 		// isoDriver::setMultimeterType):
 		//   R + SG source → CH2 held at 3 V DC (Qt loads DC.tlw, amplitude 3)
 		//   C             → CH2 4 Hz 0-3 V square (charge/discharge drive)
 		//   V / I / R + PSU source → nothing of ours to send (see the PSU
 		//   hint in renderControl)
-		// Note: the SG widget only re-sends CH2 when the user touches it, so
+		// Note: Board only re-sends CH2 when the user changes it, so
 		// this holds until then — proper CH2-sharing arbitration is the later
 		// "rSource 253/254/255" milestone (docs/PLAN.md).
-		if (inputs->modeChangedThisFrame())
+		if (board.inputChanged())
 		{
-			drive_dirty = true;
+			drive_dirty = true; // Board has just sent SG2's own settings with it
 		}
 		if (drive_dirty && librador_iso_thread_is_active())
 		{
@@ -569,17 +547,19 @@ private:
 	InputsControl* inputs = nullptr;
 
 	// UI state
-	MeterMode meter_mode = MeterMode::V;
-	int range_sel[4] = { RangeAuto, RangeAuto, RangeAuto, RangeAuto };
+	InstrumentState& state;
+	const Board& board;
+	MeterMode& meter_mode;
+	int (&range_sel)[4];
 	// Qt's multimeterResistanceSelect defaults to 0 Ohm, which reads "inf" in
-	// current mode until the user types their shunt in — start somewhere sane
-	double series_resistance = 100.0;
-	int rsource_idx = 0; // 0 = SG CH2, 1 = PSU (isoDriver multimeterRsource)
-	bool paused_request = false;
+	// current mode until the user types their shunt in: MeterState starts it
+	// somewhere sane
+	double& series_resistance;
+	int& rsource_idx; // 0 = SG CH2, 1 = PSU (isoDriver multimeterRsource)
+	bool& paused;     // CH1's, which the meter reads
 
 	// Hardware-facing latches
 	bool was_active = false;
-	bool paused_applied = false;
 	bool drive_dirty = false;
 
 	// Published readings (refreshed at the Qt LCD cadence)

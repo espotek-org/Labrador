@@ -620,7 +620,11 @@ class Suite
         const librador_view_trigger off;
         librador_set_view_trigger(&off);
         for (int ch = 1; ch <= 2; ch++)
-            librador_set_virtual_transform_settings(ch, o1buffer::virtual_transform_settings{});
+        {
+            const librador_view_transform plain;
+            librador_set_view_transform(ch, &plain);
+            librador_set_paused(ch, false);
+        }
     }
     struct ViewGuard
     {
@@ -640,13 +644,8 @@ class Suite
     // The hw.pause tests' trigger: rising through VIEW_TRIGGER_V on `ch`.
     static void setViewTrigger(int ch, bool single_shot) { setViewTrigger(ch, true, VIEW_TRIGGER_V, single_shot); }
 
-    // The "||" box of the Virtual Transforms tile, which sends the input's whole settings.
-    static void setPauseBox(int ch, bool paused)
-    {
-        o1buffer::virtual_transform_settings s;
-        s.is_paused = paused;
-        librador_set_virtual_transform_settings(ch, s);
-    }
+    // A pause of one input alone, which the mobile layout has a box for.
+    static void setPauseBox(int ch, bool paused) { librador_set_paused(ch, paused); }
 
     static std::string pausedText()
     {

@@ -21,29 +21,14 @@
 class LogicDecodeControl : public ControlWidget
 {
 public:
-	// Freeze the decode consoles: while set, controlLab stops polling the
-	// digital stream (so librador's decoders stop consuming) and no new text
-	// is appended. Settings changes still apply immediately on resume.
-	bool Paused = false;
-
-	LogicDecodeControl(std::string label, ImVec2 size, const float* accentColour)
+	LogicDecodeControl(std::string label, ImVec2 size, const float* accentColour, InstrumentState& state)
 	    : ControlWidget(label, size, accentColour)
+	    , decode(state.decode)
 	{}
 
 	void SetInputs(InputsControl* inputs)
 	{
 		this->inputs = inputs;
-	}
-
-	// Force decode settings to be resent on the next controlLab (used after
-	// reconnect, mirrors InputsControl::markDirty)
-	void markDirty()
-	{
-		for (ChannelDecode& state : ch_state)
-		{
-			state.applied_baud_idx = -1;
-		}
-		applied_i2c_decoding = -1;
 	}
 
 	/// <summary>
@@ -66,9 +51,9 @@ public:
 		// Pause: freeze the consoles without touching the device mode
 		ImGui::Text("Pause");
 		ImGui::SameLine();
-		ToggleSwitch((getLabel() + "_pause").c_str(), &Paused,
+		ToggleSwitch((getLabel() + "_pause").c_str(), &decode.paused,
 		    colourConvert(constants::GEN_ACCENT));
-		if (Paused)
+		if (decode.paused)
 		{
 			ImGui::SameLine();
 			ImGui::TextColored(constants::GRAY_TEXT, "decode frozen");
@@ -80,21 +65,17 @@ public:
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
 		if (ImGui::BeginCombo(
-		        "##ld_protocol", protocol_sel == Protocol::I2C ? "I2C" : "UART"))
+		        "##ld_protocol", decode.i2c ? "I2C" : "UART"))
 		{
-			if (ImGui::Selectable("UART", protocol_sel == Protocol::UART))
+			if (ImGui::Selectable("UART", !decode.i2c))
 			{
-				protocol_sel = Protocol::UART;
+				decode.i2c = false;
 			}
 			bool i2c_allowed = logic[0] && logic[1];
 			ImGui::BeginDisabled(!i2c_allowed);
-			if (ImGui::Selectable("I2C", protocol_sel == Protocol::I2C))
+			if (ImGui::Selectable("I2C", decode.i2c))
 			{
-				protocol_sel = Protocol::I2C;
-				// I2C owns both channels — UART decode cannot run alongside it
-				// (Brent's i2c_allowed condition)
-				ch_state[0].decode_on = false;
-				ch_state[1].decode_on = false;
+				decode.i2c = true; // Board stops the UART decoders: it owns both channels
 			}
 			ImGui::EndDisabled();
 			if (!i2c_allowed && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -104,7 +85,7 @@ public:
 			ImGui::EndCombo();
 		}
 
-		if (protocol_sel == Protocol::UART)
+		if (!decode.i2c)
 		{
 			for (int ch = 1; ch <= 2; ch++)
 			{
@@ -138,47 +119,10 @@ public:
 		}
 		bool logic[2] = { inputs->channelIsLogic(1), inputs->channelIsLogic(2) };
 
-		// Mode arbitration (mirrors Brent's logicDecodeUI::update()): drop any
-		// decode selection the current device mode can no longer support
-		if (protocol_sel == Protocol::I2C && !(logic[0] && logic[1]))
-		{
-			protocol_sel = Protocol::UART;
-		}
-		for (int ch = 1; ch <= 2; ch++)
-		{
-			ChannelDecode& state = ch_state[ch - 1];
-			if (state.decode_on && (!logic[ch - 1] || protocol_sel != Protocol::UART))
-			{
-				state.decode_on = false;
-			}
-			// Push UART settings whenever they differ from what librador holds
-			if (state.decode_on != state.applied_decode_on
-			    || state.baud_idx != state.applied_baud_idx
-			    || state.parity_idx != state.applied_parity_idx
-			    || state.char_mode_idx != state.applied_char_mode_idx)
-			{
-				UartSettings settings;
-				settings.decode_on = state.decode_on;
-				settings.baudRate = static_cast<double>(baud_rates[state.baud_idx]);
-				settings.parity = parities[state.parity_idx];
-				settings.mode = char_modes[state.char_mode_idx];
-				librador_set_uart_decode_settings(ch, settings);
-				state.applied_decode_on = state.decode_on;
-				state.applied_baud_idx = state.baud_idx;
-				state.applied_parity_idx = state.parity_idx;
-				state.applied_char_mode_idx = state.char_mode_idx;
-			}
-		}
-		int want_i2c = (protocol_sel == Protocol::I2C) ? 1 : 0;
-		if (want_i2c != applied_i2c_decoding)
-		{
-			librador_set_i2c_is_decoding(want_i2c == 1);
-			applied_i2c_decoding = want_i2c;
-		}
-
-		// Paused: settings above still apply, but stop driving the decoders
+		// Board pushes the settings and drops any the input mode can't support.
+		// Paused: the settings still apply, but stop driving the decoders
 		// (no polling = librador consumes no bits) and collecting output.
-		if (Paused)
+		if (decode.paused)
 		{
 			return true;
 		}
@@ -191,7 +135,7 @@ public:
 		bool ok = true;
 		for (int ch = 1; ch <= 2; ch++)
 		{
-			if (!logic[ch - 1] || !(ch_state[ch - 1].decode_on || want_i2c == 1))
+			if (!logic[ch - 1] || !(decode.uart[ch - 1].on || decode.i2c))
 			{
 				continue;
 			}
@@ -211,7 +155,7 @@ public:
 		for (int ch = 1; ch <= 2; ch++)
 		{
 			ChannelDecode& state = ch_state[ch - 1];
-			if (!state.decode_on)
+			if (!decode.uart[ch - 1].on)
 			{
 				continue;
 			}
@@ -223,7 +167,7 @@ public:
 				AppendNewOutput(decoded, state.last_fetch, state.console);
 			}
 		}
-		if (want_i2c == 1)
+		if (decode.i2c)
 		{
 			char* decoded = librador_get_i2c_string();
 			if (decoded != nullptr)
@@ -235,26 +179,10 @@ public:
 	}
 
 private:
-	enum class Protocol
-	{
-		UART,
-		I2C
-	};
-
-	// Per-channel UART decode state (index 0 = CH1, 1 = CH2)
 	struct ChannelDecode
 	{
-		bool decode_on = false;
-		int baud_idx = 0;      // 300 baud, mirrors Brent's default
-		int parity_idx = 0;    // UartParity::None
-		int char_mode_idx = 0; // 0 = ASCII (8-bit), 1 = Baudot (ITA2 5-bit)
-		bool hex_display = false; // widget-side, ASCII mode only
 		bool parity_ok = true; // last parity check reported by librador
 		// Settings last pushed to librador (applied_baud_idx = -1 forces a push)
-		bool applied_decode_on = false;
-		int applied_baud_idx = -1;
-		int applied_parity_idx = -1;
-		int applied_char_mode_idx = -1;
 		// Console scrollback (bounded to console_max_bytes)
 		std::string console;
 		std::string last_fetch;
@@ -295,41 +223,43 @@ private:
 	void renderUartChannel(int ch)
 	{
 		ChannelDecode& state = ch_state[ch - 1];
+		UartDecodeState& uart = decode.uart[ch - 1];
 		ImGui::PushID(ch);
 		ImGui::SeparatorText(ch == 1 ? "CH1 UART" : "CH2 UART");
-		ImGui::Checkbox("Decode", &state.decode_on);
+		ImGui::Checkbox("Decode", &uart.on);
 		ImGui::SameLine();
 		// Hex is a widget-side rendering of the raw bytes — meaningless for
 		// Baudot, where librador already maps ITA2 symbols to characters
-		bool baudot = state.char_mode_idx == 1;
+		bool baudot = uart.baudot;
 		ImGui::BeginDisabled(baudot);
-		ImGui::Checkbox("Hex", &state.hex_display);
+		ImGui::Checkbox("Hex", &uart.hex);
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 		ImGui::Text("Chars");
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
-		ImGui::Combo("##chars", &state.char_mode_idx, char_mode_labels,
-		    IM_ARRAYSIZE(char_mode_labels));
+		int chars = uart.baudot ? 1 : 0;
+		if (ImGui::Combo("##chars", &chars, char_mode_labels, IM_ARRAYSIZE(char_mode_labels)))
+			uart.baudot = chars == 1;
 
 		ImGui::Text("Baud");
 		ImGui::SameLine();
 		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
-		ImGui::Combo("##baud", &state.baud_idx, baud_rate_labels,
+		ImGui::Combo("##baud", &uart.baud_idx, baud_rate_labels,
 		    IM_ARRAYSIZE(baud_rate_labels));
 		ImGui::SameLine();
 		ImGui::Text("Parity");
 		ImGui::SameLine();
 		// Parity selector turns red while librador reports failing parity
 		// checks (Brent's draw_grabber)
-		bool parity_bad = state.decode_on && !state.parity_ok;
+		bool parity_bad = uart.on && !state.parity_ok;
 		if (parity_bad)
 		{
 			ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 0, 0, 255));
 		}
 		ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
 		ImGui::Combo(
-		    "##parity", &state.parity_idx, parity_labels, IM_ARRAYSIZE(parity_labels));
+		    "##parity", &uart.parity_idx, parity_labels, IM_ARRAYSIZE(parity_labels));
 		if (parity_bad)
 		{
 			ImGui::PopStyleColor();
@@ -337,9 +267,9 @@ private:
 			ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "parity error");
 		}
 
-		if (state.decode_on)
+		if (uart.on)
 		{
-			renderConsole("##uart_console", DisplayText(state), state.console);
+			renderConsole("##uart_console", DisplayText(state, uart), state.console);
 		}
 		ImGui::PopID();
 	}
@@ -389,9 +319,9 @@ private:
 	/// decoded characters itself. Hex applies to ASCII mode only — in Baudot
 	/// mode librador emits already-translated ITA2 characters.
 	/// </summary>
-	const std::string& DisplayText(ChannelDecode& state)
+	const std::string& DisplayText(ChannelDecode& state, const UartDecodeState& uart)
 	{
-		if (!state.hex_display || state.char_mode_idx != 0)
+		if (!uart.hex || uart.baudot)
 		{
 			return state.console;
 		}
@@ -408,24 +338,17 @@ private:
 	}
 
 	InputsControl* inputs = nullptr;
-	Protocol protocol_sel = Protocol::UART;
-	int applied_i2c_decoding = -1; // -1 unknown (forces a push), 0 off, 1 on
+	DecodeState& decode;
 	ChannelDecode ch_state[2];
 	std::string i2c_console;
 	std::string i2c_last_fetch;
 
 	// Qt preset baud list (also Brent's)
-	static constexpr int baud_rates[12] = { 300, 600, 1200, 2400, 4800, 9600,
-		14400, 19200, 28800, 38400, 57600, 115200 };
 	static constexpr const char* baud_rate_labels[12] = { "300", "600", "1200",
 		"2400", "4800", "9600", "14400", "19200", "28800", "38400", "57600",
 		"115200" };
-	static constexpr UartParity parities[3] = { UartParity::None,
-		UartParity::Even, UartParity::Odd };
 	static constexpr const char* parity_labels[3] = { "None", "Even", "Odd" };
 	// Character coding (UartSettings::mode): 8-bit ASCII or 5-bit ITA2 telex
-	static constexpr UartMode char_modes[2] = { UartMode::Standard8Bit,
-		UartMode::Baudot };
 	static constexpr const char* char_mode_labels[2] = { "ASCII", "Baudot" };
 
 	static constexpr size_t console_max_bytes = 16384; // scrollback bound

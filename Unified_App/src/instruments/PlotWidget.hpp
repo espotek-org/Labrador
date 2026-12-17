@@ -27,7 +27,6 @@ using Clock = std::chrono::steady_clock;
 class PlotWidget : public ControlWidget
 {
 public:
-	int currentLabOscGain = 4;
 	double time_of_last_gain_update = 0;
 	bool SpectrumAcquisitionExists = false;
 
@@ -63,7 +62,6 @@ public:
 	    , size(size)
 	    , osc_control(osc_control)
 	{
-		librador_set_oscilloscope_gain(1<<currentLabOscGain);
 		ImPlot::GetInputMap().Fit = -1; // Disable double-click to fit so that it doesn't conflict with double-click to reset
 	}
 
@@ -187,7 +185,7 @@ public:
 			plot_size_network = ImVec2(region_size.x, per_plot_height);
 			plot_size_network_magnitude = plot_size_network;
 
-			if (analysis_tools_widget->NA.PhaseOn) {
+			if (analysis_tools_widget->network.PhaseOn) {
 				// Split horizontally: magnitude on the left, phase on the right
 				plot_size_network_magnitude.x *= 0.5f;
 				plot_size_network_phase = plot_size_network_magnitude;
@@ -432,10 +430,10 @@ public:
 				if (osc_control->Trigger)
 				{
 					constants::TriggerType eye_trigger_type
-					    = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).trigger_type;
+					    = maps::ComboItemToChannelTriggerPair.at(osc_control->triggerType()).trigger_type;
 					eye_count = OSC1Data->GetEyeDiagram(
 					    eye_trigger_type != constants::TriggerType::FALLING_EDGE,
-					    OSC1Data->InputVolts(osc_control->TriggerLevel.getValue()),
+					    osc_control->TriggerLevel.getValue(),
 					    osc_control->EyeTraces);
 				}
 				const std::vector<double>& eye_time = OSC1Data->EyeTime();
@@ -744,9 +742,9 @@ public:
 		// --- Spectrum Analyser ---
 		// Always-run acquisition (independent of visibility/tab)
 		if (analysis_tools_widget->SA.Acquire) {
-			const int   sr = analysis_tools_widget->SA.SampleRatesValues[analysis_tools_widget->SA.SampleRatesComboCurrentItem];
-			const float tw = analysis_tools_widget->SA.TimeWindow;
-			const int   widx = analysis_tools_widget->SA.WindowComboCurrentItem;
+			const int   sr = analysis_tools_widget->SA.SampleRatesValues[analysis_tools_widget->spectrum.SampleRatesComboCurrentItem];
+			const float tw = analysis_tools_widget->spectrum.TimeWindow;
+			const int   widx = analysis_tools_widget->spectrum.WindowComboCurrentItem;
 
 			OSC1Data->PerformSpectrumAnalysis(sr, tw, widx);
 			OSC2Data->PerformSpectrumAnalysis(sr, tw, widx);
@@ -761,7 +759,7 @@ public:
 		std::vector<double>* mag2 = nullptr;
 		AxisLimitRanges magnitude_range = magnitude_db_range;
 
-		switch (analysis_tools_widget->SA.UnitsComboCurrentItem) {
+		switch (analysis_tools_widget->spectrum.UnitsComboCurrentItem) {
 		default:
 		case 0: // dBm
 			mag1 = OSC1Data->GetSpectrumMagdBm_p();
@@ -846,9 +844,9 @@ public:
 				// State remembered for re-decimation / refit
 				static double last_x_min = init_freq_range_lower;
 				static double last_x_max = init_freq_range_upper;
-				static int    prev_units = analysis_tools_widget->SA.UnitsComboCurrentItem;
-				static bool   prev_disp1 = analysis_tools_widget->SA.DisplayOSC1;
-				static bool   prev_disp2 = analysis_tools_widget->SA.DisplayOSC2;
+				static int    prev_units = analysis_tools_widget->spectrum.UnitsComboCurrentItem;
+				static bool   prev_disp1 = analysis_tools_widget->spectrum.DisplayOSC1;
+				static bool   prev_disp2 = analysis_tools_widget->spectrum.DisplayOSC2;
 				static size_t prev_n1 = 0, prev_n2 = 0;
 				static double prev_f1_last = 0.0, prev_f2_last = 0.0;
 				static bool   first_plot = true;
@@ -864,7 +862,7 @@ public:
 					ImPlot::SetupAxisFormat(ImAxis_X1, MetricFormatter, (void*)"Hz");
 
 					// --- Y-axis formatting & label ---
-					const int unit = analysis_tools_widget->SA.UnitsComboCurrentItem;
+					const int unit = analysis_tools_widget->spectrum.UnitsComboCurrentItem;
 					const char* y_label =
 						(unit == 0) ? "Magnitude (dBm)" :
 						(unit == 1) ? "Magnitude (dBV)" :
@@ -890,7 +888,7 @@ public:
 						analysis_tools_widget->SA.Autofit ||
 						analysis_tools_widget->SA.Acquire ||
 						data_changed ||
-						prev_units != analysis_tools_widget->SA.UnitsComboCurrentItem) {
+						prev_units != analysis_tools_widget->spectrum.UnitsComboCurrentItem) {
 						ImPlot::SetupAxesLimits(combined_xmin, combined_xmax,
 							combined_ymin, combined_ymax,
 							ImGuiCond_Always);
@@ -921,9 +919,9 @@ public:
 					const bool must_redecimate =
 						analysis_tools_widget->SA.Autofit ||
 						analysis_tools_widget->SA.Acquire ||
-						(prev_units != analysis_tools_widget->SA.UnitsComboCurrentItem) ||
-						(prev_disp1 != analysis_tools_widget->SA.DisplayOSC1) ||
-						(prev_disp2 != analysis_tools_widget->SA.DisplayOSC2) ||
+						(prev_units != analysis_tools_widget->spectrum.UnitsComboCurrentItem) ||
+						(prev_disp1 != analysis_tools_widget->spectrum.DisplayOSC1) ||
+						(prev_disp2 != analysis_tools_widget->spectrum.DisplayOSC2) ||
 						(last_x_min != ImPlot::GetPlotLimits().X.Min) ||
 						(last_x_max != ImPlot::GetPlotLimits().X.Max) ||
 						data_changed;
@@ -941,9 +939,9 @@ public:
 
 						last_x_min = ImPlot::GetPlotLimits().X.Min;
 						last_x_max = ImPlot::GetPlotLimits().X.Max;
-						prev_units = analysis_tools_widget->SA.UnitsComboCurrentItem;
-						prev_disp1 = analysis_tools_widget->SA.DisplayOSC1;
-						prev_disp2 = analysis_tools_widget->SA.DisplayOSC2;
+						prev_units = analysis_tools_widget->spectrum.UnitsComboCurrentItem;
+						prev_disp1 = analysis_tools_widget->spectrum.DisplayOSC1;
+						prev_disp2 = analysis_tools_widget->spectrum.DisplayOSC2;
 						prev_n1 = has1 ? f1->size() : 0;
 						prev_n2 = has2 ? f2->size() : 0;
 						prev_f1_last = has1 ? f1->back() : 0.0;
@@ -951,14 +949,14 @@ public:
 					}
 
 					// Plot enabled channels
-					if (analysis_tools_widget->SA.DisplayOSC1 && !spectrum_plot_data_osc1.x.empty()) {
+					if (analysis_tools_widget->spectrum.DisplayOSC1 && !spectrum_plot_data_osc1.x.empty()) {
 						ImPlot::PlotLine("##SpectrumOSC1",
 							spectrum_plot_data_osc1.x.data(),
 							spectrum_plot_data_osc1.y.data(),
 							(int)spectrum_plot_data_osc1.y.size(),
 							ImPlotSpec(ImPlotProp_LineWeight, 2.5f, ImPlotProp_LineColor, analysis_tools_widget->OSC1Colour.Value));
 					}
-					if (analysis_tools_widget->SA.DisplayOSC2 && !spectrum_plot_data_osc2.x.empty()) {
+					if (analysis_tools_widget->spectrum.DisplayOSC2 && !spectrum_plot_data_osc2.x.empty()) {
 						ImPlot::PlotLine("##SpectrumOSC2",
 							spectrum_plot_data_osc2.x.data(),
 							spectrum_plot_data_osc2.y.data(),
@@ -999,11 +997,11 @@ public:
 		static double network_constraint_mag_upper = magnitude_db_range.constraint_upper;
 
 		// (fixed) track NA units, not SA units
-		static int Previous_NAC_UnitsComboCurrentItem = analysis_tools_widget->NA.UnitsComboCurrentItem;
+		static int Previous_NAC_UnitsComboCurrentItem = analysis_tools_widget->network.UnitsComboCurrentItem;
 
 		if (na != nullptr) {
 			na_freq = na->freqs();      // Hz, must be > 0 for log scale
-			switch (analysis_tools_widget->NA.UnitsComboCurrentItem)
+			switch (analysis_tools_widget->network.UnitsComboCurrentItem)
 			{
 			case 0:
 				na_mag = na->mag_dB();
@@ -1031,14 +1029,14 @@ public:
 			if (ImPlot::BeginPlot("##NetworkAnalyser", plot_size_network_magnitude, network_base_plot_flags))
 			{
 				ImPlot::SetupAxisFormat(ImAxis_X1, MetricFormatter, (void*)"Hz");
-				switch (analysis_tools_widget->NA.UnitsComboCurrentItem)
+				switch (analysis_tools_widget->network.UnitsComboCurrentItem)
 				{
 				case 0: ImPlot::SetupAxisFormat(ImAxis_Y1, MetricFormatter, (void*)"dB"); break;
 				case 1: ImPlot::SetupAxisFormat(ImAxis_Y1, MetricFormatter, (void*)"V");   break;
 				}
 
 				if (analysis_tools_widget->NA.Autofit || na->running() || network_was_off ||
-					(Previous_NAC_UnitsComboCurrentItem != analysis_tools_widget->NA.UnitsComboCurrentItem))
+					(Previous_NAC_UnitsComboCurrentItem != analysis_tools_widget->network.UnitsComboCurrentItem))
 				{
 					if (!na_freq.empty() && !na_mag.empty()) {
 						double mag_max = *std::max_element(na_mag.begin(), na_mag.end());
@@ -1114,7 +1112,7 @@ public:
 			}
 
 			// --- Phase Plot (optional) -----------------------------------------------
-			if (analysis_tools_widget->NA.PhaseOn)
+			if (analysis_tools_widget->network.PhaseOn)
 			{
 				ImGui::SameLine();
 				if (ImPlot::BeginPlot("##NetworkAnalyserPhase", plot_size_network_phase, network_base_plot_flags))
@@ -1123,7 +1121,7 @@ public:
 					ImPlot::SetupAxisFormat(ImAxis_Y1, MetricFormatter, (void*)"rad");
 
 					if (analysis_tools_widget->NA.Autofit || na->running() || network_was_off ||
-						(Previous_NAC_UnitsComboCurrentItem != analysis_tools_widget->NA.UnitsComboCurrentItem))
+						(Previous_NAC_UnitsComboCurrentItem != analysis_tools_widget->network.UnitsComboCurrentItem))
 					{
 						if (!na_freq.empty() && !na_phase.empty()) {
 							double phase_max = *std::max_element(na_phase.begin(), na_phase.end());
@@ -1189,7 +1187,7 @@ public:
 			}
 
 			network_was_off = false;
-			Previous_NAC_UnitsComboCurrentItem = analysis_tools_widget->NA.UnitsComboCurrentItem;
+			Previous_NAC_UnitsComboCurrentItem = analysis_tools_widget->network.UnitsComboCurrentItem;
 		}
 		else
 		{
@@ -1582,47 +1580,27 @@ public:
 		analysis_tools_widget->OSC1Colour = colourConvert(constants::OSC1_ACCENT);
 		analysis_tools_widget->OSC2Colour = colourConvert(constants::OSC2_ACCENT);
 
-		// Run/Stop drives the device-side capture pause (Qt isoDriver
-		// pauseEnable parity): pausing makes librador snapshot its ~10 s
-		// o1buffer, so every fetch below reads a frozen record that the user
-		// can pan/zoom through in full detail. Compared against the lab's own
-		// state so it self-heals after reconnects.
-		if (librador_get_paused(1) != osc_control->Paused)
-		{
-			librador_set_paused(1, osc_control->Paused);
-			librador_set_paused(2, osc_control->Paused);
-		}
-		// sets whether the osc is paused or not (paused = inspect the frozen record)
-		OSC1Data->SetPaused(osc_control->Paused);
-		OSC2Data->SetPaused(osc_control->Paused);
-		// per-channel display transforms (probe attenuation + volt offset);
-		// applied inside OscData wherever librador data is fetched, so plot,
-		// trigger and analysis all see displayed volts (Qt isodriver parity)
-		OSC1Data->SetDisplayTransform(osc_control->getAttenuationCH1(), osc_control->OffsetCH1);
-		OSC2Data->SetDisplayTransform(osc_control->getAttenuationCH2(), osc_control->OffsetCH2);
-		// librador finds the trigger and settles which samples are on the time
-		// axis, for both channels at once. Channel, edge and level are sent
-		// every frame; the level is displayed volts, librador's is at the input.
-		constants::Channel trigger_channel = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).channel;
-		constants::TriggerType trigger_type = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).trigger_type;
-		const OscData* trigger_data = trigger_channel == constants::Channel::OSC2 ? OSC2Data : OSC1Data;
-		librador_view_trigger trigger;
-		trigger.channel = osc_control->Trigger ? trigger_data->GetChannel() : 0;
-		trigger.rising = trigger_type != constants::TriggerType::FALLING_EDGE;
-		trigger.level_v = trigger_data->InputVolts(osc_control->TriggerLevel.getValue());
-		trigger.single_shot = osc_control->SingleShot;
-		librador_set_view_trigger(&trigger);
+		// Paused, librador serves the ~10 s record it froze, so every fetch
+		// below reads that and the user can pan and zoom through it (Qt
+		// isoDriver pauseEnable parity).
+		OSC1Data->SetPaused(librador_get_paused(1));
+		OSC2Data->SetPaused(librador_get_paused(2));
+		InstrumentState& state = osc_control->state;
+		OSC1Data->SetDisplay(state.ch[0]);
+		OSC2Data->SetDisplay(state.ch[1]);
+		// librador finds the trigger (Board gave it the settings) and settles
+		// which samples are on the time axis, for both channels at once.
 		librador_view_request axis;
 		axis.t_min = OSC1Data->GetTimeMin();
 		axis.t_max = OSC1Data->GetTimeMax();
-		axis.t_trigger = trigger_time_plot;
+		axis.t_trigger = state.trigger.marker_s;
 		axis.t_newest = axis.t_max; // free-running, the newest sample is at the right edge
 		librador_view view;
 		// Single shot (Qt isoDriver: singleShotEnabled && triggerDelay != 0
 		// ticks the pause boxes): librador has stopped the scope.
 		if (librador_update_view(&axis, &view) == 0 && view.shot)
 		{
-			osc_control->Paused = true;
+			state.setPaused(true);
 			OSC1Data->SetPaused(true);
 			OSC2Data->SetPaused(true);
 		}
@@ -1638,32 +1616,17 @@ public:
 		// applies FFT to the raw_data vector
 		OSC1Data->ApplyFFT();
 		OSC2Data->ApplyFFT();
-		// auto sets gain to maximise resolution without clipping
-		AutoSetOscGain();
 		// auto sets trigger level
-		if (osc_control->AutoTriggerLevel)
+		if (state.trigger.auto_level)
 		{
-			AutoSetTriggerLevel(trigger_channel, trigger_type, &osc_control->TriggerLevel);
+			OscData* trigger_data = state.trigger.channel == 2 ? OSC2Data : OSC1Data;
+			state.trigger.level_v = trigger_data->GetAverage();
 		}
-	}
-	void AutoSetTriggerLevel(constants::Channel trigger_channel,
-	    constants::TriggerType trigger_type, SIValue* TriggerLevel)
-	{
-		double hysteresis_factor = 0.4;
-		OscData* OSCData_ptr;
-		if (trigger_channel == constants::Channel::OSC1)
-		{
-			OSCData_ptr = OSC1Data;
-		}
-		if (trigger_channel == constants::Channel::OSC2)
-		{
-			OSCData_ptr = OSC2Data;
-		}
-		TriggerLevel->setLevel(OSCData_ptr->GetAverage());
 	}
 	void DrawAndDragTriggers() {
 		ImDrawList* draw_list = ImPlot::GetPlotDrawList();
-		double trig_x = trigger_time_plot;
+		TriggerState& trigger = osc_control->state.trigger;
+		double trig_x = trigger.marker_s;
 		double trig_y = osc_control->TriggerLevel.getValue();
 
 		ImVec2 plot_min = ImPlot::GetPlotPos();
@@ -1675,8 +1638,8 @@ public:
 		ImGuiIO& io = ImGui::GetIO();
 
 		// trigger information
-		constants::Channel trigger_channel = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).channel;
-		constants::TriggerType trigger_type = maps::ComboItemToChannelTriggerPair.at(osc_control->TriggerTypeComboCurrentItem).trigger_type;
+		constants::Channel trigger_channel = maps::ComboItemToChannelTriggerPair.at(osc_control->triggerType()).channel;
+		constants::TriggerType trigger_type = maps::ComboItemToChannelTriggerPair.at(osc_control->triggerType()).trigger_type;
 
 		ImColor col_trig_col = trigger_channel == constants::Channel::OSC1 ? osc_control->OSC1Colour : osc_control->OSC2Colour;
 		if (!osc_control->Trigger)
@@ -1749,11 +1712,11 @@ public:
 			}
 			else if (hovered && lmb_clicked && ctrl_down)
 			{
-				ToggleTriggerTypeComboType(&osc_control->TriggerTypeComboCurrentItem);
+				trigger.rising = !trigger.rising;
 			}
 			else if (hovered && lmb_clicked && alt_down)
 			{
-				ToggleTriggerTypeComboChannel(&osc_control->TriggerTypeComboCurrentItem);
+				trigger.channel = 3 - trigger.channel;
 			}
 			else if (hovered && lmb_clicked && !drag.y) drag.x = true;
 
@@ -1825,11 +1788,11 @@ public:
 			}
 			else if (hovered && lmb_clicked && ctrl_down)
 			{
-				ToggleTriggerTypeComboType(&osc_control->TriggerTypeComboCurrentItem);
+				trigger.rising = !trigger.rising;
 			}
 			else if (hovered && lmb_clicked && alt_down)
 			{
-				ToggleTriggerTypeComboChannel(&osc_control->TriggerTypeComboCurrentItem);
+				trigger.channel = 3 - trigger.channel;
 			}
 			else if (hovered && lmb_clicked && !drag.x) drag.y = true;
 			if (drag.y && lmb_dragging) {
@@ -1844,7 +1807,7 @@ public:
 		}
 
 		// Write back
-		trigger_time_plot = trig_x;
+		trigger.marker_s = trig_x;
 		osc_control->TriggerLevel.setLevel(trig_y);
 
 		// Publish current drag state so BeginPlot can apply flags next frame
@@ -1913,64 +1876,6 @@ public:
 
 	
 
-	void AutoSetOscGain()
-	{
-		// The paused record holds raw ADC codes converted at read time with
-		// the current gain — a gain change would re-scale the frozen trace
-		// to the wrong voltages (Qt skips autoGain while properly paused)
-		if (osc_control->Paused)
-		{
-			return;
-		}
-		int frame = ImGui::GetFrameCount();
-		if (frame - last_update_frame < 5)
-		{
-			return;
-		}
-
-		int gainUpdate1 = 1;
-		int gainUpdate2 = 1;
-
-		// Check whether gain needs to increase or decrease
-		if (osc_control->DisplayCheckOSC1)
-		{
-			gainUpdate1 = GetChangeToGain(OSC1Data->GetMiniBuffer());
-		}
-		
-		if (osc_control->DisplayCheckOSC2)
-		{
-			gainUpdate2 = GetChangeToGain(OSC2Data->GetMiniBuffer());
-		}
-		if (osc_control->DisplayCheckOSC1 == false && osc_control->DisplayCheckOSC2 == false)
-		{
-			gainUpdate1 = 0;
-			gainUpdate2 = 0;
-		}
-
-		bool changed = false;
-		// Zoom out if either OSC data is clipping
-		if (gainUpdate1 == -1 || gainUpdate2 == -1)
-		{
-			changed = true;
-			currentLabOscGain--;
-		}
-		// Zoom in if both OSC datas are within threshold
-		else if (gainUpdate1 == 1 && gainUpdate2 == 1)
-		{
-			changed = true;
-			currentLabOscGain++;
-		}
-
-		if (changed)
-		{
-			librador_set_oscilloscope_gain(1 << currentLabOscGain);
-			last_update_frame = frame;
-#ifndef NDEBUG
-			printf("Frame: %03d, gain: %02d\n", frame, 1 << currentLabOscGain);
-#endif
-		}
-	}
-
 	void renderControl() override
 	{
 		return; // no control
@@ -1981,57 +1886,6 @@ public:
 		return false; // no control
 	}
 
-private:
-	const double adc_center = 3.3 / 2;
-	const double gain_scale = 0.35;
-	const double threshold_samples_frac = 0.1;
-	
-	int GetChangeToGain(
-	    std::vector<double> osc_data)
-	{
-		// Check whether gain needs to decrease (zoom out, prevent clipping of larger waveforms)
-		if (currentLabOscGain > 1)
-		{
-			const double offset = (1 << (6 - currentLabOscGain)) * gain_scale;
-			const double max_thresh = adc_center + offset;
-			const double min_thresh = adc_center - offset;
-
-			// counts number of values which we identify to potentially be clipping
-			int max_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [max_thresh](double x) { return x > max_thresh; });
-			int min_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [min_thresh](double x) { return x < min_thresh; });
-			if (max_count > threshold_samples_frac * osc_data.size()
-			    || min_count > threshold_samples_frac * osc_data.size())
-			{
-				return -1; // decrement gain
-			}
-		}
-		// Check if gain needs to increase (zoom in, for smaller waveforms)
-		if (currentLabOscGain < 6)
-		{
-			const double offset = (1 << (5 - currentLabOscGain)) * gain_scale;
-			const double max_thresh = adc_center + offset;
-			const double min_thresh = adc_center - offset;
-			const double grace = 0.2 * offset; // only apply to min game to prevent repetitive switching
-
-			// counts number of values outside of the thresholds of the smaller gain
-			int max_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [max_thresh, grace](double x) { return x > max_thresh - grace; });
-			int min_count = std::count_if(osc_data.begin(), osc_data.end(),
-			    [min_thresh, grace](double x) { return x < min_thresh + grace; });
-			if (max_count < threshold_samples_frac * osc_data.size()
-			    && min_count < threshold_samples_frac * osc_data.size())
-			{
-				return 1; // increment gain
-			}
-		}
-		
-		return 0; // no change
-
-	}
-
-	
 protected:
 	ImVec2 size;
 	bool paused = false;
@@ -2062,8 +1916,6 @@ protected:
 	double cursor1_y = -1000;
 	double cursor2_x = -1000;
 	double cursor2_y = -1000;
-	double trigger_time_plot = 0;
-	int last_update_frame = 10;
 	// Spectrum Stuff
 	double init_freq_range_lower = 1e-3;
 	double init_freq_range_upper = 375000. / 2;

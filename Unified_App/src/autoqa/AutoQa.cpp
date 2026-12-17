@@ -137,8 +137,9 @@ struct Shot
                    "the running signals (an 891 Hz sine and a 557 Hz square). " + plot + text + common;
         default:
             if (board)
-                plot = "The plot shows CH1's live 891 Hz sine between about 0.5 and 2.5 V as a smooth fast "
-                       "oscillation across the whole window (this layout starts with only CH1 enabled).";
+                plot = "The plot shows CH1's live 891 Hz sine between about 0.5 and 2.5 V and CH2's 557 Hz square, "
+                       "both as fast oscillations across the whole window: the settings are those of the layout "
+                       "shown before this one, with both channels on.";
             return "The mobile tile layout in the " + theme + " theme: the plot above a row of control tiles "
                    "(Inputs, Logic Dec., DAQ) whose controls all fit inside the window. " + plot + text + common;
         }
@@ -164,6 +165,8 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, true});
     shots.push_back({L::Tablet, "tablet", 1280, 720, 5, 1, 1.0f, true});
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, true});
+    // once more after the mobile layout, which is built differently from all the others
+    shots.push_back({L::Compact, "compact", 800, 480, 1, 0, 1.0f, true});
     // and the same app with USB switched off
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 2, 1, 1.0f, false});
@@ -636,6 +639,18 @@ void AutoQa::evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, i
     ctx.measureText("board", board, shot.board ? "streaming" : "usb-disabled");
     if (shot.board && board == "streaming")
         m_board_seen_streaming = true;
+    // A layout shows the settings the app has and sends none, so the board hears nothing of a
+    // switch: the samples taken since its input mode was last set go on counting up.
+    uint64_t samples = 0;
+    if (board == "streaming" && librador_get_analog_samples_since_reset(1, &samples) == 0)
+    {
+        if (m_shot_samples > 0)
+            ctx.measure("samples since the input mode was last set", "", static_cast<double>(samples), std::nullopt,
+                        static_cast<double>(m_shot_samples) + 1);
+        m_shot_samples = samples;
+    }
+    else
+        m_shot_samples = 0;
     for (const char* flag : {"safety_mode", "uninitialised_mode", "flashing"})
         ctx.measure(std::string(flag) + " warning", "", std::stod(fields.at(flag)), 0, 0, 0);
     if (fields.count("frames_dropped"))

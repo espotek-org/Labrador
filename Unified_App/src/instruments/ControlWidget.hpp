@@ -284,7 +284,10 @@ public:
 
 	// Customise for each widget, see PSUControl.hpp for example
 	virtual void renderControl() = 0;
-	virtual bool controlLab() = 0;
+	// Work of the widget's own with the board while one is connected (a
+	// measurement, the calibration wizard). Settings are not sent here: they
+	// are in InstrumentState, and Board sends them.
+	virtual bool controlLab() { return false; }
 	
 
 protected:

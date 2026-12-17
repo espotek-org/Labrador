@@ -4,6 +4,7 @@
 #include "implot_internal.h"
 #include "plot_ui.h"
 #include "librador.h"
+#include "state/Board.h"
 
 void plotUI::recompute_x_bounds(bool mode_changed, inputsUI::Mode mode)
 {
@@ -72,6 +73,8 @@ void plotUI::draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled,
         const librador_view_request axis{-(delay + time_window), -delay, t_trigger, 0.};
         librador_view view;
         if(librador_update_view(&axis, &view) == 0) {
+            if(view.shot)
+                state->setPaused(true);
             const double sample_rate_hz = GRAPH_SAMPLES / time_window;
             for(int ch : {1, 2}) {
                 // a channel is an analog or a logic input, depending on the mode
@@ -150,6 +153,7 @@ void plotUI::draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled,
             }
 
             ImPlotRect axes_limits = ImPlot::GetPlotLimits();
+            followAxis(*state, axes_limits.Y.Min, axes_limits.Y.Max);
             if(ImPlot::IsAxisLongPressed(ImAxis_X1)) {
                 ImGui::SetNextWindowPos(ImGui::GetWindowPos() + ImGui::GetWindowSize()/2.,0,{0.5,0.5});
                 ImGui::OpenPopup("select x lims");

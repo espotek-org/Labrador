@@ -31,7 +31,6 @@ class AndroidFrontend : public Frontend
   public:
     void startUp(App& app) override;
     void update(App& app) override;
-    void shutDown(App& app) override;
 
   private:
     // Brent's widgets — previously the globals defined in settings_panel.cpp.
@@ -52,9 +51,7 @@ class AndroidFrontend : public Frontend
 
     bool m_style_tightened = false; // one-time WindowPadding halving (Brent)
 
-    // Per-connect board init (Brent's main.cpp need_board_init state machine).
-    bool need_board_init = true;
-
+    InputMode m_mode_shown = InputMode::None; // the mode the plot's axis was last set up for
     // Layout state — previously the file-scope globals in settings_panel.cpp.
     float settings_height_max = 0.f;
     float tile_singlet_width_pixels = 0.f;

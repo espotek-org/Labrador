@@ -226,17 +226,17 @@ public:
 	/// </summary>
 	/// <param name="id">Unique id for this value</param>
 	/// <param name="label"></param>
-	/// <param name="default_val">Default state</param>
+	/// <param name="bound">The value shown and edited, which lives in the shared state</param>
 	/// <param name="min_val">Minimum bound</param>
 	/// <param name="max_val">Maximum bound</param>
 	/// <param name="symbol">SI Unit Symbol. Eg. V for Volts</param>
 	/// <param name="prefixs">Allowable prefixes eg {"m", "", "k"}</param>
 	/// <param name="format">List of c formatting string eg ".2f" for each prefix<std::string></param>
-	SIValue(std::string id, std::string label, float default_val, float min_val, float max_val, std::string symbol, std::vector<std::string> prefixs,
+	SIValue(std::string id, std::string label, float& bound, float min_val, float max_val, std::string symbol, std::vector<std::string> prefixs,
 	    std::vector<std::string> format)
 	    : id(id)
 		, label(label)
-	    , value(default_val)
+	    , value(bound)
 	    , min_val(min_val)
 	    , max_val(max_val)
 	    , symbol(symbol)
@@ -253,6 +253,7 @@ public:
 	bool renderInTable(float inpWidth)
 	{
 		bool changed = false;
+		updateDisplayValue(); // it may have been changed elsewhere
 		ImGui::TableNextColumn();
 		ImGui::Text("%s", label.c_str());
 		ImGui::TableNextColumn();
@@ -302,7 +303,7 @@ public:
 private:
 	const std::string label;
 	const std::string id;
-	float value; // SI value (always in standard unit, eg volts)
+	float& value; // SI value (always in standard unit, eg volts)
 	float display_value; // Value to display with unit conversion
 	float display_max_val;
 	float display_min_val;

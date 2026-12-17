@@ -14,7 +14,6 @@
 #include "librador.h"
 
 #include "app/App.h"
-#include "app/StartupSignal.h"
 #include "ui/android/AndroidFrontend.h"
 
 #include <cmath>  // fmax / fmin
@@ -294,7 +293,10 @@ void AndroidFrontend::draw_collapse_button(
 
 void AndroidFrontend::startUp(App& app)
 {
-    (void)app;
+    for (UI_tile* tile : tiles)
+        tile->state = &app.state();
+    plot_ui.state = &app.state();
+
     // Tile visibility/expansion defaults, verbatim from Brent's main.cpp setup:
     // only Inputs, Logic Decoding and DAQ start visible; the rest are revealed
     // via the tile selector.
@@ -310,24 +312,6 @@ void AndroidFrontend::startUp(App& app)
     virtual_transform_ui.is_visible = false;
     sig_gen_ui.next_is_expanded = false;
     sig_gen_ui.is_visible = false;
-
-    // LABRADOR_SG1/LABRADOR_SG2 testing hook (see app/StartupSignal.h); the
-    // per-connect board init below sends both channels.
-    for (int ch = 1; ch <= 2; ch++)
-    {
-        const std::optional<StartupSignal> signal = startupSignalOrNone(ch);
-        if (!signal)
-            continue;
-        int wf = 0; // librador_send_wave: 0 sine, 1 square, 2 triangle, 3 sawtooth
-        switch (signal->wave)
-        {
-        case StartupSignal::Wave::Sine: wf = 0; break;
-        case StartupSignal::Wave::Square: wf = 1; break;
-        case StartupSignal::Wave::Triangle: wf = 2; break;
-        case StartupSignal::Wave::Sawtooth: wf = 3; break;
-        }
-        sig_gen_ui.setChannel(ch, wf, signal->frequency_hz, signal->vpp, signal->base_v);
-    }
 }
 
 void AndroidFrontend::update(App& app)
@@ -342,20 +326,7 @@ void AndroidFrontend::update(App& app)
         m_style_tightened = true;
     }
 
-    // --- Per-connect board init (Brent's main.cpp need_board_init flow). The
-    // iso-thread check must run each frame: on an iso-thread-active transition
-    // we (re)push device mode, both signal-gen channels, PSU and scope gain. ---
-    bool iso_thread_active = librador_iso_thread_is_active();
-    if (!iso_thread_active)
-        need_board_init = true;
-    if (need_board_init && iso_thread_active) {
-        inputs_ui.update_device_mode();
-        sig_gen_ui.usb_send_data(1);
-        sig_gen_ui.usb_send_data(2);
-        psu_ui.usb_send_data();
-        librador_set_oscilloscope_gain(4.);
-        need_board_init = false;
-    }
+    const bool iso_thread_active = librador_iso_thread_is_active();
 
     // --- Orientation (from App's content rect, which excludes system bars) ---
     const float content_w = app.contentW();
@@ -366,8 +337,9 @@ void AndroidFrontend::update(App& app)
     landscape = new_landscape;
 
     // --- Per-frame widget servicing (Brent's main loop) ---
-    plot_ui.recompute_x_bounds(inputs_ui.changed_since_last(), inputs_ui.mode);
-    logic_decode_ui.update(&inputs_ui);
+    inputs_ui.read_mode();
+    plot_ui.recompute_x_bounds(inputs_ui.mode() != m_mode_shown, inputs_ui.mode());
+    m_mode_shown = inputs_ui.mode();
     daq_ui.poll_status();
 
     ImGui::SetNextWindowPos(ImVec2(app.contentX(), app.contentY()));
@@ -390,7 +362,7 @@ void AndroidFrontend::update(App& app)
         if (logic_decode_ui.decoding_on()) {
             logic_decode_ui.draw_console(data_width);
         }
-        plot_ui.draw(iso_thread_active, inputs_ui.mode, inputs_ui.ch_enabled(1),
+        plot_ui.draw(iso_thread_active, inputs_ui.mode(), inputs_ui.ch_enabled(1),
             inputs_ui.ch_enabled(2), data_width, 0.);
     }
     ImVec2 dataWindowBottomLeft = ImGui::GetWindowPos() + ImVec2(0.f, ImGui::GetWindowSize().y);
@@ -405,9 +377,4 @@ void AndroidFrontend::update(App& app)
     draw_collapse_button(landscape, dataWindowBottomLeft, dataWindowBottomRight);
 
     ImGui::End();
-}
-
-void AndroidFrontend::shutDown(App& app)
-{
-    (void)app;
 }

@@ -218,9 +218,10 @@ public:
     int set_synchronous_pause_state(bool newState);
     int setPaused(int channel, bool is_paused);
     bool getPaused(int channel);
-    void setVirtualTransformSettings(int channel, o1buffer::virtual_transform_settings new_virtual_transform_settings);
     // --- The scope view; see librador.h ---
     void set_view_trigger(const librador_view_trigger &trigger);
+    void set_view_transform(int channel, const librador_view_transform &transform);
+    double get_view_mean(int channel);
     int update_view(const librador_view_request &request, librador_view *view);
     int get_view_analog(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v);
     int get_view_digital(int channel, double t_min, double t_max, double sample_rate_hz, std::vector<double> &t, std::vector<double> &v);

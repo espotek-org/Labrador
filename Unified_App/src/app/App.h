@@ -3,6 +3,8 @@
 #include "AppBase.h"
 #include "app/settings.h"
 #include "app/DebugConsole.h"
+#include "state/Board.h"
+#include "state/InstrumentState.h"
 #include "ui/Frontend.h"
 
 #include <atomic>
@@ -25,6 +27,8 @@ class App : public AppBase
 {
   public:
     App() : AppBase("EspoTek Labrador") {}
+    // The app while it runs, for the GUI tests.
+    static App* running();
 
     // ---- --auto-qa (desktop) ----------------------------------------------
     // Run the whole QA instead of the normal session: settings go to the QA's
@@ -76,6 +80,12 @@ class App : public AppBase
     bool canReflashFirmware() const { return (connected || m_board_needs_firmware) && !m_flashing; }
     bool devicePresent() const { return m_device_present; }
 
+    // What the instruments are set to: the one copy, for every layout.
+    InstrumentState& state() { return *m_state; }
+    Board& board() { return m_board; }
+    // The calibration wizard is driving the board (see Board::update).
+    void borrowBoard(bool borrowed) { m_board_borrowed = borrowed; }
+
     // Layout selection (View menu).
     LayoutMode layoutMode() const { return m_layout_mode; }
     void setLayoutMode(LayoutMode m) { m_layout_mode = m; }
@@ -103,6 +113,8 @@ class App : public AppBase
   private:
     LayoutMode resolvedLayout() const;
     void ensureFrontend();
+    void startInstruments(LayoutMode first_layout);
+    void onBoardConnected();
 
     void pollDevice();
     void drawFirmwarePopup();
@@ -116,6 +128,10 @@ class App : public AppBase
     LayoutMode m_layout_mode = LayoutMode::Auto;
     autoqa::AutoQa* m_auto_qa = nullptr; // --auto-qa run, not owned
     void drawAutoQaStatus();
+
+    std::unique_ptr<InstrumentState> m_state; // made with the first layout (startInstruments)
+    Board m_board;
+    bool m_board_borrowed = false;
 
     // One Frontend per form factor, created lazily the first time its layout
     // is resolved (display size is only known once frames start). m_active_*

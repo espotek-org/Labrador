@@ -35,7 +35,7 @@ int o1buffer::reset(bool hard){
     mostRecentAddress = 0;
     total_samples_added = 0;
     stream_index_at_last_call = 0;
-    if(!m_virtual_transform_settings.is_paused) view_origin_valid = false;
+    if(!m_paused) view_origin_valid = false;
     if(hard){
         for (int i=0; i<NUM_SAMPLES_PER_CHANNEL; i++){
             buffer[i] = 0;
@@ -83,7 +83,7 @@ int o1buffer::get(int address, bool daq){
     int *read_buffer;
     if(daq) {
         read_buffer = buffer_daq;
-    } else if(m_virtual_transform_settings.is_paused) {
+    } else if(m_paused) {
         read_buffer = buffer_paused;
     } else {
         read_buffer = buffer;
@@ -118,26 +118,14 @@ std::vector<double> *o1buffer::getMany_double(int numToGet, double interval_samp
 
     //Copy raw samples out.
     int tempAddress;
-    double window_mean;
-
-    if(m_virtual_transform_settings.is_ac)
-    {
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples*numToGet/2.);
-        if(tempAddress < 0)
-            tempAddress += NUM_SAMPLES_PER_CHANNEL;
-        window_mean = get_filtered_sample(tempAddress, 1, round(interval_samples * numToGet), twelve_bit_multimeter, daq);
-    }
 
     for(int i=0;i<numToGet;i++){
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
+        tempAddress = (daq ? mostRecentAddressDAQ : (m_paused ? mostRecentAddressPaused : mostRecentAddress)) - delay_samples - round(interval_samples * i);
         if(tempAddress < 0){
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
         }
         double *data = outvec->data();
-        if(m_virtual_transform_settings.is_ac)
-            data[i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, round(interval_samples), twelve_bit_multimeter, daq) - window_mean) + m_virtual_transform_settings.offset;
-        else
-            data[i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, round(interval_samples), twelve_bit_multimeter, daq) + m_virtual_transform_settings.offset;
+        data[i] = get_filtered_sample(tempAddress, filter_mode, round(interval_samples), twelve_bit_multimeter, daq);
 //         outvec->replace(i, buffer[tempAddress]);
     }
     return outvec;
@@ -163,14 +151,13 @@ std::vector<double> *o1buffer::getMany_singleBit(int numToGet, double interval_s
 
     for(int i=0;i<numToGet;i++){
         subsample_current_delay = delay_subsamples + round(interval_subsamples * i);
-        tempAddress = (daq ? mostRecentAddressDAQ : (m_virtual_transform_settings.is_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
+        tempAddress = (daq ? mostRecentAddressDAQ : (m_paused ? mostRecentAddressPaused : mostRecentAddress)) - subsample_current_delay / 8;
         mask = 0x01 << (subsample_current_delay % 8);
         if(tempAddress < 0){
             tempAddress += NUM_SAMPLES_PER_CHANNEL;
         }
         tempInt = get(tempAddress, daq);
         data[i] = (((uint8_t)tempInt) & mask) ? 1. : 0.;
-        data[i] = data[i] * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset;
     }
     return outvec;
 }
@@ -208,10 +195,7 @@ std::vector<double> *o1buffer::getSinceLast(int feasible_window_begin, int feasi
             tempAddress -= NUM_SAMPLES_PER_CHANNEL;
         }
         double *data = convertedStream_double.data();
-        if(m_virtual_transform_settings.is_ac)
-            data[numToGet-1-i] = m_virtual_transform_settings.gain * (get_filtered_sample(tempAddress, 0, interval_samples, twelve_bit_multimeter) - get_filtered_sample(tempAddress, 1, actual_sample_distance, twelve_bit_multimeter)) + m_virtual_transform_settings.offset;
-        else
-            data[numToGet-1-i] = m_virtual_transform_settings.gain * get_filtered_sample(tempAddress, filter_mode, interval_samples, twelve_bit_multimeter) + m_virtual_transform_settings.offset;
+        data[numToGet-1-i] = get_filtered_sample(tempAddress, filter_mode, interval_samples, twelve_bit_multimeter);
         //convertedStream_double.replace(i, buffer[tempAddress]);
     }
 
@@ -245,7 +229,7 @@ double o1buffer::get_filtered_sample(int index, int filter_type, int filter_size
     int *read_buffer;
     if(daq) {
         read_buffer = buffer_daq;
-    } else if(m_virtual_transform_settings.is_paused) {
+    } else if(m_paused) {
         read_buffer = buffer_paused;
     } else {
         read_buffer = buffer;
@@ -303,8 +287,8 @@ int o1buffer::inverseSampleConvert(double voltageLevel, bool twelve_bit_multimet
 
 int o1buffer::setPaused(bool is_paused){
     if(!is_paused){
-        m_virtual_transform_settings.is_paused = false;
-    } else if(!m_virtual_transform_settings.is_paused){
+        m_paused = false;
+    } else if(!m_paused){
         freeze(total_samples_added);
     }
     return 0;
@@ -318,7 +302,7 @@ void o1buffer::freeze(uint64_t end){
     int64_t newest = (int64_t) mostRecentAddress - (int64_t)(total_samples_added - m_frozen_end);
     if(newest < 0) newest += NUM_SAMPLES_PER_CHANNEL;
     mostRecentAddressPaused = (int) newest;
-    m_virtual_transform_settings.is_paused = true;
+    m_paused = true;
 }
 
 uint64_t o1buffer::liveBegin() const {
@@ -326,11 +310,11 @@ uint64_t o1buffer::liveBegin() const {
 }
 
 uint64_t o1buffer::recordBegin() const {
-    return m_virtual_transform_settings.is_paused ? m_frozen_begin : liveBegin();
+    return m_paused ? m_frozen_begin : liveBegin();
 }
 
 uint64_t o1buffer::recordEnd() const {
-    return m_virtual_transform_settings.is_paused ? m_frozen_end : total_samples_added;
+    return m_paused ? m_frozen_end : total_samples_added;
 }
 
 int o1buffer::liveSample(uint64_t k) const {
@@ -340,7 +324,7 @@ int o1buffer::liveSample(uint64_t k) const {
 }
 
 int o1buffer::recordSample(uint64_t k) const {
-    if(!m_virtual_transform_settings.is_paused) return liveSample(k);
+    if(!m_paused) return liveSample(k);
     int64_t address = (int64_t) mostRecentAddressPaused - (int64_t)(m_frozen_end - 1 - k);
     if(address < 0) address += NUM_SAMPLES_PER_CHANNEL;
     return buffer_paused[address];
@@ -366,17 +350,16 @@ void o1buffer::getViewVolts(double t_min, double t_max, double sample_rate_hz, b
     int64_t first, last;
     grid_in_record(t_min, t_max, rate, interval, view_origin, begin, end, first, last);
 
-    const double gain = m_virtual_transform_settings.gain, offset = m_virtual_transform_settings.offset;
-    m_view_ac_mean = 0;
-    if(m_virtual_transform_settings.is_ac && first <= last){
+    view_mean = 0;
+    if(view_transform.ac_coupled && first <= last){
         double sum = 0;
         const int64_t from = view_origin + first * interval, to = view_origin + last * interval;
         for(int64_t k = from; k <= to; k++) sum += recordSample((uint64_t) k);
-        m_view_ac_mean = sampleConvert(sum / (double)(to - from + 1), twelve_bit_multimeter);
+        view_mean = sampleConvert(sum / (double)(to - from + 1), twelve_bit_multimeter);
     }
     for(int64_t i = first; i <= last; i++){
         t.push_back((double)(i * interval) / rate);
-        v.push_back(gain * (sampleConvert(recordSample((uint64_t)(view_origin + i * interval)), twelve_bit_multimeter) - m_view_ac_mean) + offset);
+        v.push_back((sampleConvert(recordSample((uint64_t)(view_origin + i * interval)), twelve_bit_multimeter) - view_mean) * view_transform.scale + view_transform.offset_v);
     }
 }
 
@@ -393,17 +376,17 @@ void o1buffer::getViewBits(double t_min, double t_max, double sample_rate_hz, st
         const int64_t bit = origin + i * interval;
         const bool high = (recordSample((uint64_t)(bit / 8)) >> (7 - bit % 8)) & 1;
         t.push_back((double)(i * interval) / rate);
-        v.push_back((high ? 1. : 0.) * m_virtual_transform_settings.gain + m_virtual_transform_settings.offset);
+        v.push_back((high ? 1. : 0.) * view_transform.scale + view_transform.offset_v);
     }
 }
 
 int o1buffer::triggerLevel(double shown_volts, bool twelve_bit_multimeter) const {
-    return inverseSampleConvert((shown_volts - m_virtual_transform_settings.offset) / m_virtual_transform_settings.gain, twelve_bit_multimeter);
+    return inverseSampleConvert((shown_volts - view_transform.offset_v) / view_transform.scale, twelve_bit_multimeter);
 }
 
 int o1buffer::triggerAcOffset(double shown_volts, bool twelve_bit_multimeter) const {
-    const double volts = (shown_volts - m_virtual_transform_settings.offset) / m_virtual_transform_settings.gain;
-    return inverseSampleConvert(volts + m_view_ac_mean, twelve_bit_multimeter) - inverseSampleConvert(volts, twelve_bit_multimeter);
+    const double volts = (shown_volts - view_transform.offset_v) / view_transform.scale;
+    return inverseSampleConvert(volts + view_mean, twelve_bit_multimeter) - inverseSampleConvert(volts, twelve_bit_multimeter);
 }
 
 void o1buffer::copy_to_daq(){
@@ -427,12 +410,7 @@ bool o1buffer::copyWindow(uint64_t start, int num, int *out) const {
 }
 
 bool o1buffer::getPaused() const {
-    return m_virtual_transform_settings.is_paused;
-}
-
-void o1buffer::setVirtualTransformSettings(o1buffer::virtual_transform_settings new_virtual_transform_settings){
-    setPaused(new_virtual_transform_settings.is_paused);
-    m_virtual_transform_settings = new_virtual_transform_settings;
+    return m_paused;
 }
 
 void o1buffer::UartDecode()

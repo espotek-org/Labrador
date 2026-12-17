@@ -13,6 +13,9 @@
 // widgets, menus, pages, settings keys — is shared with the desktop.
 class TabletFrontend : public DesktopFrontend
 {
+  public:
+    using DesktopFrontend::DesktopFrontend;
+
   protected:
     void renderLayout(App& app) override;
 };

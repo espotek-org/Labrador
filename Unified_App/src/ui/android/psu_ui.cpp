@@ -5,6 +5,7 @@
 #include <chrono>
 #include "imgui_internal.h"
 #include "psu_ui.h"
+#include "state/InstrumentState.h"
 
 void psuUI::draw(float width_pixels, inputsUI* inputs_ui)
 {
@@ -23,9 +24,7 @@ void psuUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::SameLine();
     ImGui::SetCursorScreenPos(slider_loc); 
     ImGui::PushItemWidth(width_pixels - psu_button_width - 2 * style.ItemInnerSpacing.x - 1 - close_button_width);  // -1 to give space for bounding rect
-    if(ImGui::custom_SliderFloat("##psu_slider", "V", &psu, static_cast<float>(LIBRADOR_PSU_MIN_V), static_cast<float>(LIBRADOR_PSU_MAX_V), "%.1f V", ImGuiSliderFlags_ClampOnInput) || ImGui::IsItemDeactivatedAfterEdit()) {
-        need_usb_send = true;
-    }
+    ImGui::custom_SliderFloat("##psu_slider", "V", &state->supply_v, static_cast<float>(LIBRADOR_PSU_MIN_V), static_cast<float>(LIBRADOR_PSU_MAX_V), "%.1f V", ImGuiSliderFlags_ClampOnInput);
     SKOIA;
     ImGui::SameLine();
     ImGui::EndGroup();
@@ -45,20 +44,6 @@ void psuUI::draw(float width_pixels, inputsUI* inputs_ui)
     ImGui::Dummy({close_button_width,0.f});
 
     ImGui::EndGroup();
-
-    if(need_usb_send) {
-        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-        if(std::chrono::duration_cast<std::chrono::milliseconds>(now - last_usb_send) > between_usb_sends_min) {
-            usb_send_data();
-            last_usb_send = now;
-            need_usb_send = false;
-        }
-    }
-}
-
-void psuUI::usb_send_data()
-{
-    librador_set_power_supply_voltage(psu);
 }
 
 int psuUI::get_height()

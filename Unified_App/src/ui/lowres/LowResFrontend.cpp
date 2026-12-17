@@ -397,13 +397,13 @@ void LowResFrontend::renderChips(App& app, float height)
     for (int ch = 1; ch <= 2; ch++)
     {
         const bool shown = ch == 1 ? OSCWidget.DisplayCheckOSC1 : OSCWidget.DisplayCheckOSC2;
-        const int atten = ch == 1 ? OSCWidget.AttenuationComboCH1 : OSCWidget.AttenuationComboCH2;
+        const float atten = state.ch[ch - 1].attenuation;
         const float* accent = ch == 1 ? (const float*)&OSCWidget.OSC1Colour.Value
                                       : (const float*)&OSCWidget.OSC2Colour.Value;
         if (!shown)
             snprintf(val, sizeof val, "OFF");
-        else if (atten > 0)
-            snprintf(val, sizeof val, "ON \xc2\xb7 %.0fx", OSCControl::AttenuationValues[atten]);
+        else if (atten != 1.0f)
+            snprintf(val, sizeof val, "ON \xc2\xb7 \xc3\xb7%.4g", atten);
         else
             snprintf(val, sizeof val, "ON");
         TouchOpts o;
@@ -426,7 +426,7 @@ void LowResFrontend::renderChips(App& app, float height)
         {
             static const char* dirs[4] = { "CH1\xe2\x86\x91", "CH1\xe2\x86\x93",
                 "CH2\xe2\x86\x91", "CH2\xe2\x86\x93" };
-            const char* d = dirs[std::clamp(OSCWidget.TriggerTypeComboCurrentItem, 0, 3)];
+            const char* d = dirs[std::clamp(OSCWidget.triggerType(), 0, 3)];
             if (OSCWidget.AutoTriggerLevel)
                 snprintf(val, sizeof val, "%s AUTO", d);
             else
@@ -530,13 +530,13 @@ void LowResFrontend::renderRail(App& app, float width)
 
     // Run / Stop (acquisition)
     {
-        const bool running = !OSCWidget.Paused;
+        const bool running = !state.paused();
         const ImVec4 fill = running ? ImVec4(0.05f, 0.45f, 0.10f, 1.0f)
                                     : ImVec4(0.55f, 0.08f, 0.08f, 1.0f);
         TouchOpts o;
         o.fill = &fill;
         if (TouchButton("run_stop", running ? "RUNNING" : "STOPPED", bsz, o))
-            OSCWidget.Paused = !OSCWidget.Paused;
+            state.setPaused(!state.paused());
     }
 
     // Auto fit both axes
@@ -574,7 +574,7 @@ void LowResFrontend::renderRail(App& app, float width)
 
     // Power supply
     {
-        snprintf(sub, sizeof sub, "%.1f V", PSUWidget.voltage);
+        snprintf(sub, sizeof sub, "%.1f V", state.supply_v);
         TouchOpts o;
         o.accent = constants::PSU_ACCENT;
         o.sub = sub;
@@ -643,18 +643,27 @@ void LowResFrontend::renderPanels(App& app)
         {
             const int ch = m_active_panel == Panel::CH1 ? 1 : 2;
             bool& shown = ch == 1 ? OSCWidget.DisplayCheckOSC1 : OSCWidget.DisplayCheckOSC2;
-            int& atten = ch == 1 ? OSCWidget.AttenuationComboCH1 : OSCWidget.AttenuationComboCH2;
-            float& offset = ch == 1 ? OSCWidget.OffsetCH1 : OSCWidget.OffsetCH2;
+            ChannelState& c = state.ch[ch - 1];
+            float& offset = c.offset_v;
             const float* accent = ch == 1 ? (const float*)&OSCWidget.OSC1Colour.Value
                                           : (const float*)&OSCWidget.OSC2Colour.Value;
             PanelTitle(ch == 1 ? "Channel 1 (OSC1)" : "Channel 2 (OSC2)", accent);
 
             shown = Segmented("show", off_on, 2, shown ? 1 : 0, ImVec2(w, row_h), accent) == 1;
 
-            static const char* attens[3] = { "Probe 1x", "Probe 5x", "Probe 10x" };
-            atten = Segmented("atten", attens, 3, atten, ImVec2(w, row_h), accent);
-
             char v[24];
+            snprintf(v, sizeof v, "%.4gx", c.attenuation);
+            const int atten_step
+                = StepperRow("atten", "Attenuation", v, w, row_h, &tapped);
+            if (atten_step != 0)
+                c.attenuation = (float)Ladder125(c.attenuation, atten_step,
+                    ChannelState::kMinAttenuation, ChannelState::kMaxAttenuation);
+            if (tapped)
+                openKeypad(ch == 1 ? "CH1 attenuation" : "CH2 attenuation",
+                    ChannelState::kMinAttenuation, ChannelState::kMaxAttenuation, { { "x", 1.0 } },
+                    [&c](double nv) { c.attenuation = (float)nv; });
+            tapped = false;
+
             FormatSI(offset, "V", v, sizeof v);
             const int step = StepperRow("offset", "Offset", v, w, row_h, &tapped);
             if (step != 0)
@@ -666,6 +675,10 @@ void LowResFrontend::renderPanels(App& app)
                     { { "mV", 1e-3 }, { "V", 1.0 } },
                     [target](double nv) { *target = (float)nv; });
             }
+
+            static const char* couplings[2] = { "DC", "AC" };
+            c.ac_coupled = Segmented("coupling", couplings, 2, c.ac_coupled ? 1 : 0,
+                               ImVec2(w, row_h), accent) == 1;
             break;
         }
 
@@ -685,8 +698,8 @@ void LowResFrontend::renderPanels(App& app)
 
             static const char* types[4] = { "CH1 \xe2\x86\x91", "CH1 \xe2\x86\x93",
                 "CH2 \xe2\x86\x91", "CH2 \xe2\x86\x93" };
-            OSCWidget.TriggerTypeComboCurrentItem = Segmented("trig_type", types, 4,
-                OSCWidget.TriggerTypeComboCurrentItem, ImVec2(w, row_h), constants::GEN_ACCENT);
+            OSCWidget.setTriggerType(Segmented("trig_type", types, 4,
+                OSCWidget.triggerType(), ImVec2(w, row_h), constants::GEN_ACCENT));
 
             static const char* level_modes[2] = { "MANUAL", "AUTO LEVEL" };
             OSCWidget.AutoTriggerLevel = Segmented("trig_auto", level_modes, 2,
@@ -769,8 +782,7 @@ void LowResFrontend::renderPanels(App& app)
             const int step = StepperRow("gain", "Gain", v, w, row_h, &tapped);
             if (step != 0)
             {
-                OSCWidget.GainComboCurrentItem = std::clamp(
-                    OSCWidget.GainComboCurrentItem + step, 0, OSCControl::GainValueCount - 1);
+                OSCWidget.setGainIndex(OSCWidget.gainIndex() + step);
                 OSCWidget.AutoGain = false; // manual step overrides auto, like the combo
             }
 
@@ -793,18 +805,18 @@ void LowResFrontend::renderPanels(App& app)
         {
             PanelTitle("Power supply", constants::PSU_ACCENT);
             char v[24];
-            snprintf(v, sizeof v, "%.1f V", PSUWidget.voltage);
+            snprintf(v, sizeof v, "%.1f V", state.supply_v);
             const int step
                 = StepperRow("psu_v", "Voltage", v, w, row_h, &tapped, constants::PSU_ACCENT);
             if (step != 0)
-                PSUWidget.voltage
-                    = std::clamp(PSUWidget.voltage + 0.1f * (float)step,
+                state.supply_v
+                    = std::clamp(state.supply_v + 0.1f * (float)step,
                         static_cast<float>(LIBRADOR_PSU_MIN_V), static_cast<float>(LIBRADOR_PSU_MAX_V));
             if (tapped)
             {
-                PSUControl* psu = &PSUWidget;
+                InstrumentState* s = &state;
                 openKeypad("PSU voltage (V)", LIBRADOR_PSU_MIN_V, LIBRADOR_PSU_MAX_V, { { "V", 1.0 } },
-                    [psu](double nv) { psu->voltage = (float)nv; });
+                    [s](double nv) { s->supply_v = (float)nv; });
             }
             PushTouchFont(0.72f);
             ImGui::TextDisabled("Output is live whenever a board is connected.");
@@ -900,14 +912,12 @@ void LowResFrontend::sgPanelBody(SGControl& sg, const float* accent)
         if (step != 0)
         {
             f.setLevel((float)Ladder125(f.getValue(), step, f.getMin(), f.getMax()));
-            sg.markSwitched();
         }
         if (tapped)
             openKeypad("Frequency (Hz)", f.getMin(), f.getMax(),
                 { { "Hz", 1.0 }, { "kHz", 1e3 }, { "MHz", 1e6 } },
                 [sgp](double nv) {
                     sgp->currentSignal().frequencyValue().setLevel((float)nv);
-                    sgp->markSwitched();
                 });
     }
     ImGui::SameLine();
@@ -923,13 +933,11 @@ void LowResFrontend::sgPanelBody(SGControl& sg, const float* accent)
         {
             a.setLevel(std::clamp(a.getValue() + (float)step * (float)VoltStep(a.getValue()),
                 a.getMin(), a.getMax()));
-            sg.markSwitched();
         }
         if (tapped)
             openKeypad("Amplitude Vpp (V)", a.getMin(), a.getMax(),
                 { { "mV", 1e-3 }, { "V", 1.0 } }, [sgp](double nv) {
                     sgp->currentSignal().amplitudeValue().setLevel((float)nv);
-                    sgp->markSwitched();
                 });
     }
 
@@ -944,13 +952,11 @@ void LowResFrontend::sgPanelBody(SGControl& sg, const float* accent)
         {
             o.setLevel(std::clamp(o.getValue() + (float)step * (float)VoltStep(o.getValue()),
                 o.getMin(), o.getMax()));
-            sg.markSwitched();
         }
         if (tapped)
             openKeypad("Offset Vbase (V)", o.getMin(), o.getMax(),
                 { { "mV", 1e-3 }, { "V", 1.0 } }, [sgp](double nv) {
                     sgp->currentSignal().offsetValue().setLevel((float)nv);
-                    sgp->markSwitched();
                 });
     }
 
@@ -964,7 +970,6 @@ void LowResFrontend::sgPanelBody(SGControl& sg, const float* accent)
         if (step != 0)
         {
             sig.setDutyCycle(sig.dutyCycle() + 5 * step);
-            sg.markSwitched();
         }
     }
 }

@@ -4,6 +4,7 @@
 #include <array>
 #include "UIComponents.hpp"
 #include "AcquireState.hpp"
+#include "state/InstrumentState.h"
 
 
 using Clock = std::chrono::steady_clock;
@@ -17,10 +18,6 @@ public:
 		bool AcquisitionExists = false;
 		int  SignalComboCurrentItem = 0;
 		bool Acquire = false;
-		int  SampleRatesComboCurrentItem = 0;
-		int  WindowComboCurrentItem = 0;
-		float TimeWindow = 1.f;
-		float LookbackTimeWindow = 1.f;
 		const char* SignalComboList[2] = { "OSC1", "OSC2" };
 
 		std::array<const char*, 56> SampleRatesComboList{};
@@ -30,16 +27,12 @@ public:
 		const char* WindowComboList[2] = { "Hann", "Rectangular" };
 		float ItemWidth = 100.0f;
 		const char* UnitsComboList[3] = { "dBm", "dBV", "V RMS" };
-		int UnitsComboCurrentItem = 0;
 		bool Autofit = false;
 		const char* AcquisitionModeComboList[2] = { "Gated (Start-Stop)", "Lookback" };
-		int AcquisitionModeComboCurrentItem = 0;
 		int LastAcquiredMode = 0;
 		SpectrumAcquireState AcquireState;
 		double OSC1_last_captured = -1;
 		double OSC2_last_captured = -1;
-		bool DisplayOSC1 = true;
-		bool DisplayOSC2 = true;
 	} SA;
 
 	
@@ -48,21 +41,17 @@ public:
 		bool Acquire = false;
 		const char* SignalGenComboList[2] = { "SG1", "SG2" };
 		const char* OscComboList[2] = { "OSC1", "OSC2" };
-		int  StimulusComboCurrentItem = 0;
-		int  InputComboCurrentItem = 0;
-		int  ResponseComboCurrentItem = 1;
 		float ComboBoxWidth = 100.0f;
-		bool PhaseOn = false;
 		float ItemWidth = 100.0f;
-		double f_start = 10;
-		double f_stop = 1000;
 		const char* UnitsComboList[2] = { "dB", "Linear" };
-		int  UnitsComboCurrentItem = 0;
 		bool Autofit = false;
 		bool AcquisitionExists = false;
-		int  PointSpacingComboCurrentItem = 0;
 		const char* PointSpacingComboList[2] = { "Logarithmic", "Linear" };
 	} NA;
+
+	// The forms' settings, in the shared state
+	SpectrumState& spectrum;
+	NetworkState& network;
 
 	bool ToolsOn = false;
 	int CurrentTab = 0;
@@ -80,8 +69,10 @@ public:
 	ExportRowState NAPhaseExportState;
 	const char* ExportFileExtension = "csv"; // or use your existing FileExtension
 
-	AnalysisToolsWidget(std::string label, ImVec2 size, const float* borderColor)
-		: ControlWidget(label, size, borderColor)
+	AnalysisToolsWidget(std::string label, ImVec2 size, const float* borderColor, InstrumentState& state)
+	    : ControlWidget(label, size, borderColor)
+	    , spectrum(state.spectrum)
+	    , network(state.network)
 	{
 		buildSampleRatesCombo();
 	}
@@ -111,17 +102,17 @@ public:
 				if (ImGui::BeginTable("SpectrumButtons", 2))
 				{
 					ImGui::TableNextColumn();
-					switch (SA.AcquisitionModeComboCurrentItem) {
+					switch (spectrum.AcquisitionModeComboCurrentItem) {
 					case 0: // gated
 						if (DrawAcquireButton(SA.AcquireState)) {
 							SA.Acquire = true;
-							SA.TimeWindow = std::clamp(SA.AcquireState.elapsed_last_s, 0.01, (double)SA.AcquireState.max_time_s);
+							spectrum.TimeWindow = std::clamp(SA.AcquireState.elapsed_last_s, 0.01, (double)SA.AcquireState.max_time_s);
 						}
 						else SA.Acquire = false;
 						break;
 					case 1: // lookback
 						SA.Acquire = WhiteOutlineButton("Acquire", ImVec2(ScaledPx(100), ScaledPx(30)));
-						if (SA.Acquire) SA.TimeWindow = SA.LookbackTimeWindow;
+						if (SA.Acquire) spectrum.TimeWindow = spectrum.LookbackTimeWindow;
 						break;
 					}
 					ImGui::TableNextColumn();
@@ -148,10 +139,10 @@ public:
 					ImGui::TableSetupColumn("Four", ImGuiTableColumnFlags_WidthFixed, controlWidth);
 
 					ImGui::TableNextColumn(); ImGui::Text("Channel 1 (OSC1)");
-					ImGui::TableNextColumn(); ToggleSwitch((label + "Display1_toggle").c_str(), &SA.DisplayOSC1, ImU32(OSC1Colour));
+					ImGui::TableNextColumn(); ToggleSwitch((label + "Display1_toggle").c_str(), &spectrum.DisplayOSC1, ImU32(OSC1Colour));
 
 					ImGui::TableNextColumn(); ImGui::Text("Channel 2 (OSC2)");
-					ImGui::TableNextColumn(); ToggleSwitch((label + "Display2_toggle").c_str(), &SA.DisplayOSC2, ImU32(OSC2Colour));
+					ImGui::TableNextColumn(); ToggleSwitch((label + "Display2_toggle").c_str(), &spectrum.DisplayOSC2, ImU32(OSC2Colour));
 
 					
 
@@ -161,7 +152,7 @@ public:
 				// Export
 				std::string magLabel =
 					std::string("Magnitude (") +
-					SA.UnitsComboList[SA.UnitsComboCurrentItem] +
+					SA.UnitsComboList[spectrum.UnitsComboCurrentItem] +
 					")";
 				// Get OSC1 data (upstream Monash bug read osc2 here)
 				std::vector<double> f1 = spectrum_plots->osc1.x;
@@ -199,32 +190,32 @@ public:
 
 						row("Sample Rate", [&] {
 							ImGui::Combo("##SampleRate",
-								&SA.SampleRatesComboCurrentItem,
+								&spectrum.SampleRatesComboCurrentItem,
 								SA.SampleRatesComboList.data(),
 								(int)SA.SampleRatesComboList.size());
 						});
 
-						if (SA.AcquisitionModeComboCurrentItem == 0) {
+						if (spectrum.AcquisitionModeComboCurrentItem == 0) {
 							row("Max Time Window", [&] {
 								ImGui::SliderFloat("##MaxTimeWindow", &SA.AcquireState.max_time_s, 0.1f, 20.0f, "%.1f s");
 							});
 						}
 						else {
 							row("Time Window", [&] {
-								ImGui::SliderFloat("##TimeWindow", &SA.LookbackTimeWindow, 0.1f, 20.0f, "%.1f s");
+								ImGui::SliderFloat("##TimeWindow", &spectrum.LookbackTimeWindow, 0.1f, 20.0f, "%.1f s");
 							});
 						}
 
 						row("Windowing Function", [&] {
-							ImGui::Combo("##Windowing", &SA.WindowComboCurrentItem, SA.WindowComboList, IM_ARRAYSIZE(SA.WindowComboList));
+							ImGui::Combo("##Windowing", &spectrum.WindowComboCurrentItem, SA.WindowComboList, IM_ARRAYSIZE(SA.WindowComboList));
 						});
 
 						row("Vertical Units", [&] {
-							ImGui::Combo("##Vertical Units", &SA.UnitsComboCurrentItem, SA.UnitsComboList, IM_ARRAYSIZE(SA.UnitsComboList));
+							ImGui::Combo("##Vertical Units", &spectrum.UnitsComboCurrentItem, SA.UnitsComboList, IM_ARRAYSIZE(SA.UnitsComboList));
 						});
 
 						row("Acquisition Mode", [&] {
-							ImGui::Combo("##AcquisitionType", &SA.AcquisitionModeComboCurrentItem,
+							ImGui::Combo("##AcquisitionType", &spectrum.AcquisitionModeComboCurrentItem,
 								SA.AcquisitionModeComboList, IM_ARRAYSIZE(SA.AcquisitionModeComboList));
 						});
 
@@ -255,18 +246,18 @@ public:
 				ImGui::SeparatorText("Display");
 
 				ImGui::Text("Phase"); ImGui::SameLine();
-				ToggleSwitch("##NetworkAnalyserPhaseOn", &NA.PhaseOn, ImU32(colourConvert(GenColour)));
+				ToggleSwitch("##NetworkAnalyserPhaseOn", &network.PhaseOn, ImU32(colourConvert(GenColour)));
 
 				ImGui::SeparatorText("Options");
 				
 				ImGui::Text("Stimulus Generator"); ImGui::SameLine();
 				ImGui::SetNextItemWidth(NA.ComboBoxWidth);
-				ImGui::Combo("##NetworkAnalyserGenCombo", &NA.StimulusComboCurrentItem,
+				ImGui::Combo("##NetworkAnalyserGenCombo", &network.StimulusComboCurrentItem,
 					NA.SignalGenComboList, IM_ARRAYSIZE(NA.SignalGenComboList));
 
 				ImGui::Text("Reference (Input) Channel"); ImGui::SameLine();
-				int& in = NA.InputComboCurrentItem;
-				int& out = NA.ResponseComboCurrentItem;
+				int& in = network.InputComboCurrentItem;
+				int& out = network.ResponseComboCurrentItem;
 				in = (in != 0); out = (out != 0);
 				if (in == out) out = 1 - in;
 				ImGui::SetNextItemWidth(NA.ComboBoxWidth);
@@ -280,20 +271,20 @@ public:
 
 				// push into cfg if present
 				if (cfg_) {
-					cfg_->gen_channel = NA.StimulusComboCurrentItem + 1; // SG1=1, SG2=2
+					cfg_->gen_channel = network.StimulusComboCurrentItem + 1; // SG1=1, SG2=2
 					cfg_->ch_input = (in == 0 ? 1 : 2);
 					cfg_->ch_output = (out == 0 ? 1 : 2);
 				}
 
-				RangeSliderDoubleLog("Frequency Range", &NA.f_start, &NA.f_stop,
+				RangeSliderDoubleLog("Frequency Range", &network.f_start, &network.f_stop,
 					1, 5000, 0.1, true, true, 0.0f, 5.0f, 8.0f);
-				if (cfg_) { cfg_->f_start = NA.f_start; cfg_->f_stop = NA.f_stop; cfg_->use_ifbw_limits = false; }
+				if (cfg_) { cfg_->points = network.points; cfg_->f_start = network.f_start; cfg_->f_stop = network.f_stop; cfg_->use_ifbw_limits = false; }
 
 				ImGui::SeparatorText("General");
 				// Export
 				std::string magLabel =
 					std::string("Magnitude (") +
-					NA.UnitsComboList[NA.UnitsComboCurrentItem] +
+					NA.UnitsComboList[network.UnitsComboCurrentItem] +
 					")";
 				// Get magnitude data
 				std::vector<double> f = network_plots->freq;
@@ -329,19 +320,19 @@ public:
 						};
 
 						row("Vertical Units", [&] {
-							ImGui::Combo("##Vertical Units", &NA.UnitsComboCurrentItem, NA.UnitsComboList, IM_ARRAYSIZE(NA.UnitsComboList));
+							ImGui::Combo("##Vertical Units", &network.UnitsComboCurrentItem, NA.UnitsComboList, IM_ARRAYSIZE(NA.UnitsComboList));
 						});
 
 						row("Number of Data Points", [&] {
-							if (cfg_) ImGui::SliderInt("##Points", &cfg_->points, 2, 501, "%d",
+							if (cfg_) ImGui::SliderInt("##Points", &network.points, 2, 501, "%d",
 								ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat);
 							else { int dummy = 201; ImGui::SliderInt("##Points", &dummy, 2, 501); }
 						});
 
 						row("Point Spacing", [&] {
-							ImGui::Combo("##PointSpacing", &NA.PointSpacingComboCurrentItem, NA.PointSpacingComboList, IM_ARRAYSIZE(NA.PointSpacingComboList));
+							ImGui::Combo("##PointSpacing", &network.PointSpacingComboCurrentItem, NA.PointSpacingComboList, IM_ARRAYSIZE(NA.PointSpacingComboList));
 						});
-						if (cfg_) cfg_->log_spacing = (NA.PointSpacingComboCurrentItem == 0);
+						if (cfg_) cfg_->log_spacing = (network.PointSpacingComboCurrentItem == 0);
 
 						ImGui::EndTable();
 					}

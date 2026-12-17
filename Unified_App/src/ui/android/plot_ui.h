@@ -31,6 +31,7 @@ class plotUI
 
 public:
     void recompute_x_bounds(bool mode_changed, inputsUI::Mode mode);
+    InstrumentState* state = nullptr;
     void draw(bool iso_thread_active, inputsUI::Mode mode, bool chA_enabled, bool chB_enabled, double data_width, double plot_height);
     double delay;
     double time_window;

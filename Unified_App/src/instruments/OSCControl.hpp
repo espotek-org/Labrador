@@ -13,14 +13,19 @@
 #include <algorithm>
 #include "implot.h"
 #include "OscData.hpp"
+#include "state/InstrumentState.h"
 
 /// <summary>Oscilloscope Control Widget (Plot settings + Math Mode)</summary>
 class OSCControl : public ControlWidget
 {
 public:
+    // The settings on this page. They live in the shared state: the names
+    // below refer to it.
+    InstrumentState& state;
+
     // ===== Display toggles =====
-    bool DisplayCheckOSC1 = true;
-    bool DisplayCheckOSC2 = true;
+    bool& DisplayCheckOSC1;
+    bool& DisplayCheckOSC2;
 
     ExportRowState OSC1ExportState;
     ExportRowState OSC2ExportState;
@@ -28,48 +33,39 @@ public:
     const char* ExportFileExtension = "csv"; // or use your existing FileExtension
 
     // ===== General / Trigger =====
-    float OffsetVal = 0.0f;
-    bool  ACCoupledCheck = false;
-    bool  Paused = false;
     bool  AutofitY = false;
     bool  AutofitX = false;
-    int   TriggerTypeComboCurrentItem = 0;
-    bool  Trigger = true;
+    bool& Trigger;
+    // The trigger's channel and edge as one index, in TriggerTypeComboList
+    int triggerType() const { return (state.trigger.channel - 1) * 2 + (state.trigger.rising ? 0 : 1); }
+    void setTriggerType(int idx)
+    {
+        state.trigger.channel = idx / 2 + 1;
+        state.trigger.rising = idx % 2 == 0;
+    }
 
     // Trigger level (SIValue control)
-    SIValue TriggerLevel = SIValue("##trigger1_level", "Level",
-        3.3 / 2, -20.0, 20.0, "V",
-        constants::volt_prefs, constants::volt_formats);
-    bool  AutoTriggerLevel = false;
-    // Single shot (Qt's singleShotCheckBox): the first frame whose trigger
-    // search finds a crossing stops the scope; Run arms it again.
-    bool  SingleShot = false;
+    SIValue TriggerLevel;
+    bool& AutoTriggerLevel;
+    // Single shot (Qt's singleShotCheckBox): the next edge stops the scope;
+    // Run arms it again.
+    bool& SingleShot;
 
     // ===== Hardware gain (scope ADC frontend) =====
     // Same gain table as the Qt app's Oscilloscope Gain menu
     // (Desktop_Interface/mainwindow.cpp on_actionGain0_5 .. on_actionGain64 +
-    // on_actionGainAuto). The App owns the hardware writes; auto-gain steps
-    // call setSelectedGain() so the combo always shows the gain the device is
-    // actually using.
-    static constexpr int GainValueCount = 8;
-    static constexpr double GainValues[GainValueCount] = { 0.5, 1, 2, 4, 8, 16, 32, 64 };
-    int  GainComboCurrentItem = 5; // 16x — the historical connect-time default
-    bool AutoGain = false;         // default OFF (auto-gain steps the combo when on)
-
-    double getSelectedGain() const { return GainValues[GainComboCurrentItem]; }
-    /// Index of a hardware gain in GainValues, or -1 if it isn't a valid step.
-    static int gainIndex(double gain)
+    // on_actionGainAuto). Auto-gain steps the shared gain, so the combo always
+    // shows the one the device is using.
+    bool& AutoGain;
+    double getSelectedGain() const { return state.gain; }
+    int gainIndex() const
     {
-        for (int i = 0; i < GainValueCount; i++)
-            if (GainValues[i] == gain)
-                return i;
-        return -1;
+        return static_cast<int>(std::find(std::begin(InstrumentState::kGains),
+            std::end(InstrumentState::kGains), state.gain) - std::begin(InstrumentState::kGains));
     }
-    void setSelectedGain(double gain)
+    void setGainIndex(int idx)
     {
-        int idx = gainIndex(gain);
-        if (idx >= 0)
-            GainComboCurrentItem = idx;
+        state.gain = InstrumentState::kGains[std::clamp(idx, 0, InstrumentState::kGainCount - 1)];
     }
 
     // ===== XY mode =====
@@ -77,7 +73,7 @@ public:
     // the main plot draws OSC1 voltage (x) against OSC2 voltage (y) instead
     // of the two time series. PlotWidget reads this each frame through its
     // osc_control pointer (same pattern as Paused / DisplayCheckOSC1).
-    bool XYMode = false;
+    bool& XYMode;
 
     // ===== Eye diagram =====
     // Qt parity (mainwindow.cpp on_actionEye_Diagram_triggered / isodriver.cpp
@@ -91,26 +87,16 @@ public:
     // it -- its overlay is hardcoded to at most 96 sweeps (isodriver.cpp
     // plot(), graphs 6..100 from mainwindow.cpp initialisePlot). We expose
     // the count with the same 96 cap.
-    bool EyeDiagram = false;
+    bool& EyeDiagram;
     static constexpr int EyeTracesMin = 2;
     static constexpr int EyeTracesMax = 96; // Qt's hardcoded overlay cap
-    int EyeTraces = 32;
+    int& EyeTraces;
 
-    // ===== Per-channel probe attenuation + display offset =====
-    // Qt parity: attenuationComboBox_CH1/2 (1x/5x/10x) and offsetSpinBox_CH1/2
-    // (range +-20 V). Pure display transforms — applied where OscData hands
-    // data to the plot, matching isodriver.cpp frameActionGeneric:
+    // ===== Per-channel attenuation + display offset =====
+    // Qt parity: attenuationComboBox_CH1/2 and offsetSpinBox_CH1/2 (range
+    // +-20 V), with any attenuation instead of Qt's 1x/5x/10x. Pure display
+    // transforms, matching isodriver.cpp frameActionGeneric:
     //     CH[i] /= m_attenuation_CHx;  CH[i] += m_offset_CHx;
-    // PlotWidget::UpdateOscData pushes these into OscData every frame.
-    static constexpr int AttenuationValueCount = 3;
-    static constexpr double AttenuationValues[AttenuationValueCount] = { 1, 5, 10 };
-    int   AttenuationComboCH1 = 0; // index into AttenuationValues (0 = 1x)
-    int   AttenuationComboCH2 = 0;
-    float OffsetCH1 = 0.0f; // additive display offset, volts
-    float OffsetCH2 = 0.0f;
-
-    double getAttenuationCH1() const { return AttenuationValues[AttenuationComboCH1]; }
-    double getAttenuationCH2() const { return AttenuationValues[AttenuationComboCH2]; }
 
     // Channel UI (kept for compatibility)
     float osc1_time_scale = 5, osc1_voltage_scale = 1, osc1_offset = 0;
@@ -121,19 +107,19 @@ public:
     bool  ts_equalise = false, vs_equalise = false, os_equalise = false;
 
     // UI toggles
-    bool Cursor1toggle = false;
-    bool Cursor2toggle = false;
-    bool SignalPropertiesToggle = false;
+    bool& Cursor1toggle;
+    bool& Cursor2toggle;
+    bool& SignalPropertiesToggle;
 
     // ===== Math Mode =====
     struct MathControls
     {
-        std::string Text{};
-        bool On{ true };
+        std::string& Text;
+        bool& On;
         bool Visible{ true };
         bool Parsable{ false };
     };
-    MathControls MathControls1, MathControls2, MathControls3, MathControls4;
+    MathControls MathControls1;
 
     // ===== Colours =====
     // Cached from the theme-written constants:: accent arrays; PlotWidget
@@ -165,8 +151,24 @@ public:
     ImColor Green = ImColor(float(20. / 255), float(143. / 255), 0.f, 1.f);
     ImColor Red = ImColor(float(143. / 255), 0.f, 0.f, 1.f);
 
-    OSCControl(const char* label, ImVec2 size, const float* borderColor)
+    OSCControl(const char* label, ImVec2 size, const float* borderColor, InstrumentState& state)
         : ControlWidget(label, size, borderColor),
+        state(state),
+        DisplayCheckOSC1(state.ch[0].shown),
+        DisplayCheckOSC2(state.ch[1].shown),
+        Trigger(state.trigger.on),
+        TriggerLevel("##trigger1_level", "Level", state.trigger.level_v, -20.0, 20.0, "V",
+            constants::volt_prefs, constants::volt_formats),
+        AutoTriggerLevel(state.trigger.auto_level),
+        SingleShot(state.trigger.single_shot),
+        AutoGain(state.auto_gain),
+        XYMode(state.scope.xy),
+        EyeDiagram(state.scope.eye),
+        EyeTraces(state.scope.eye_traces),
+        Cursor1toggle(state.scope.cursor[0]),
+        Cursor2toggle(state.scope.cursor[1]),
+        SignalPropertiesToggle(state.scope.signal_properties),
+        MathControls1{ state.scope.math_expression, state.scope.math_on },
         label(label)
     {
     }
@@ -188,7 +190,7 @@ public:
 
         ImGui::Dummy(ImVec2(0, 10.0f));
         ImGui::SeparatorText("Channels");
-        renderProbeSection();
+        renderAttenuationSection();
 
         renderExportSection();
 
@@ -207,7 +209,10 @@ public:
         {
             const ImVec2 button_size(ScaledPx(100.0f), ScaledPx(30.0f));
             ImGui::TableNextColumn();
-            ToggleButton("Run/Stop", button_size, &Paused, Red, Green);
+            bool paused = state.paused();
+            ToggleButton("Run/Stop", button_size, &paused, Red, Green);
+            if (paused != state.paused())
+                state.setPaused(paused);
             ImGui::TableNextColumn();
             AutofitY = WhiteOutlineButton(u8"Auto Fit  \u2195##Vertical", button_size);
             ImGui::TableNextColumn();
@@ -326,8 +331,10 @@ public:
             // Trigger type
             ImGui::TableNextColumn(); ImGui::Text("Type");
             ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-            ImGui::Combo("##Trigger Type OSC1", &TriggerTypeComboCurrentItem,
-                TriggerTypeComboList, IM_ARRAYSIZE(TriggerTypeComboList));
+            int trigger_type = triggerType();
+            if (ImGui::Combo("##Trigger Type OSC1", &trigger_type,
+                    TriggerTypeComboList, IM_ARRAYSIZE(TriggerTypeComboList)))
+                setTriggerType(trigger_type);
 
             // Trigger level
             if (!AutoTriggerLevel)
@@ -354,9 +361,12 @@ public:
                 // Auto off, mirroring the Qt gain-menu behaviour.
                 ImGui::TableNextColumn(); ImGui::Text("HW Gain");
                 ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-                if (ImGui::Combo("##HWGain OSC", &GainComboCurrentItem,
-                        GainComboList, IM_ARRAYSIZE(GainComboList)))
+                int gain_idx = gainIndex();
+                if (ImGui::Combo("##HWGain OSC", &gain_idx, GainComboList, IM_ARRAYSIZE(GainComboList)))
+                {
+                    setGainIndex(gain_idx);
                     AutoGain = false;
+                }
 
                 ImGui::TableNextColumn(); ImGui::Text("Auto Gain");
                 ImGui::TableNextColumn();
@@ -367,16 +377,16 @@ public:
         }
     }
 
-    /// Per-channel probe attenuation + display offset
+    /// Per-channel attenuation (the trace is divided by it) + display offset
     /// (Qt: attenuationComboBox_CH1/2 + offsetSpinBox_CH1/2)
-    void renderProbeSection()
+    void renderAttenuationSection()
     {
         refreshAccentCache(); // accents are theme-written
 
         const float width = ImGui::GetContentRegionAvail().x * 0.95f;
-        float labWidth = ImGui::CalcTextSize("CH1 Probe").x + 14.0f;
-        float labWidth2 = ImGui::CalcTextSize("Offset").x + 14.0f;
-        float controlWidth = (width - labWidth - labWidth2) / 2;
+        const float labWidth = ImGui::CalcTextSize("CH1 Attenuation").x + 14.0f;
+        const float labWidth2 = ImGui::CalcTextSize("Offset").x + 14.0f;
+        const float controlWidth = (width - labWidth - labWidth2) / 2;
 
         if (ImGui::BeginTable("ChannelSettingsTable", 4))
         {
@@ -385,24 +395,28 @@ public:
             ImGui::TableSetupColumn("Three", ImGuiTableColumnFlags_WidthFixed, labWidth2);
             ImGui::TableSetupColumn("Four", ImGuiTableColumnFlags_WidthFixed, controlWidth);
 
-            ImGui::TableNextColumn(); ImGui::TextColored(OSC1Colour.Value, "CH1 Probe");
-            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-            ImGui::Combo("##Attenuation CH1", &AttenuationComboCH1,
-                AttenuationComboList, IM_ARRAYSIZE(AttenuationComboList));
-            ImGui::TableNextColumn(); ImGui::Text("Offset");
-            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-            ImGui::DragFloat("##Offset CH1", &OffsetCH1, 0.01f, -20.0f, 20.0f,
-                "%.2f V", ImGuiSliderFlags_AlwaysClamp);
-
-            ImGui::TableNextColumn(); ImGui::TextColored(OSC2Colour.Value, "CH2 Probe");
-            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-            ImGui::Combo("##Attenuation CH2", &AttenuationComboCH2,
-                AttenuationComboList, IM_ARRAYSIZE(AttenuationComboList));
-            ImGui::TableNextColumn(); ImGui::Text("Offset");
-            ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
-            ImGui::DragFloat("##Offset CH2", &OffsetCH2, 0.01f, -20.0f, 20.0f,
-                "%.2f V", ImGuiSliderFlags_AlwaysClamp);
-
+            for (int ch = 1; ch <= 2; ch++)
+            {
+                ChannelState& c = state.ch[ch - 1];
+                ImGui::PushID(ch);
+                ImGui::TableNextColumn();
+                ImGui::TextColored((ch == 1 ? OSC1Colour : OSC2Colour).Value, "CH%d Attenuation", ch);
+                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
+                // Typed, and taken when the entry is finished: half a number is
+                // a number too
+                float attenuation = c.attenuation;
+                ImGui::InputFloat("##Attenuation", &attenuation, 0.0f, 0.0f, "%.4gx");
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    c.attenuation = std::clamp(attenuation, ChannelState::kMinAttenuation,
+                        ChannelState::kMaxAttenuation);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("The trace is divided by this. Below 1 it is magnified.");
+                ImGui::TableNextColumn(); ImGui::Text("Offset");
+                ImGui::TableNextColumn(); ImGui::SetNextItemWidth(controlWidth);
+                ImGui::DragFloat("##Offset", &c.offset_v, 0.01f, -20.0f, 20.0f,
+                    "%.2f V", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::PopID();
+            }
             ImGui::EndTable();
         }
     }
@@ -487,7 +501,6 @@ public:
         }
     }
 
-    bool controlLab() override { return false; }
 
 
 private:
@@ -495,22 +508,16 @@ private:
 	
 
     // Trigger type list (short labels so the combo fits a ~400px panel;
-    // CH1/CH2 matches the probe and inputs-mode naming)
+    // CH1/CH2 matches the attenuation and inputs-mode naming)
     const char* TriggerTypeComboList[4] = {
         "CH1 Rising", "CH1 Falling",
         "CH2 Rising", "CH2 Falling"
     };
 
-    // Hardware gain list (labels match GainValues, index for index)
-    const char* GainComboList[GainValueCount] = {
+    // Hardware gain list (labels match InstrumentState::kGains, index for index)
+    const char* GainComboList[InstrumentState::kGainCount] = {
         "0.5x", "1x", "2x", "4x", "8x", "16x", "32x", "64x"
     };
-
-    // Probe attenuation list (labels match AttenuationValues, index for index)
-    const char* AttenuationComboList[AttenuationValueCount] = {
-        "1x", "5x", "10x"
-    };
-
 
     // MiniHLInput rules (unchanged)
     std::vector<MiniHLRule> rules = {

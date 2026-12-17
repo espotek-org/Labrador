@@ -5,6 +5,10 @@
 // factors do NOT share widgets — the desktop uses the Monash control widgets,
 // mobile uses Brent's compact touch widgets, Pi uses a compact 480p set.
 //
+// What they do share is what the widgets show and change: the settings of the
+// instruments are in the App's InstrumentState, and Board sends them to the
+// board, so a frontend never sends a setting itself and holds none.
+//
 // The shared App (session controller) owns everything form-factor-independent:
 // SDL/GL lifecycle, the librador connection + polling, firmware/bootloader/
 // gobindar recovery flows and their popups, settings persistence, and the
@@ -25,14 +29,8 @@ class Frontend
     // Called inside an ImGui frame, after the App has polled the device.
     virtual void update(App& app) = 0;
 
-    // Cleanup (e.g. turn off signal generators) before teardown.
-    virtual void shutDown(App& app) {}
-
-    // Called by the shared App when a board finishes connecting, so the
-    // frontend can run its post-connect widget init (device mode, signal
-    // generators, scope gain). The App owns connection detection; the
-    // form-factor-specific init lives here.
-    virtual void onDeviceConnected(App& app) {}
+    // Another layout takes over from the next frame.
+    virtual void leave(App& app) {}
 
     // Persist / restore this frontend's own settings keys. The shared App owns
     // the Settings store and the form-factor-independent keys (layout, theme);
