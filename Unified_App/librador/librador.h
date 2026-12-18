@@ -48,6 +48,9 @@ LIBRADORSHARED_EXPORT int librador_get_active_transport();
 LIBRADORSHARED_EXPORT int librador_get_frame_stats(uint64_t* frames_ok,
     uint64_t* frames_bad_checksum, uint64_t* frames_dropped, uint64_t* frames_unvalidated);
 LIBRADORSHARED_EXPORT int librador_reset_frame_stats();
+// True after 2000 distinct frame reports without acquisition DMA progress.
+// Starting a stream clears this independently of the frame statistics.
+LIBRADORSHARED_EXPORT bool librador_acquisition_stalled();
 // On-device calibration storage (EEPROM; firmware >= 0x000A).  Values use
 // the same semantics as librador_set_channel_calibration /
 // librador_set_psu_calibration_offset.  A DFU chip erase wipes EEPROM, so
@@ -119,10 +122,11 @@ LIBRADORSHARED_EXPORT int librador_set_digital_out(int channel, bool state_on);
 //a7
 LIBRADORSHARED_EXPORT int librador_reset_device();
 LIBRADORSHARED_EXPORT int librador_jump_to_bootloader();
-//a8
-LIBRADORSHARED_EXPORT uint16_t librador_get_device_firmware_version();
-//a9
-LIBRADORSHARED_EXPORT uint8_t librador_get_device_firmware_variant();
+//a8, a9
+// The firmware version and variant the board reported when the current
+// connection was made (read once, at connect).  Returns 0, or a negative
+// error: -421 when no board is connected or its firmware has not been read.
+LIBRADORSHARED_EXPORT int librador_get_device_firmware(uint16_t *version, uint8_t *variant);
 //aa
 //LIBRADORSHARED_EXPORT int librador_kickstart_isochronous_loop();
 

@@ -128,7 +128,7 @@ void App::loadSettings()
     double font_scale = m_settings.getDouble("font_scale", 1.0);
     setFontScale((float)std::clamp(font_scale, 0.7, 2.0));
 
-    // The instruments' keys (hw_gain, hw_gain_auto, cal_*) are loaded with the
+    // The instruments' keys (hw_gain, hw_auto_gain, cal_*) are loaded with the
     // first layout (startInstruments), a layout's own keys when it is created.
 }
 
@@ -235,6 +235,9 @@ void App::ensureFrontend()
 void App::startInstruments(LayoutMode first_layout)
 {
     m_state = std::make_unique<InstrumentState>();
+    // The former stepped gain control ignored the saved Auto switch.
+    // Start the view-driven control with its own default on upgrade.
+    m_settings.remove("hw_gain_auto");
     m_state->load(m_settings);
     if (first_layout == LayoutMode::Mobile)
         m_state->startInMobile();
@@ -363,10 +366,11 @@ void App::pollDevice()
     // librador's connection without releasing the board, so the flash could
     // no longer reach it (#507). The version is librador's cached answer from
     // the connect, so this sends nothing to the board.
-    const bool held = librador_is_connected();
-    connected = held
-        && librador_get_device_firmware_version() == constants::DESIRED_FW_VERSION
-        && librador_get_device_firmware_variant() == constants::DESIRED_FW_VARIANT;
+    uint16_t version;
+    uint8_t variant;
+    const bool held = librador_get_device_firmware(&version, &variant) == 0;
+    connected = held && version == constants::DESIRED_FW_VERSION
+        && variant == constants::DESIRED_FW_VARIANT;
     // Such a board is still there for the user to update: the layouts say so
     // and keep Reflash firmware available (boardNeedsFirmware()).
     m_board_needs_firmware = held && !connected;
@@ -500,9 +504,11 @@ void App::drawGobindarPopup()
 void App::drawFirmwarePopup()
 {
     if (m_firmware_mismatch.exchange(false))
-        ImGui::OpenPopup("Flash Firmware");
+        ImGui::OpenPopup("Install Firmware");
 
-    if (ImGui::BeginPopupModal("Flash Firmware", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    // Fixed width so the TextWrapped prompts lay out (as the Calibration window).
+    ImGui::SetNextWindowSizeConstraints(ImVec2(460, 0), ImVec2(460, FLT_MAX));
+    if (ImGui::BeginPopupModal("Install Firmware", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
         if (m_flashing)
         {
@@ -527,10 +533,46 @@ void App::drawFirmwarePopup()
         }
         else
         {
-            ImGui::TextWrapped("Device detected with invalid firmware!");
-            ImGui::TextWrapped("Would you like to flash the desired firmware %hu.%hhu?",
-                constants::DESIRED_FW_VERSION, constants::DESIRED_FW_VARIANT);
-            if (ImGui::Button(" Yes "))
+            // Raised for a board on other firmware, or by Device > Reflash
+            // firmware on one that already has this build's.
+            char needed[16], board[16];
+            snprintf(needed, sizeof needed, "%hu.%hhu", constants::DESIRED_FW_VERSION,
+                constants::DESIRED_FW_VARIANT);
+            uint16_t version = 0;
+            uint8_t variant = 0;
+            const int error = librador_get_device_firmware(&version, &variant);
+            snprintf(board, sizeof board, "%hu.%hhu", version, variant);
+            if (error)
+                ImGui::TextWrapped("The app could not read your Labrador's firmware version. "
+                                   "Check that the board is securely connected before trying to "
+                                   "install firmware %s, as the install may fail if the board is "
+                                   "not responding. Would you like to try installing it now?",
+                    needed);
+            else if (version == constants::DESIRED_FW_VERSION
+                && variant == constants::DESIRED_FW_VARIANT)
+                ImGui::TextWrapped("Your Labrador is already running firmware %s, which is the "
+                                   "version this app needs. Reinstalling it takes a "
+                                   "few seconds, and can help if the board is misbehaving. Would "
+                                   "you like to reinstall it now?",
+                    board);
+            else if (version < constants::DESIRED_FW_VERSION)
+                ImGui::TextWrapped("Your Labrador is running older firmware (%s), while this "
+                                   "version of the app needs %s. Installing the matching firmware "
+                                   "takes a few seconds and is normal after an app update. Would "
+                                   "you like to install it now?",
+                    board, needed);
+            else if (version > constants::DESIRED_FW_VERSION)
+                ImGui::TextWrapped("Your Labrador is running newer firmware (%s) than this version "
+                                   "of the app needs (%s). You can update the app instead, or "
+                                   "replace the board's firmware with the older version in a few "
+                                   "seconds. Would you like to install the older firmware now?",
+                    board, needed);
+            else
+                ImGui::TextWrapped("Your Labrador is running firmware %s, while this version of "
+                                   "the app needs %s. Installing the matching firmware is routine "
+                                   "and takes a few seconds. Would you like to install it now?",
+                    board, needed);
+            if (ImGui::Button(" Install "))
                 startFirmwareFlash();
             ImGui::SameLine();
             if (ImGui::Button(" Cancel "))
@@ -576,19 +618,11 @@ void App::Update()
         ImGui::EndPopup();
     }
 
-    // ALL uninitialised-wedge timing below runs on the wall clock, NOT
-    // ImGui::GetTime()/DeltaTime: the wedge check judges REAL hardware
-    // behavior (buffer fill, frame arrival), and the QA runner accelerates
-    // simulated time ~16x — sim-timed arming fired on the pre-fill right
-    // after reconnects and burned the auto-heal budget on false positives.
+    // Use real elapsed time even when the test engine accelerates ImGui.
     const double now_s = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch())
                              .count();
 
-    // The flat-capture check looks for a perfectly constant window, but for
-    // the first moments after connecting the sample buffer legitimately
-    // holds its uniform pre-fill — don't arm until the stream has had time
-    // to fill with real samples.
     if (connected && m_connected_since < 0.0)
         m_connected_since = now_s;
     else if (!connected)
@@ -596,11 +630,7 @@ void App::Update()
     const bool uninit_check_armed
         = connected && (now_s - m_connected_since) > 2.0;
 
-    // Stream-property wedge check: a device wedged in incomplete startup
-    // stops (or never starts) delivering frames — something the flat-capture
-    // scan cannot see, because an idle buffer replays its stale contents
-    // forever. Any frame counter advancing counts as alive (not every
-    // transport validates checksums, so frames_ok alone would false-stall).
+    // Count every kind of arrival here, including frames without validation.
     if (!connected)
     {
         m_stream_check_t = -1.0;
@@ -625,8 +655,10 @@ void App::Update()
     const bool inspecting_paused
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
-    bool uninit_now = uninit_check_armed && !inspecting_paused
-        && (stream_stalled || CheckIfInUninitialisedMode());
+    // Grounded or clipped inputs can legitimately read a single ADC code.
+    const bool acquisition_stalled = connected && librador_acquisition_stalled();
+    const bool uninit_now = uninit_check_armed && !inspecting_paused
+        && (stream_stalled || acquisition_stalled);
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
@@ -654,7 +686,7 @@ void App::Update()
             m_uninit_auto_resets++;
             fprintf(stderr,
                 "uninitialised-state suspicion (%s): automatic USB reset %d/2\n",
-                stream_stalled ? "stream stalled" : "flat capture",
+                stream_stalled ? "stream stalled" : "acquisition DMA stalled",
                 m_uninit_auto_resets);
             librador_reset_usb();
             uninit_enter_s = 0.0; // re-judge after the reconnect settles
@@ -793,8 +825,8 @@ std::string App::statusLine()
         uint64_t ok = 0, bad = 0, dropped = 0, unvalidated = 0;
         librador_get_frame_stats(&ok, &bad, &dropped, &unvalidated);
         n += snprintf(text + n, sizeof text - n,
-            " firmware=0x%04x/%u transport=%d frames_ok=%llu frames_bad=%llu frames_dropped=%llu",
-            librador_get_device_firmware_version(), librador_get_device_firmware_variant(),
+            " firmware=%s transport=%d frames_ok=%llu frames_bad=%llu frames_dropped=%llu",
+            DeviceFirmwareText().c_str(),
             librador_get_active_transport(), (unsigned long long)ok, (unsigned long long)bad,
             (unsigned long long)dropped);
     }

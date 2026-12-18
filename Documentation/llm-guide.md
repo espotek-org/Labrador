@@ -8,7 +8,7 @@ the same directory (`getting-started.md`, `tutorial.md`, `user-manual.md`,
 `pinout.md`, `troubleshooting.md`).
 
 Scope: the **unified Labrador app** (`Unified_App/`, "Unified interface
-2.0") with firmware **0x0012 variant 3** (shown in-app as "firmware 18.3").
+2.0") with firmware **0x0013 variant 3** (shown in-app as "firmware 19.3").
 Facts verified against source and a live board, 2026-07-10. The older Qt app
 (`Desktop_Interface/`) and old wiki pages differ in menu paths and shortcut
 bindings — do not mix them up.
@@ -67,7 +67,7 @@ multimeter (differential, CH1 minus CH2).
     fail next to webcams/audio devices on the same controller/hub.
     Raspberry Pi 4 USB-A ports need VL805 firmware `0138a1`+.
 12. **The app auto-flashes firmware.** On version mismatch it asks
-    ("Device detected with invalid firmware!"); a board stuck in bootloader
+    ("Install Firmware"); a board stuck in bootloader
     mode is recovered/reflashed automatically after ~3 detection polls. A
     plugged-in dev board with custom firmware can be silently overwritten if
     it sits in bootloader mode — agents: see the safety section.
@@ -223,7 +223,7 @@ setpoints. Results persist on the board/EEPROM and in settings.
   (macOS `~/Library/Application Support/EspoTek/Labrador/`, Windows
   `%APPDATA%\EspoTek\Labrador\`, Linux `~/.local/share/EspoTek/Labrador/`).
   Keys include `theme`, `layout`, `font_scale`, `desk_panel_page` (0–6),
-  `desk_panel_visible`, `hw_gain`, `hw_gain_auto`, `cal_*`. PSU voltage is
+  `desk_panel_visible`, `hw_gain`, `hw_auto_gain`, `cal_*`. PSU voltage is
   deliberately NOT persisted. The app rewrites this file on exit.
 - **CSV exports**: 2-column (`Time,Voltage` / `Frequency (Hz),Magnitude`);
   clipboard export is tab-separated.
@@ -280,7 +280,7 @@ Safety rules for agents with hardware attached:
 
 Manual firmware recovery (last resort): short DO1→GND, plug in (bootloader
 mode), then `dfu-programmer atxmega32a4u erase --force` and
-`dfu-programmer atxmega32a4u flash labrafirm_0012_03.hex` (hex ships in the
+`dfu-programmer atxmega32a4u flash labrafirm_0013_03.hex` (hex ships in the
 app's `firmware/` resources).
 
 ## Repo map (for coding agents)

@@ -120,16 +120,6 @@ void InstrumentFrontend::UpdateHardwareState(App& app)
 {
     if (app.isFlashing())
         return; // the flash/recovery worker owns the USB state right now
-    if (app.boardNeedsFirmware())
-    {
-        // Sentinel variants 179/176 mean the board wedged mid-enumeration.
-        // They are not the bundled firmware's, so the app does not count such
-        // a board as connected and the check is made here.
-        const uint8_t firmware_variant = librador_get_device_firmware_variant();
-        if (firmware_variant == 179 || firmware_variant == 176)
-            librador_reset_usb();
-        return;
-    }
     if (app.isConnected())
     {
         // The calibration wizard drives PSU voltage, device mode and gain
@@ -170,10 +160,8 @@ void InstrumentFrontend::RenderMenuBar(App& app)
         {
             if (app.isConnected() && !app.isFlashing()) // no control transfers while a flash worker owns USB
             {
-                uint16_t deviceVersion = librador_get_device_firmware_version();
-                uint8_t deviceVariant = librador_get_device_firmware_variant();
-                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %hu.%hhu",
-                    deviceVersion, deviceVariant);
+                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %s",
+                    DeviceFirmwareText().c_str());
                 static const char* transport_names[] = {"auto", "iso x6", "iso x1", "bulk"};
                 int transport = librador_get_active_transport();
                 uint64_t f_ok = 0, f_bad = 0, f_drop = 0, f_unval = 0;
@@ -191,8 +179,8 @@ void InstrumentFrontend::RenderMenuBar(App& app)
             }
             else if (app.boardNeedsFirmware())
             {
-                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %hu.%hhu, needs updating",
-                    librador_get_device_firmware_version(), librador_get_device_firmware_variant());
+                ImGui::TextColored(constants::GRAY_TEXT, "Firmware: %s, needs updating",
+                    DeviceFirmwareText().c_str());
             }
             else
             {

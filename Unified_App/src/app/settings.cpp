@@ -128,6 +128,12 @@ double Settings::getDouble(const std::string& key, double fallback) const
     return value;
 }
 
+void Settings::remove(const std::string& key)
+{
+    if (m_values.erase(key))
+        m_dirty = true;
+}
+
 void Settings::set(const std::string& key, const std::string& value)
 {
     const auto it = m_values.find(key);

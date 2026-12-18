@@ -224,7 +224,10 @@ void usbCallHandler::note_frame_csum(unsigned char csum, bool valid){
     flush_iso_frames(false);
 }
 
-void usbCallHandler::note_seq(uint16_t seq){
+void usbCallHandler::note_seq(uint16_t seq, uint8_t marker){
+    // An ISO completion can re-arm the same meta twice.
+    if(!seq_started || seq != last_seq)
+        acquisition.observe(marker);
     if(seq_started){
         uint16_t expect = (uint16_t)(last_seq + 1);
         int16_t delta = (int16_t)(seq - expect);
@@ -241,6 +244,7 @@ void usbCallHandler::note_seq(uint16_t seq){
 }
 
 void usbCallHandler::reset_frame_state(){
+    acquisition.reset();
     seq_started = false;
     reset_alignment_state();
     // Until a frame says otherwise, the gain is the one last set.
@@ -414,11 +418,11 @@ void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
     }
     meta_frame_counter++;
     if(length == 0) return;   // device had no meta armed that frame
-    if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || data[1] != AIO_HDR_MAGIC1_META){
+    if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || !aio_header_matches(data[1], AIO_HDR_MAGIC1_META)){
         frames_bad_checksum++;  // corrupt meta counts against validity
         return;
     }
-    note_seq((uint16_t)(data[2] | (data[3] << 8)));
+    note_seq((uint16_t)(data[2] | (data[3] << 8)), data[1]);
     pending_meta.push_back({meta_frame_counter - 1, data[4], data[5], data[6], data[7]});
     recent_meta.push_back({meta_frame_counter - 1, data[4], data[5]});
     if(recent_meta.size() > ISO6_HIST) recent_meta.pop_front();
@@ -883,7 +887,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
     while(true){
         while(bulk_stream.size() - pos >= AIO_BULK_FRAME_XFER &&
               !(bulk_stream[pos+ISO_PACKET_SIZE] == AIO_HDR_MAGIC0 &&
-                bulk_stream[pos+ISO_PACKET_SIZE+1] == AIO_HDR_MAGIC1_BULK)){
+                aio_header_matches(bulk_stream[pos+ISO_PACKET_SIZE+1], AIO_HDR_MAGIC1_BULK))){
             pos++;
         }
         if(bulk_stream.size() - pos < AIO_BULK_FRAME_XFER) break;
@@ -900,7 +904,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
                 dispatch_lost_frames((uint16_t)(seq - expect));
             }
         }
-        note_seq(seq);
+        note_seq(seq, hdr[1]);
         if(frame_csum::bulk_frame_csum(payload) == csum){
             frames_ok++;
             dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
@@ -2329,29 +2333,35 @@ int usbCallHandler::reset_device(bool goToBootloader){
     return 0;
 }
 
-// Version and variant are immutable for the lifetime of a connection (and
-// the wedge state their 179/176 sentinels probe for is a connect-time
-// condition), so they are fetched over USB once and cached until teardown.
-// Callers poll these every UI frame; without the cache that was 60-120
-// control transfers per second racing the streaming event thread.
-uint16_t usbCallHandler::get_firmware_version(){
-    if(fw_version_cached){
-        return cached_firmver;
-    }
-    send_control_transfer_with_error_checks(0xc0, 0xa8, 0, 0, 2, nullptr);
-    cached_firmver = *((uint16_t *) inBuffer);
-    fw_version_cached = true;
-    return cached_firmver;
+// Version and variant are immutable for the lifetime of a connection, so
+// they are read over USB once, at connect, and kept until teardown.  Callers
+// poll them every UI frame; reading them each time was 60-120 control
+// transfers per second racing the streaming event thread.  (The two getters
+// this replaces returned a failed read's error code cast to uint16_t/uint8_t:
+// "firmware 0xfe5b variant 91" is -421, and the "sentinel variants" 179/176
+// were LIBUSB_ERROR_IO/NO_DEVICE.  A failed read then looked like other
+// firmware and raised the flash prompt.)
+int usbCallHandler::read_firmware(){
+    int error = send_control_transfer(0xc0, 0xa8, 0, 0, 2, nullptr);
+    if(error)
+        return error;
+    uint16_t version;
+    memcpy(&version, inBuffer, sizeof version);
+    error = send_control_transfer(0xc0, 0xa9, 0, 0, 1, nullptr);
+    if(error)
+        return error;
+    board_firmver = version;
+    board_variant = inBuffer[0];
+    board_firmware_known = true;
+    return 0;
 }
 
-uint8_t usbCallHandler::get_firmware_variant(){
-    if(fw_variant_cached){
-        return cached_variant;
-    }
-    send_control_transfer_with_error_checks(0xc0, 0xa9, 0, 0, 1, nullptr);
-    cached_variant = *((uint8_t *) inBuffer);
-    fw_variant_cached = true;
-    return cached_variant;
+int usbCallHandler::get_firmware(uint16_t *version, uint8_t *variant){
+    if(!board_firmware_known)
+        return -421;
+    *version = board_firmver;
+    *variant = board_variant;
+    return 0;
 }
 
 double usbCallHandler::get_samples_per_second(){
@@ -2736,11 +2746,18 @@ void usbCallHandler::dfu_launch() {
 }
 
 int usbCallHandler::check_firmware_and_start_iso(){
-    uint16_t firmver = get_firmware_version();
+    // A board that does not answer is not one on other firmware: fail the
+    // connect instead of offering a flash it could not take either.
+    const int error = read_firmware();
+    if(error){
+        LIBRADOR_LOG(LOG_WARNING, "could not read the board's firmware version (error %d)\n", error);
+        teardown_connection();
+        return error;
+    }
+    const uint16_t firmver = board_firmver;
+    const uint8_t variant = board_variant;
     LIBRADOR_LOG(LOG_DEBUG, "BOARD IS RUNNING FIRMWARE VERSION 0x%04hx", firmver);
     LIBRADOR_LOG(LOG_DEBUG, "EXPECTING FIRMWARE VERSION 0x%04hx", EXPECTED_FIRMWARE_VERSION);
-
-    uint8_t variant = get_firmware_variant();
     LIBRADOR_LOG(LOG_DEBUG, "FIRMWARE VARIANT = 0x%02hx", variant);
     LIBRADOR_LOG(LOG_DEBUG, "EXPECTED VARIANT = 0x%02hx", DEFINED_EXPECTED_VARIANT);
 
@@ -2759,8 +2776,7 @@ void usbCallHandler::teardown_connection(){
     // double std::thread::join otherwise).
     std::lock_guard<std::mutex> teardown_lock(teardown_mutex);
     connected = false;
-    fw_version_cached = false;
-    fw_variant_cached = false;
+    board_firmware_known = false;
     if(data_frame_counter || frames_ok || frames_dropped){
         LIBRADOR_LOG(LOG_DEBUG, "frame stats at teardown: ok=%llu bad_csum=%llu dropped=%llu unvalidated=%llu (transport %d)\n",
             (unsigned long long)frames_ok.load(), (unsigned long long)frames_bad_checksum.load(),

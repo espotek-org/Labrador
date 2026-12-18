@@ -48,6 +48,7 @@ const std::vector<std::string> QUICK_TESTS = {
     "hw.transport.iso1.measure_831hz",
     "hw.transport.iso6.measure",
     "hw.transport.iso6.measure_831hz",
+    "gui.window.on_screen",
     "gui.desktop_1280x720.classic-dark.scope.text100.board",
     "gui.compact_800x480.classic-dark.text100.board",
     "gui.mobile_480x720.classic-dark.text100.board",

@@ -54,7 +54,7 @@ void InstrumentState::load(const Settings& s)
     for (const double g : kGains)
         if (g == saved)
             gain = g;
-    auto_gain = s.getBool("hw_gain_auto", auto_gain);
+    auto_gain = s.getBool("hw_auto_gain", auto_gain);
     m_gain_kept = gain;
     m_auto_gain_kept = auto_gain;
     if (s.getBool("cal_scope_valid", false))
@@ -79,7 +79,7 @@ void InstrumentState::save(Settings& s)
         m_gain_kept = gain;
         m_auto_gain_kept = auto_gain;
         s.set("hw_gain", gain);
-        s.set("hw_gain_auto", auto_gain);
+        s.set("hw_auto_gain", auto_gain);
     }
     if (calibration.scope_valid)
     {
