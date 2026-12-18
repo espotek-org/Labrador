@@ -29,6 +29,7 @@
 #define PID 0xba94
 
 #define PACKET_SIZE 750
+#include "../USB_BULK_TEST/src/aio_progress.h"
 #define HDR_MAGIC0  0xEB
 #define HDR_MAGIC1_BULK 0x57
 #define HDR_MAGIC1_META 0x58
@@ -45,7 +46,7 @@
 static bool bulk_align(std::deque<uint8_t> &stream, uint64_t *skipped) {
     while (stream.size() >= BULK_FRAME_XFER) {
         const size_t h = PACKET_SIZE;
-        if (stream[h] == HDR_MAGIC0 && stream[h + 1] == HDR_MAGIC1_BULK &&
+        if (stream[h] == HDR_MAGIC0 && aio_header_matches(stream[h + 1], HDR_MAGIC1_BULK) &&
             (stream[h + 4] | (stream[h + 5] << 8)) == PACKET_SIZE)
             return true;
         stream.pop_front();
@@ -410,7 +411,7 @@ static void iso_validate(const char *name, double secs,
 static void parse_meta(IsoCtx &meta_ctx, std::vector<MetaRec> &metas, Stats &st) {
     for (auto &pkt : meta_ctx.frames) {
         if (pkt.empty()) continue;   // frame with no meta (allowed)
-        if (pkt.size() != 8 || pkt[0] != HDR_MAGIC0 || pkt[1] != HDR_MAGIC1_META) {
+        if (pkt.size() != 8 || pkt[0] != HDR_MAGIC0 || !aio_header_matches(pkt[1], HDR_MAGIC1_META)) {
             st.hdr_bad++;
             continue;
         }

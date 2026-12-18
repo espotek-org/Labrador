@@ -656,7 +656,9 @@ void App::Update()
         = connected && (librador_get_paused(1) || librador_get_paused(2));
 
     // Grounded or clipped inputs can legitimately read a single ADC code.
-    bool uninit_now = uninit_check_armed && !inspecting_paused && stream_stalled;
+    const bool acquisition_stalled = connected && librador_acquisition_stalled();
+    const bool uninit_now = uninit_check_armed && !inspecting_paused
+        && (stream_stalled || acquisition_stalled);
     // Wall-clock frame delta for the debounce accumulators (same reasoning
     // as above; ImGui's DeltaTime is simulated under the QA runner).
     const double dt = (m_uninit_last_wall_s >= 0.0)
@@ -683,7 +685,8 @@ void App::Update()
             // fixed in 6478c9e; esc_spam now proves mid-stream resets safe.)
             m_uninit_auto_resets++;
             fprintf(stderr,
-                "uninitialised-state suspicion (stream stalled): automatic USB reset %d/2\n",
+                "uninitialised-state suspicion (%s): automatic USB reset %d/2\n",
+                stream_stalled ? "stream stalled" : "acquisition DMA stalled",
                 m_uninit_auto_resets);
             librador_reset_usb();
             uninit_enter_s = 0.0; // re-judge after the reconnect settles

@@ -224,7 +224,10 @@ void usbCallHandler::note_frame_csum(unsigned char csum, bool valid){
     flush_iso_frames(false);
 }
 
-void usbCallHandler::note_seq(uint16_t seq){
+void usbCallHandler::note_seq(uint16_t seq, uint8_t marker){
+    // An ISO completion can re-arm the same meta twice.
+    if(!seq_started || seq != last_seq)
+        acquisition.observe(marker);
     if(seq_started){
         uint16_t expect = (uint16_t)(last_seq + 1);
         int16_t delta = (int16_t)(seq - expect);
@@ -241,6 +244,7 @@ void usbCallHandler::note_seq(uint16_t seq){
 }
 
 void usbCallHandler::reset_frame_state(){
+    acquisition.reset();
     seq_started = false;
     reset_alignment_state();
     // Until a frame says otherwise, the gain is the one last set.
@@ -414,11 +418,11 @@ void usbCallHandler::handle_meta_packet(unsigned char *data, int length){
     }
     meta_frame_counter++;
     if(length == 0) return;   // device had no meta armed that frame
-    if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || data[1] != AIO_HDR_MAGIC1_META){
+    if(length != AIO_META_PACKET_SIZE || data[0] != AIO_HDR_MAGIC0 || !aio_header_matches(data[1], AIO_HDR_MAGIC1_META)){
         frames_bad_checksum++;  // corrupt meta counts against validity
         return;
     }
-    note_seq((uint16_t)(data[2] | (data[3] << 8)));
+    note_seq((uint16_t)(data[2] | (data[3] << 8)), data[1]);
     pending_meta.push_back({meta_frame_counter - 1, data[4], data[5], data[6], data[7]});
     recent_meta.push_back({meta_frame_counter - 1, data[4], data[5]});
     if(recent_meta.size() > ISO6_HIST) recent_meta.pop_front();
@@ -883,7 +887,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
     while(true){
         while(bulk_stream.size() - pos >= AIO_BULK_FRAME_XFER &&
               !(bulk_stream[pos+ISO_PACKET_SIZE] == AIO_HDR_MAGIC0 &&
-                bulk_stream[pos+ISO_PACKET_SIZE+1] == AIO_HDR_MAGIC1_BULK)){
+                aio_header_matches(bulk_stream[pos+ISO_PACKET_SIZE+1], AIO_HDR_MAGIC1_BULK))){
             pos++;
         }
         if(bulk_stream.size() - pos < AIO_BULK_FRAME_XFER) break;
@@ -900,7 +904,7 @@ void usbCallHandler::handle_bulk_bytes(unsigned char *data, int length){
                 dispatch_lost_frames((uint16_t)(seq - expect));
             }
         }
-        note_seq(seq);
+        note_seq(seq, hdr[1]);
         if(frame_csum::bulk_frame_csum(payload) == csum){
             frames_ok++;
             dispatch_frame(payload, frame_gain_from_tag(hdr[8], hdr[7]));
