@@ -7,6 +7,7 @@
 #include "ui.h"
 #include "globals.h"
 #include "tiny_adc.h"
+#include "aio_progress.h"
 #include "tiny_dma.h"
 #include "tiny_timer.h"
 #include "tiny_dac.h"
@@ -98,7 +99,7 @@ volatile unsigned char active_transport = TRANSPORT_NONE;
 //A bulk frame is 12 full 64-byte packets (768 bytes, never a short packet):
 //the first 5 (320 bytes) go straight from the half being sent, and the
 //other 7 from bulk_tail: a copy of the remaining 430 payload bytes, the
-//8-byte header, 9 diagnostic bytes and 1 pad byte.  The header used to have
+//9-byte header, 8 diagnostic bytes and 1 pad byte.  The header used to have
 //a packet of its own (13 per frame).  Behind a USB 2.0 hub's transaction
 //translator, back-to-back frames move at about 12.5 packets per
 //millisecond, so a late 13-packet frame made every later one later still;
@@ -131,7 +132,7 @@ static volatile unsigned char meta_prev_csum0;
 static volatile unsigned char meta_prev_csum1;
 static volatile unsigned char meta_prev_counts;
 static volatile unsigned char meta_prev_tags;
-static volatile unsigned char meta_prev_valid = 0;
+static volatile unsigned char meta_prev_marker = 0;
 volatile unsigned char aio_dbg[8];
 
 //The frame checksum goes through the XMEGA's CRC unit by its I/O interface:
@@ -348,6 +349,15 @@ static void main_aio_bulk_kick(void)
 	main_aio_bulk_send();
 }
 
+// The existing CRC work spans many sample periods but less than a DMA
+// block. It separates the two reads without a delay loop or a new interrupt.
+static inline unsigned char aio_progress(unsigned short before2, unsigned short before3)
+{
+    const unsigned short after2 = DMA.CH2.TRFCNT;
+    const unsigned short after3 = DMA.CH3.TRFCNT;
+    return aio_dma_status(global_mode, before2, before3, after2, after3);
+}
+
 static void main_aio_bulk_send(void)
 {
 	//Send the newest complete frame, numbered with the current aio_seq.
@@ -400,6 +410,8 @@ static void main_aio_bulk_send(void)
 		bulk_busy = 0;
 		return;
 	}
+	const unsigned short before2 = DMA.CH2.TRFCNT;
+	const unsigned short before3 = DMA.CH3.TRFCNT;
 	//The tail: the rest of the payload, copied before the ADC comes back
 	//to it, then the header.  The checksum covers exactly the bytes sent,
 	//in the order they are read here: the tail's 430 first, because their
@@ -419,7 +431,7 @@ static void main_aio_bulk_send(void)
 	CRC.STATUS = CRC_BUSY_bm;
 	volatile unsigned char *bulk_hdr = &bulk_tail[BULK_TAIL_PAYLOAD];
 	bulk_hdr[0] = AIO_HDR_MAGIC0;
-	bulk_hdr[1] = AIO_HDR_MAGIC1_BULK;
+	bulk_hdr[1] = AIO_HDR_MAGIC1_BULK | aio_progress(before2, before3);
 	bulk_hdr[2] = aio_seq & 0xff;
 	bulk_hdr[3] = (aio_seq >> 8) & 0xff;
 	BUS_GAP();
@@ -460,7 +472,7 @@ static void main_aio_meta_fill_and_arm(udd_ep_id_t meta_ep)
 	//giving the lag-1 semantics the host expects.  The buffer is only
 	//written here, never while a transfer is pending.
 	iso_meta_buf[0] = AIO_HDR_MAGIC0;
-	iso_meta_buf[1] = AIO_HDR_MAGIC1_META;
+	iso_meta_buf[1] = meta_prev_marker;
 	iso_meta_buf[2] = meta_prev_seq & 0xff;
 	BUS_GAP();
 	iso_meta_buf[3] = (meta_prev_seq >> 8) & 0xff;
@@ -484,6 +496,8 @@ static void main_aio_meta_kick(udd_ep_id_t meta_ep)
 	//backstop for a broken chain (failed re-arm, first frame after enable).
 	aio_seq++;
 	meta_prev_seq = aio_seq;
+	const unsigned short before2 = DMA.CH2.TRFCNT;
+	const unsigned short before3 = DMA.CH3.TRFCNT;
 	meta_prev_csum0 = aio_frame_csum(0);
 	meta_prev_csum1 = aio_frame_csum(1);
 	{
@@ -493,7 +507,9 @@ static void main_aio_meta_kick(udd_ep_id_t meta_ep)
 		meta_prev_tags = acq_tag[0] | (acq_tag[1] << 4);
 		cpu_irq_restore(flags);
 	}
-	meta_prev_valid = 1;
+	// Keep the observation with the two CRCs until the lagged meta goes out.
+	// A zero marker means no frame has been latched since SET_INTERFACE.
+	meta_prev_marker = AIO_HDR_MAGIC1_META | aio_progress(before2, before3);
 	if (!meta_busy) {
 		main_aio_meta_fill_and_arm(meta_ep);
 	}
@@ -544,7 +560,7 @@ void meta_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_ep_id_
 	//Immediately re-arm for the next frame with the currently latched
 	//header.  Waiting for the next SOF instead would lose every other
 	//frame when the host polls this endpoint late in the frame.
-	if (meta_prev_valid) {
+	if (meta_prev_marker) {
 		main_aio_meta_fill_and_arm(ep);
 	}
 }
@@ -720,7 +736,7 @@ static void main_aio_arm_endpoints(void)
 {
 	unsigned char i;
 	aio_seq = 0;
-	meta_prev_valid = 0;
+	meta_prev_marker = 0;
 	meta_busy = 0;
 	aio_dbg[1] = 0;
 	aio_dbg[2] = 0;

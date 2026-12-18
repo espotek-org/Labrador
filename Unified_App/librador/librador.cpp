@@ -729,6 +729,11 @@ int librador_hard_reset()
 }
 #endif
 
+bool librador_acquisition_stalled()
+{
+    return librador_is_connected() && internal_librador_object->usb_driver->acquisition_stalled();
+}
+
 bool librador_iso_thread_is_active()
 {
     if(!internal_librador_object) return false;

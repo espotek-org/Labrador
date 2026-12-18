@@ -820,6 +820,7 @@ class Suite
     void pauseScopeLogic(TestContext& ctx, double hz);
     void transportMeasure(TestContext& ctx, const std::string& t, double hz, bool gates_soak);
     void transportRestarts(TestContext& ctx, const std::string& t);
+    void transportQuiet(TestContext& ctx, const std::string& t);
     void transportSoak(TestContext& ctx, const std::string& t);
     bool soakWindowClean(const StreamCheckResult& r, const SignalOutput out[2]);
     void recordSoakWindow(TestContext& ctx, const StreamCheckResult& r, const SignalOutput out[2]);
@@ -1783,6 +1784,22 @@ void Suite::transportRestarts(TestContext& ctx, const std::string& t)
     }
 }
 
+void Suite::transportQuiet(TestContext& ctx, const std::string& t)
+{
+    m_session.reset();
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
+    ctx.measureText("transport", transportName(m_session->activeTransport()), t);
+    applyPsu(PSU_MIN_V);
+    applySignal(1, SignalSpec::off());
+    applySignal(2, SignalSpec::off());
+    m_session->configureScope(ScopeMode::Ch1Ch2, 64, SETTLE_S);
+    // Both inputs clip to a constant code. Require enough validated frames
+    // to trip the watchdog if the board were reporting no DMA progress.
+    const SampleWindow w = m_session->acquire(3.0);
+    ctx.measure("frames received intact", "", static_cast<double>(w.frames.ok), 3000, 2000);
+    measureCount(ctx, "acquisition stalled", librador_acquisition_stalled(), 0);
+}
+
 void Suite::transportSoak(TestContext& ctx, const std::string& t)
 {
     m_session.reset();
@@ -2140,6 +2157,10 @@ std::vector<HwTest> Suite::catalogue(Level level)
             "USB transport " + ts + ": an 831 Hz sine on CH1 and an 831 Hz triangle on CH2",
             {"board", "transport_" + ts},
             [ts](Suite& s, TestContext& c) { s.transportMeasure(c, ts, ODD_HZ, false); });
+        add("hw.transport." + ts + ".quiet",
+            "USB transport " + ts + " keeps acquiring with both generators off at 64x",
+            {"board", "transport_" + ts},
+            [ts](Suite& s, TestContext& c) { s.transportQuiet(c, ts); });
         add("hw.transport." + ts + ".restarts_831hz",
             "USB transport " + ts + ": " + std::to_string(TRANSPORT_RESTARTS) +
                 " streams started one after another all come up clean, with 831 Hz on both inputs",

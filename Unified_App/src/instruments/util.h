@@ -26,7 +26,7 @@
 namespace constants
 {
 // Desired Firmware Version/Variant
-constexpr uint16_t DESIRED_FW_VERSION = 0x0012;
+constexpr uint16_t DESIRED_FW_VERSION = 0x0013;
 constexpr uint8_t DESIRED_FW_VARIANT = 3;
 
 // Theme Colours
@@ -252,7 +252,6 @@ bool SliderFloatPercent(const char* label, float* v01,
 std::vector<float> linspace(float x_min, float x_max, int resolution);
 ImVec4 GetPlotColour(PlotColour c);
 bool CheckIfInSafetyMode();
-bool CheckIfInUninitialisedMode();
 // The connected board's firmware as "16.3", or the librador error that left
 // it unknown, e.g. "unknown (error -421)".
 std::string DeviceFirmwareText();

@@ -8,6 +8,7 @@ extern "C"
 }
 #include "o1buffer.h"
 #include "viewtrigger.h"
+#include "acquisition_watchdog.h"
 #include "uartstyledecoder.h"
 #include "i2cdecoder.h"
 #include <thread>
@@ -85,7 +86,7 @@ constexpr double LIBRADOR_PSU_MAX_V = 12.0;
 // Bulk framing: every frame is 12 full 64-byte packets, so the stream never
 // contains a short packet (a short packet would terminate a queued URB early
 // and collapse the read-ahead runway).  Each frame is the 750-byte payload,
-// the 8-byte header (magic at payload offset 750), 9 diagnostic bytes and
+// the 9-byte header (magic at payload offset 750), 8 diagnostic bytes and
 // 1 pad byte - a fixed 768-byte stride.  (Firmware before 0x000D gave the
 // header a packet of its own, 13 per frame, more than a full-speed device
 // behind a USB 2.0 hub can stream in a millisecond.)
@@ -102,7 +103,7 @@ constexpr double LIBRADOR_PSU_MAX_V = 12.0;
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0012
+#define EXPECTED_FIRMWARE_VERSION 0x0013
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/
@@ -245,6 +246,7 @@ public:
     // Frame-validation statistics accumulated from the per-frame headers.
     void get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint64_t *dropped, uint64_t *unvalidated);
     void reset_frame_stats();
+    bool acquisition_stalled() const { return acquisition.stalled(); }
     void respondToStartupOrUsbStateChange(bool is_plugged_in, int file_descriptor, bool bootloader_mode);
     void set_bootloader_mode_allowed(bool allowed);
     void initiateFirmwareFlash();
@@ -319,6 +321,7 @@ private:
     std::atomic<uint64_t> frames_bad_checksum{0};
     std::atomic<uint64_t> frames_dropped{0};
     std::atomic<uint64_t> frames_unvalidated{0};
+    AcquisitionWatchdog acquisition;
     bool seq_started = false;
     uint16_t last_seq = 0;
     // Frames an endpoint's queued transfers cover.  One endpoint's (or the
@@ -557,7 +560,7 @@ private:
     void drain_iso6_queues();
     void handle_meta_packet(unsigned char *data, int length);
     void handle_bulk_bytes(unsigned char *data, int length);
-    void note_seq(uint16_t seq);
+    void note_seq(uint16_t seq, uint8_t marker);
     void reset_frame_state();
     void reset_alignment_state();
 

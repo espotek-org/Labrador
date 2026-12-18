@@ -12,7 +12,7 @@
 #include "imgui_te_ui.h"
 #include "app/App.h"
 #include "librador.h"
-#include "instruments/util.h" // CheckIfInUninitialisedMode (hw wedge-detector test)
+#include "instruments/util.h"
 
 #include <chrono>
 #include <cmath>
@@ -95,6 +95,42 @@ static void EnsureSidePanelVisible(ImGuiTestContext* ctx)
 static void RegisterGuiTests(ImGuiTestEngine* e)
 {
     ImGuiTest* t = nullptr;
+
+    t = IM_REGISTER_TEST(e, "gui", "acquisition_watchdog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // Phase-locked starts can match forever, even with real conversions.
+        // Use the same before/after counts in every frame.
+        for (uint8_t marker : {AIO_HDR_MAGIC1_BULK, AIO_HDR_MAGIC1_META})
+        {
+            AcquisitionWatchdog watchdog;
+            const uint8_t moving = marker | aio_dma_status(2, 297, 298, 206, 207);
+            const uint8_t stuck = marker | aio_dma_status(2, 297, 298, 206, 298);
+            IM_CHECK_EQ(moving, marker);
+            IM_CHECK_EQ(stuck, marker | AIO_DMA_IDLE);
+            IM_CHECK(aio_header_matches(stuck, marker));
+            IM_CHECK(!aio_header_matches(stuck ^ 1, marker));
+            for (int i = 0; i < 3000; ++i)
+                watchdog.observe(moving);
+            IM_CHECK(!watchdog.stalled());
+            for (int i = 0; i < 1999; ++i)
+                watchdog.observe(stuck);
+            IM_CHECK(!watchdog.stalled());
+            watchdog.observe(moving);
+            watchdog.observe(stuck);
+            IM_CHECK(!watchdog.stalled());
+            for (int i = 1; i < 2000; ++i)
+                watchdog.observe(stuck);
+            IM_CHECK(watchdog.stalled());
+            watchdog.reset();
+            IM_CHECK(!watchdog.stalled());
+        }
+        for (unsigned mode : {0, 3, 6, 7})
+            IM_CHECK_EQ(aio_dma_status(mode, 10, 0, 730, 0), 0); // wrap, CH3 unused
+        for (unsigned mode : {1, 2, 4})
+            IM_CHECK_EQ(aio_dma_status(mode, 10, 20, 9, 20), AIO_DMA_IDLE);
+        IM_CHECK_EQ(aio_dma_status(2, 10, 20, 10, 19), AIO_DMA_IDLE);
+        IM_CHECK_EQ(aio_dma_status(0, 10, 0, 10, 0), AIO_DMA_IDLE);
+    };
 
     // Diagnostic: dump live window names (run with --qa=dbg when a window
     // path in another test stops resolving).
@@ -1461,7 +1497,6 @@ static void HwMaxGainNoWedgePopup(ImGuiTestContext* ctx)
         ch1_flat = ch1_flat && (v == (*d1)[0]);
     ctx->LogInfo("CH1 at 64x: %s (%.3f V)", ch1_flat ? "railed flat" : "clipped, flickering",
         (*d1)[0]);
-    IM_CHECK(!CheckIfInUninitialisedMode());
 
     // And the app must not have reacted: no wedge popup, no auto-reset (the
     // connection never dropped).
