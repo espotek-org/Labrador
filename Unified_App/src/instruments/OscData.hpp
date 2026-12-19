@@ -337,12 +337,11 @@ public:
 	}
 	// The frequency measurement asks librador for the rate tier's per-channel
 	// rate, which divides the stream's rate in every mode (mode 6 runs at twice
-	// it).  librador is not initialised in LABRADOR_NO_USB runs; the rates
-	// then stay as they are.
+	// it).
 	void FollowRateTier()
 	{
 		const double rate = librador_get_scope_sample_rate();
-		if (rate > 0 && rate != ft_sample_rate)
+		if (rate != ft_sample_rate)
 		{
 			ft_sample_rate = rate;
 			ft_time_window = ft_size / ft_sample_rate;

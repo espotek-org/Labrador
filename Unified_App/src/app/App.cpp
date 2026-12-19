@@ -41,11 +41,14 @@ void App::StartUp()
     m_debug_console.install();
     m_issue_reporter.setLogSource([this] { return m_debug_console.tailText(64 * 1024); });
 
-    // LABRADOR_NO_USB=1 skips all USB init so headless runs (screenshot
+    // LABRADOR_NO_USB=1 keeps the app off the bus so headless runs (screenshot
     // sweeps, docs captures) can run on a machine with a board attached
-    // without connecting to it — connecting can auto-flash firmware.
+    // without connecting to it — connecting can auto-flash firmware. librador
+    // is initialised all the same: it opens nothing on the bus until a board
+    // is looked for (pollDevice), and the app asks it for the rate tier's
+    // sample rates whether or not there is a board.
     m_no_usb = SDL_getenv("LABRADOR_NO_USB") != nullptr;
-    if (!m_no_usb && librador_init(LABRADOR_TRANSPORT_AUTO) < 0)
+    if (librador_init(LABRADOR_TRANSPORT_AUTO) < 0)
         throw std::runtime_error("librador_init failed");
 
 #ifndef __ANDROID__
@@ -619,9 +622,8 @@ void App::Update()
     // The rate tier goes to librador before a board is looked for, so that the
     // stream of one that connects now starts on it (librador selects the tier
     // when a stream starts, and restarts a running stream for a new one). Not
-    // in LABRADOR_NO_USB runs, which have no librador, nor while a flash or
-    // recovery worker owns USB.
-    if (!m_no_usb && !m_flashing && !m_recovering)
+    // while a flash or recovery worker owns USB.
+    if (!m_flashing && !m_recovering)
         m_board.applyRateTier(m_state->rate_tier);
 
     pollDevice();

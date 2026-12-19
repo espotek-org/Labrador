@@ -233,7 +233,8 @@ LIBRADORSHARED_EXPORT int librador_set_rate_tier(int tier);
 LIBRADORSHARED_EXPORT int librador_get_rate_tier();
 // The tier's rates, connected or not: a channel in modes 0-4 and 7, and CH1
 // alone in mode 6 (librador_get_samples_per_second gives the current mode's,
-// and 0 while not streaming).
+// and 0 while not streaming).  They throw std::logic_error before
+// librador_init: there is no number to give, and none is made up.
 LIBRADORSHARED_EXPORT double librador_get_scope_sample_rate();
 LIBRADORSHARED_EXPORT double librador_get_fast_sample_rate();
 // Where the board sits on the USB bus, for problem reports: bus, port path,

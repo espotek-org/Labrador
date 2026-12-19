@@ -240,15 +240,18 @@ int librador_get_rate_tier()
     return internal_librador_object->usb_driver->get_rate_tier();
 }
 
+// A caller that has not initialised librador is told so: the error code the
+// other calls return would pass for a rate here (it was shown as
+// "-0.42 kSa/s").
 double librador_get_scope_sample_rate()
 {
-    CHECK_API_INITIALISED
+    if(!internal_librador_object) throw std::logic_error("librador_get_scope_sample_rate() called before librador_init()");
     return internal_librador_object->usb_driver->scope_sample_rate();
 }
 
 double librador_get_fast_sample_rate()
 {
-    CHECK_API_INITIALISED
+    if(!internal_librador_object) throw std::logic_error("librador_get_fast_sample_rate() called before librador_init()");
     return internal_librador_object->usb_driver->fast_sample_rate();
 }
 

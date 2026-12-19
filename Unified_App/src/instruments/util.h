@@ -118,14 +118,12 @@ enum LineType
 
 // Every rate that divides the scope's per-channel rate evenly (so a capture at
 // it is a whole-number decimation), lowest first.  The rate follows the rate
-// tier (250, 375 or 500 kS/s); before librador is initialised (a
-// LABRADOR_NO_USB run) the highest tier's.  Cached: the UI asks every frame.
+// tier (250, 375 or 500 kS/s).  Cached: the UI asks every frame.
 inline const std::vector<int>& SampleRateDivisors()
 {
 	static int cached_base = -1;
 	static std::vector<int> cached;
-	const double rate = librador_get_scope_sample_rate();
-	const int base = rate > 0 ? (int)rate : (int)MAX_SCOPE_SAMPLE_RATE;
+	const int base = (int)librador_get_scope_sample_rate();
 	if (base != cached_base)
 	{
 		std::vector<int> low, high;
