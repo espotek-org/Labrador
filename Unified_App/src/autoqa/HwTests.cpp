@@ -1169,6 +1169,32 @@ void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
         ~CloseSession() { session.reset(); }
     } close_session{m_session};
     const std::string t = scopeRateTierName(tier);
+    // Tier 1000 over bulk is 16 full packets a millisecond, and the transaction
+    // translator of a USB 2.0 hub carries about 12.5 for a full-speed device
+    // (usbcallhandler.h), so behind one the stream loses frames whatever the
+    // build under test does.  The test is skipped only when libusb names such a
+    // hub in the board's path.  When it names none, or cannot describe the
+    // path, the test runs and is judged as on any other machine.
+    if (tier == ScopeRateTier::T1000 && m_session->activeTransport() == LABRADOR_TRANSPORT_BULK)
+    {
+        std::vector<UsbHub> hubs;
+        if (librador_get_usb_hubs(&hubs) != 0)
+            ctx.note("librador could not list the hubs between the board and the computer, so the test ran as on a "
+                     "board with none");
+        for (const UsbHub& hub : hubs)
+        {
+            if (!hub.high_speed)
+                continue;
+            char id[16];
+            std::snprintf(id, sizeof id, "%04x:%04x", hub.vendor_id, hub.product_id);
+            char where[256];
+            librador_get_usb_location(where, sizeof where);
+            ctx.skip(std::string("tier 1000 over bulk does not fit through the transaction translator of a USB 2.0 "
+                                 "hub, and the board is behind one: hub ") +
+                     id + " at " + hub.location + " (the board: " + where +
+                     "). The test runs with the board on one of the computer's own ports.");
+        }
+    }
     // What the tier's 1 ms frame holds, said here and not asked of librador,
     // so a stream on another tier fails the rate checks.
     const double frame_bytes = tier == ScopeRateTier::T500 ? 500 : tier == ScopeRateTier::T750 ? 750 : 1000;
