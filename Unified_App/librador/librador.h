@@ -244,6 +244,11 @@ LIBRADORSHARED_EXPORT double librador_get_fast_sample_rate();
 // Copies at most len - 1 bytes and a NUL.  Returns 0, -420 before
 // librador_init, or -1 when no board is open (buf then says why).
 LIBRADORSHARED_EXPORT int librador_get_usb_location(char* buf, int len);
+// The hubs between the board and the computer, nearest the board first; the
+// computer's own root hub is not one of them.  Returns 0, -420 before
+// librador_init, or -1 when no board is open or libusb cannot describe the
+// path (hubs is then left empty).
+LIBRADORSHARED_EXPORT int librador_get_usb_hubs(std::vector<UsbHub>* hubs);
 LIBRADORSHARED_EXPORT void librador_set_uart_decode_settings(int ch, UartSettings new_settings);
 LIBRADORSHARED_EXPORT void librador_set_i2c_is_decoding(bool new_decode_on);
 LIBRADORSHARED_EXPORT char * librador_get_uart_string(int ch, bool* parity_check);

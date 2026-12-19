@@ -1964,39 +1964,70 @@ int usbCallHandler::send_mode_and_gain(){
     return 0;
 }
 
-std::string usbCallHandler::usb_location(){
-    if(!handle){
-        throw std::runtime_error("no board is open");
-    }
-    libusb_device *dev = libusb_get_device(handle);
+// "bus 1, ports 1.2": the bus and the chain of hub ports that lead to a device.
+static std::string usb_place(libusb_device *dev){
     uint8_t ports[8];
     const int n_ports = libusb_get_port_numbers(dev, ports, sizeof ports);
+    if(n_ports < 0){
+        throw std::runtime_error(std::string("libusb_get_port_numbers failed: ") + libusb_error_name(n_ports));
+    }
     std::string out = "bus " + std::to_string(libusb_get_bus_number(dev)) + ", ports ";
     for(int i = 0; i < n_ports; i++){
         out += (i ? "." : "") + std::to_string(ports[i]);
     }
-    const int speed = libusb_get_device_speed(dev);
-    out += speed == LIBUSB_SPEED_FULL ? ", full speed" : speed == LIBUSB_SPEED_HIGH ? ", high speed" : ", speed " + std::to_string(speed);
+    return out;
+}
+
+std::vector<UsbHub> usbCallHandler::usb_hubs(){
+    if(!handle){
+        throw std::runtime_error("no board is open");
+    }
     // libusb_get_parent() is only valid while a device list is held.
     libusb_device **list = nullptr;
     const ssize_t n_devices = libusb_get_device_list(ctx, &list);
     if(n_devices < 0){
         throw std::runtime_error(std::string("libusb_get_device_list failed: ") + libusb_error_name((int)n_devices));
     }
-    int hubs = 0;
-    std::string chain;
-    for(libusb_device *p = libusb_get_parent(dev); p; p = libusb_get_parent(p)){
-        libusb_device_descriptor d;
-        if(libusb_get_device_descriptor(p, &d) != 0) continue;
-        // The root hub (no parent of its own) is the host controller's, not a hub in the path.
-        if(!libusb_get_parent(p)) break;
-        char id[16];
-        snprintf(id, sizeof id, "%04x:%04x", d.idVendor, d.idProduct);
-        chain += (hubs ? ", " : "") + std::string(id);
-        hubs++;
+    std::vector<UsbHub> hubs;
+    try{
+        for(libusb_device *p = libusb_get_parent(libusb_get_device(handle)); p; p = libusb_get_parent(p)){
+            // The host controller's own root hub is not a hub in the path.
+            // libusb lists it on Linux and Windows, as a device with no
+            // parent that sits on no port, and leaves it out on macOS, where
+            // the last device of the chain is a real hub on one of the
+            // computer's ports.
+            uint8_t ports[8];
+            if(!libusb_get_parent(p) && libusb_get_port_numbers(p, ports, sizeof ports) == 0) break;
+            libusb_device_descriptor d;
+            const int rc = libusb_get_device_descriptor(p, &d);
+            if(rc != 0){
+                throw std::runtime_error(std::string("libusb_get_device_descriptor failed for a hub: ") + libusb_error_name(rc));
+            }
+            hubs.push_back({d.idVendor, d.idProduct, libusb_get_device_speed(p) == LIBUSB_SPEED_HIGH, usb_place(p)});
+        }
+    }
+    catch(...){
+        libusb_free_device_list(list, 1);
+        throw;
     }
     libusb_free_device_list(list, 1);
-    out += hubs ? "; behind " + std::to_string(hubs) + " hub" + (hubs > 1 ? "s" : "") + " (" + chain + ")" : "; no hub between it and the computer";
+    return hubs;
+}
+
+std::string usbCallHandler::usb_location(){
+    const std::vector<UsbHub> hubs = usb_hubs();
+    libusb_device *dev = libusb_get_device(handle);
+    std::string out = usb_place(dev);
+    const int speed = libusb_get_device_speed(dev);
+    out += speed == LIBUSB_SPEED_FULL ? ", full speed" : speed == LIBUSB_SPEED_HIGH ? ", high speed" : ", speed " + std::to_string(speed);
+    std::string chain;
+    for(const UsbHub &hub : hubs){
+        char id[16];
+        snprintf(id, sizeof id, "%04x:%04x", hub.vendor_id, hub.product_id);
+        chain += (chain.empty() ? "" : ", ") + std::string(id);
+    }
+    out += hubs.empty() ? "; no hub between it and the computer"
+                        : "; behind " + std::to_string(hubs.size()) + " hub" + (hubs.size() > 1 ? "s" : "") + " (" + chain + ")";
     return out;
 }
 

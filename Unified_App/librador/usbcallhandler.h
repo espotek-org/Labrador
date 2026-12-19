@@ -163,6 +163,20 @@ typedef struct fGenSettings{
 
 struct SDL_IOStream;
 
+// A hub between the board and the computer, as libusb describes it.
+struct UsbHub
+{
+    uint16_t vendor_id;
+    uint16_t product_id;
+    // libusb reports the hub itself running at high speed (480 Mbit/s): a USB
+    // 2.0 hub, which carries the board's full-speed traffic through its
+    // transaction translator.  False when libusb reports any other speed for
+    // the hub, or none.
+    bool high_speed;
+    // Where the hub itself sits, e.g. "bus 1, ports 1.4".
+    std::string location;
+};
+
 class usbCallHandler
 {
 public:
@@ -181,9 +195,13 @@ public:
     // on.  A change while streaming stops the stream and starts it again on
     // the new tier, as a new device mode does.
     int set_rate_tier(int tier);
+    // The hubs between the board and the computer, nearest the board first.
+    // Throws std::runtime_error when no board is open or libusb cannot
+    // describe one of them.
+    std::vector<UsbHub> usb_hubs();
     // Where the board sits on the USB bus, for problem reports: bus and port
     // path, speed, and every hub between it and the root port (VID:PID).
-    // Throws std::runtime_error when no board is open.
+    // Throws as usb_hubs() does.
     std::string usb_location();
     int get_rate_tier() const { return rate_tier; }
     // The tier's rates, connected or not: a channel in modes 0-4 and 7, and

@@ -274,6 +274,21 @@ int librador_get_usb_location(char* buf, int len)
     return rc;
 }
 
+int librador_get_usb_hubs(std::vector<UsbHub>* hubs)
+{
+    hubs->clear();
+    CHECK_API_INITIALISED
+    try
+    {
+        *hubs = internal_librador_object->usb_driver->usb_hubs();
+    }
+    catch (const std::runtime_error&)
+    {
+        return -1;
+    }
+    return 0;
+}
+
 double librador_get_samples_per_second()
 {
     // 0 = "not streaming yet"; callers already branch on it, and it is also
