@@ -1,8 +1,11 @@
 #include "autoqa/AutoQa.h"
 
 #include "app/App.h"
+#include "app/settings.h"
 #include "autoqa/HwTests.h"
 #include "autoqa/Png.h"
+#include "platform/paths.h"
+#include "state/InstrumentState.h"
 #include "ui/Frontend.h"
 
 #include "JsonWriter.h"
@@ -262,12 +265,17 @@ static const char* archName()
 
 // --- AutoQa --------------------------------------------------------------------
 static const char* const WINDOW_TEST_ID = "gui.window.on_screen";
+static const char* const SETTINGS_TEST_ID = "gui.settings.saved";
 
 std::vector<TestSpec> screenshotTestSpecs()
 {
     std::vector<TestSpec> specs;
     specs.push_back(TestSpec{WINDOW_TEST_ID, "gui",
                              "The window opens inside the screen's usable area, title bar included", {}, {}});
+    specs.push_back(TestSpec{SETTINGS_TEST_ID, "gui",
+                             "Calibration and gain saved by the app are read back as a restarted app reads them, "
+                             "in the user's settings folder and in a folder with a non-ASCII name",
+                             {}, {}});
     for (const Shot& shot : shotMatrix())
         specs.push_back(TestSpec{shot.id(), "gui", "Screenshot: " + shot.caption(),
                                  shot.board ? std::vector<std::string>{"board"} : std::vector<std::string>{}, {}});
@@ -545,6 +553,12 @@ void AutoQa::shotFrame(App& app)
         m_shot++;
         return;
     }
+    if (planned.test.id == SETTINGS_TEST_ID)
+    {
+        m_runner.run(planned.test, [this](TestContext& ctx) { evaluateSettingsSaved(ctx); });
+        m_shot++;
+        return;
+    }
     const Shot& shot = shotFor(planned.test.id);
     switch (m_step)
     {
@@ -644,6 +658,118 @@ void AutoQa::evaluateWindowPlacement(TestContext& ctx) const
                 p.usable.x + p.usable.w);
     ctx.measure("frame bottom edge", "", p.client.y + p.client.h + p.bottom, std::nullopt, std::nullopt,
                 p.usable.y + p.usable.h);
+}
+
+// The settings gui.settings.saved writes: first some, then these over them, as a
+// later save of the app replaces the file an earlier one made. The calibration is
+// mi-hol's (discussion #471).
+static constexpr double FIRST_VREF[2] = {1.60, 1.61}, FIRST_GAIN_SCALE[2] = {0.99, 0.98};
+static constexpr double SAVED_VREF[2] = {1.5391, 1.4785}, SAVED_GAIN_SCALE[2] = {1.0257, 1.0102};
+static constexpr double SAVED_PSU_OFFSET_V = 0.058;
+static constexpr double SAVED_GAIN = 8;
+// Settings keeps numbers with 6 significant digits.
+static constexpr double SAVED_TOLERANCE = 1e-6;
+
+struct SavedBack
+{
+    bool file_exists = false;
+    InstrumentState state; // as a restarted app loads it
+};
+
+static void removeIfPresent(const std::string& path)
+{
+    if (SDL_GetPathInfo(path.c_str(), nullptr) && !SDL_RemovePath(path.c_str()))
+        throw std::runtime_error("cannot remove " + path + ": " + SDL_GetError());
+}
+
+// Saves a calibration and gain into `path` with the app's own Settings and
+// InstrumentState, twice, then reads them back with new ones, as the app does
+// when it starts.
+static SavedBack saveAndReadBack(const std::string& path)
+{
+    InstrumentState written;
+    written.auto_gain = false;
+    written.gain = 32;
+    written.calibration.scope_valid = true;
+    written.calibration.psu_valid = true;
+    for (int i = 0; i < 2; i++)
+    {
+        written.calibration.vref[i] = FIRST_VREF[i];
+        written.calibration.gain_scale[i] = FIRST_GAIN_SCALE[i];
+    }
+    Settings settings;
+    settings.useFile(path);
+    settings.load();
+    written.save(settings);
+    settings.save();
+
+    written.gain = SAVED_GAIN;
+    for (int i = 0; i < 2; i++)
+    {
+        written.calibration.vref[i] = SAVED_VREF[i];
+        written.calibration.gain_scale[i] = SAVED_GAIN_SCALE[i];
+    }
+    written.calibration.psu_offset_v = SAVED_PSU_OFFSET_V;
+    written.save(settings);
+    settings.save();
+
+    SavedBack back;
+    back.file_exists = SDL_GetPathInfo(path.c_str(), nullptr);
+    Settings restarted;
+    restarted.useFile(path);
+    restarted.load();
+    back.state.load(restarted);
+    return back;
+}
+
+static void judgeSavedBack(TestContext& ctx, const std::string& where, const SavedBack& back)
+{
+    const CalibrationState& c = back.state.calibration;
+    ctx.measureText(where + ": settings file exists after saving", back.file_exists ? "yes" : "no", "yes");
+    ctx.measureText(where + ": oscilloscope calibration read back", c.scope_valid ? "yes" : "no", "yes");
+    for (int i = 0; i < 2; i++)
+    {
+        const std::string ch = " CH" + std::to_string(i + 1);
+        ctx.measure(where + ":" + ch + " vref", "V", c.vref[i], SAVED_VREF[i], SAVED_VREF[i] - SAVED_TOLERANCE,
+                    SAVED_VREF[i] + SAVED_TOLERANCE);
+        ctx.measure(where + ":" + ch + " gain correction", "x", c.gain_scale[i], SAVED_GAIN_SCALE[i],
+                    SAVED_GAIN_SCALE[i] - SAVED_TOLERANCE, SAVED_GAIN_SCALE[i] + SAVED_TOLERANCE);
+    }
+    ctx.measureText(where + ": power supply calibration read back", c.psu_valid ? "yes" : "no", "yes");
+    ctx.measure(where + ": power supply offset", "V", c.psu_offset_v, SAVED_PSU_OFFSET_V,
+                SAVED_PSU_OFFSET_V - SAVED_TOLERANCE, SAVED_PSU_OFFSET_V + SAVED_TOLERANCE);
+    ctx.measure(where + ": scope gain", "x", back.state.gain, SAVED_GAIN, SAVED_GAIN, SAVED_GAIN);
+    ctx.measureText(where + ": automatic gain", back.state.auto_gain ? "on" : "off", "off");
+}
+
+// mi-hol (discussion #471, December 2026): on Windows his calibration seemed not
+// to survive a restart of the app. The app keeps it, with the gain, in
+// settings.ini in the user's settings folder, and on starting reads that file
+// back with a new Settings and InstrumentState. This does the same with the
+// app's own code in two folders. One is named "settings-Jürgen", because a
+// Windows profile with a name like that puts a non-ASCII character in every
+// path under it. The other is the user's own settings folder, under a probe
+// name, so the user's settings.ini is never opened; the probe is removed before
+// anything is judged.
+void AutoQa::evaluateSettingsSaved(TestContext& ctx) const
+{
+    const std::string unicode_dir = m_out + "/settings-J\xC3\xBCrgen";
+    if (!SDL_CreateDirectory(unicode_dir.c_str()))
+        throw std::runtime_error("cannot create " + unicode_dir + ": " + SDL_GetError());
+    const std::string unicode_path = unicode_dir + "/settings.ini";
+    const std::string user_path = getPrefPath() + "auto-qa-probe.ini";
+    // What an earlier run stopped in this test left behind.
+    for (const std::string& p : {unicode_path, user_path})
+        removeIfPresent(p);
+
+    const SavedBack unicode = saveAndReadBack(unicode_path);
+    const SavedBack user = saveAndReadBack(user_path);
+    for (const std::string& p : {unicode_path, unicode_path + ".tmp", user_path, user_path + ".tmp"})
+        removeIfPresent(p);
+    removeIfPresent(unicode_dir);
+
+    judgeSavedBack(ctx, "non-ASCII folder", unicode);
+    judgeSavedBack(ctx, "user's settings folder", user);
 }
 
 void AutoQa::evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, int h,

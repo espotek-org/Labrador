@@ -50,8 +50,10 @@ or the AppImage itself.
   progress.log.
 - The user's settings are never touched: the run keeps its settings in
   `<out_dir>/isolated-settings/settings.ini`, deleted at the end, and writes no
-  `imgui.ini`. The calibration wizard never runs and the board's stored
-  calibration is never written.
+  `imgui.ini`. `gui.settings.saved` writes a probe, `auto-qa-probe.ini`, beside
+  the user's `settings.ini` and removes it again; it never opens `settings.ini`.
+  The calibration wizard never runs and the board's stored calibration is never
+  written.
 - The board ends on the bundled firmware: the firmware round trip always
   finishes by checking that and flashing the bundled image back if needed.
 - Nothing is timed in frames: every wait is wall-clock, so slow software GL
@@ -80,15 +82,19 @@ clean 60 s windows instead of one, and its title says so. The assignment lives i
 between levels means moving its id from one list to another (an id there that
 names no test stops the app).
 
-- `quick` (30 tests, a few minutes): `hw.board.present`, both `hw.wiring`
+- `quick` (31 tests, a few minutes): `hw.board.present`, both `hw.wiring`
   tests, both `hw.noise` tests, the eight `hw.siggen.chN.<wave>_831hz`,
   `hw.siggen.dc_levels`, `hw.gain.x0_5_831hz`, `hw.gain.x4_831hz`,
   `hw.gain.x64_831hz`, `hw.trigger.ch1_rising_831hz`,
   `hw.trigger.ch2_rising_square_831hz`, `hw.transport.<t>.measure` and
   `.measure_831hz` for bulk, iso1 and iso6, `gui.window.on_screen` (the window
-  opens inside the screen's usable area, title bar included), and four
-  screenshots: desktop, compact and mobile in Classic Dark with the board, and
-  desktop with USB off.
+  opens inside the screen's usable area, title bar included),
+  `gui.settings.saved` (a calibration and gain the app saves are what a
+  restarted app reads back, in the user's settings folder and in a folder
+  named `settings-Jürgen` under `<out_dir>`, since a Windows profile named
+  like that puts a non-ASCII character in every path under it; it needs no
+  board), and four screenshots: desktop, compact and mobile in Classic Dark
+  with the board, and desktop with USB off.
 - `standard`: every other test, the firmware round trip included.
 - `thorough`: no extra tests yet, only the five-window soaks.
 
