@@ -103,8 +103,8 @@ std::string describeCaptureError(int rc)
     case -3:
         return "the trigger channel is not streaming in this scope mode";
     case -4:
-        return "invalid window: '--pre' plus '--post' must fit in the 10 s sample "
-               "buffer with 0.5 s to spare";
+        return "invalid window: '--pre' plus '--post' must fit in the sample buffer "
+               "(5,000,000 samples a channel) with 0.5 s to spare";
     case -5:
         return "timed out waiting for the trigger";
     case -6:
