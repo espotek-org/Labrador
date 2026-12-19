@@ -19,6 +19,8 @@ namespace
 {
 constexpr const char* kPopupTitle = "1 MSa/s Beta Sample Rate###RateBetaPopup";
 
+bool g_open_requested = false;
+
 bool DrawPrimaryButton(const char* label, const ImVec2& size)
 {
     const ThemeSpec& th = CurrentTheme();
@@ -49,17 +51,23 @@ bool DrawPrimaryButton(const char* label, const ImVec2& size)
 }
 } // namespace
 
+void openRateBetaPopup()
+{
+    g_open_requested = true;
+}
+
 void drawRateBetaPopup(App& app)
 {
     static bool s_opened = false;
 
     const bool should_show
         = app.rateBetaPopupPending() && app.state().rate_tier != RateTier::Tier1000;
-    if (should_show && !s_opened
+    if ((should_show || g_open_requested) && !s_opened
         && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
     {
         ImGui::OpenPopup(kPopupTitle);
         s_opened = true;
+        g_open_requested = false;
     }
 
     const ImVec2 disp = ImGui::GetIO().DisplaySize;

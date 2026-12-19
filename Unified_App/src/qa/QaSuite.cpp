@@ -11,6 +11,7 @@
 #include "imgui_te_engine.h"
 #include "imgui_te_ui.h"
 #include "app/App.h"
+#include "app/RateBetaPopup.h"
 #include "librador.h"
 #include "instruments/util.h"
 
@@ -90,6 +91,15 @@ static void EnsureSidePanelVisible(ImGuiTestContext* ctx)
     if (ctx->ItemExists("**/Show Panel##tb"))
         ctx->ItemClick("**/Show Panel##tb");
     IM_CHECK_SILENT(ctx->ItemExists("**/Hide Panel##tb"));
+}
+
+// ImGui keeps every window it ever saw registered, so a bare GetWindowByRef
+// happily returns the desktop's stale "Main Window" while the mobile layout
+// is on screen (and clicks under it then go nowhere).
+static ImGuiWindow* QaActiveWindow(ImGuiTestContext* ctx, const char* ref)
+{
+    ImGuiWindow* w = ctx->GetWindowByRef(ref);
+    return (w != nullptr && w->WasActive) ? w : nullptr;
 }
 
 static void RegisterGuiTests(ImGuiTestEngine* e)
@@ -262,6 +272,122 @@ static void RegisterGuiTests(ImGuiTestEngine* e)
         IM_CHECK(ctx->ItemExists("**/Switch to multimeter mode"));
         ctx->ItemClick("**/rail/Scope");
     };
+
+    // Device > Sample rate sets the rate tier, librador is told, the fast
+    // mode is named with the tier's rate, and a new tier releases a pause
+    // (the record it froze was taken at the old rates).
+    t = IM_REGISTER_TEST(e, "gui", "rate_tier_menu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        IM_CHECK(App::running() != nullptr);
+        InstrumentState& state = App::running()->state();
+        const InstrumentState before = state;
+        ImGuiTestItemInfo toolbar = ctx->WindowInfo("//Main Window/##toolbar");
+        IM_CHECK(toolbar.Window != nullptr);
+
+        struct Tier { RateTier tier; const char* menu; const char* fast_mode; double scope_rate; double fast_rate; };
+        // A '/' in a label is written "\\/" in a test path.
+        const Tier tiers[] = {
+            { RateTier::Tier500, "Device/Sample rate/500 kSa\\/s", "//##Combo_00/CH1 oscilloscope, 500 kSps", 250e3, 500e3 },
+            { RateTier::Tier1000, "Device/Sample rate/1 MSa\\/s (beta)", "//##Combo_00/CH1 oscilloscope, 1 MSps", 500e3, 1e6 },
+            { RateTier::Tier750, "Device/Sample rate/750 kSa\\/s", "//##Combo_00/CH1 oscilloscope, 750 kSps", 375e3, 750e3 },
+        };
+        for (const Tier& t : tiers)
+        {
+            // Paused in the app and in librador, as a board's frames would
+            // leave it (Board::update sends the pause only to a board).
+            state.setPaused(true);
+            IM_CHECK_EQ(librador_set_paused(1, true), 0);
+            IM_CHECK_EQ(librador_set_paused(2, true), 0);
+            ctx->Yield(2);
+
+            ctx->MenuClick(t.menu);
+            ctx->Yield(3);
+            IM_CHECK(state.rate_tier == t.tier);
+            IM_CHECK_EQ(librador_get_rate_tier(), (int)t.tier);
+            IM_CHECK_EQ(librador_get_scope_sample_rate(), t.scope_rate);
+            IM_CHECK_EQ(librador_get_fast_sample_rate(), t.fast_rate);
+            IM_CHECK(!state.paused());
+            IM_CHECK(!librador_get_paused(1));
+            IM_CHECK(!librador_get_paused(2));
+
+            ctx->ItemClick(ctx->GetID("##toolbar_mode", toolbar.Window->ID));
+            IM_CHECK(ctx->ItemExists(t.fast_mode));
+            ctx->PopupCloseAll();
+            SetMainRef(ctx);
+        }
+        state = before;
+        ctx->Yield(3);
+    };
+
+    // The 1 MSa/s beta popup: staying leaves the tier alone, trying sets
+    // tier 1000, and either closes it. QA runs never show it by themselves.
+    t = IM_REGISTER_TEST(e, "gui", "rate_beta_popup");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        IM_CHECK(App::running() != nullptr);
+        IM_CHECK(!App::running()->rateBetaPopupPending());
+        InstrumentState& state = App::running()->state();
+        const InstrumentState before = state;
+        state.rate_tier = RateTier::Tier750;
+        ctx->Yield(2);
+
+        openRateBetaPopup();
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###RateBetaPopup") != nullptr);
+        ctx->ItemClick("//###RateBetaPopup/Stay on 750 kSa\\/s");
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###RateBetaPopup") == nullptr);
+        IM_CHECK(state.rate_tier == RateTier::Tier750);
+
+        openRateBetaPopup();
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###RateBetaPopup") != nullptr);
+        ctx->ItemClick("//###RateBetaPopup/Try 1 MSa\\/s (beta)");
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###RateBetaPopup") == nullptr);
+        IM_CHECK(state.rate_tier == RateTier::Tier1000);
+        IM_CHECK_EQ(librador_get_rate_tier(), (int)RateTier::Tier1000);
+
+        state = before;
+        ctx->Yield(3);
+    };
+
+    // Help > Report a problem: nothing can be sent without a description, a
+    // description enables sending, and Cancel closes the dialog. The report
+    // is never sent from here.
+    t = IM_REGISTER_TEST(e, "gui", "report_problem_dialog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        IM_CHECK(App::running() != nullptr);
+        IM_CHECK(App::running()->issueReporter().state() == IssueReporter::State::Idle);
+        ctx->MenuClick("Help/Report a problem");
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###ReportProblemDialog") != nullptr);
+        ctx->SetRef("//###ReportProblemDialog");
+
+        const auto send_disabled = [ctx]() {
+            const ImGuiTestItemInfo send = ctx->ItemInfo("Send report");
+            IM_CHECK_RETV(send.ID != 0, true);
+            return (send.ItemFlags & ImGuiItemFlags_Disabled) != 0;
+        };
+        IM_CHECK(send_disabled());
+        ctx->ItemClick("##report_description");
+        ctx->KeyChars("GUI test of the dialog; this report is not sent");
+        ctx->Yield(2);
+        IM_CHECK(!send_disabled());
+        // Empty again, so the next time the dialog opens it starts clean.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(2);
+        IM_CHECK(send_disabled());
+
+        ctx->ItemClick("Cancel");
+        ctx->Yield(3);
+        IM_CHECK(QaActiveWindow(ctx, "//###ReportProblemDialog") == nullptr);
+        IM_CHECK(App::running()->issueReporter().state() == IssueReporter::State::Idle);
+        SetMainRef(ctx);
+    };
 }
 
 // ---- Interaction fuzz suite ---------------------------------------------------
@@ -272,7 +398,7 @@ static void RegisterGuiTests(ImGuiTestEngine* e)
 //           app, wedge the headless harness, or rewrite board calibration.
 // Neither runs under plain --qa (see QaSetup: "all" maps to gui+hw).
 // Blacklist: quit/reflash (hardware safety), native file dialogs (cannot be
-// driven headlessly), external URLs.
+// driven headlessly), external URLs, and sending a problem report (an upload).
 
 #include "SDL3/SDL.h"
 
@@ -280,7 +406,7 @@ static bool FuzzBlacklisted(const char* label)
 {
     static const char* bad[] = { "Quit", "Reflash", "CSV", "recording",
         "Replay", "Reset USB", "espotek", "GitHub", "Export", "Load",
-        "Browse", "Start" };
+        "Browse", "Start", "Send report" };
     if (label == nullptr)
         return false;
     for (const char* b : bad)
@@ -301,15 +427,6 @@ static bool QaClickOk(ImGuiTestContext* ctx, const char* ref)
 }
 
 // Window lookup that ignores windows from layouts no longer rendering:
-// ImGui keeps every window it ever saw registered, so a bare GetWindowByRef
-// happily returns the desktop's stale "Main Window" while the mobile layout
-// is on screen (and clicks under it then go nowhere).
-static ImGuiWindow* QaActiveWindow(ImGuiTestContext* ctx, const char* ref)
-{
-    ImGuiWindow* w = ctx->GetWindowByRef(ref);
-    return (w != nullptr && w->WasActive) ? w : nullptr;
-}
-
 // Bring the app back to the desktop layout from whatever layout AND page the
 // fuzz walks left it on. Deliberately UI-driven: the escape paths are the
 // same ones a user has.
@@ -933,6 +1050,10 @@ static void RegisterFuzzTests(ImGuiTestEngine* e)
         InstrumentState& state = App::running()->state();
         const InstrumentState before = state;
 
+        // The rate tier first, and given a frame to reach librador: a new
+        // tier releases a pause, which is one of the settings set below.
+        state.rate_tier = RateTier::Tier500;
+        ctx->Yield(2);
         state.supply_v = 9.5f;
         state.input = InputMode::LogicLogic;
         state.gain = 2;
@@ -963,7 +1084,8 @@ static void RegisterFuzzTests(ImGuiTestEngine* e)
 
         const auto text = [&state]() {
             std::ostringstream out;
-            out << state.supply_v << ' ' << (int)state.input << ' ' << state.gain << ' ' << state.auto_gain;
+            out << state.supply_v << ' ' << rateTierSettingValue(state.rate_tier) << ' ' << (int)state.input << ' '
+                << state.gain << ' ' << state.auto_gain;
             for (int i = 0; i < 2; i++)
             {
                 const ChannelState& c = state.ch[i];
