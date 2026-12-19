@@ -276,6 +276,15 @@ static uint16_t udd_ctrl_payload_nb_trans;
  * is smaller than control endpoint size
  */
 static uint8_t udd_ctrl_buffer[USB_DEVICE_EP_CTRL_SIZE];
+#if defined(AIO_INTERFACE)
+// Labrador: the UDC copies flash-resident descriptors through this buffer
+// during a control IN data stage (udc_set_flash_payload in udc.c).  The
+// SETUP packet has been copied out of it by then.
+uint8_t *udd_ctrl_buffer_for_in(void)
+{
+	return udd_ctrl_buffer;
+}
+#endif
 
 /**
  * \brief Reset control endpoint management
@@ -370,7 +379,15 @@ typedef struct {
 } udd_ep_job_t;
 
 //! Array to register a job on bulk/interrupt/isochronous endpoint
-static udd_ep_job_t udd_ep_job[USB_DEVICE_MAX_EP * 2];
+#if defined(AIO_INTERFACE)
+//Labrador has IN endpoints only, so it keeps a job for each IN endpoint and
+//none for OUT: 90 bytes of SRAM that isoBuf needs.  udd_ep_is_valid()
+//refuses OUT endpoints, and the standard endpoint requests check it.
+#define UDD_EP_JOB_COUNT USB_DEVICE_MAX_EP
+#else
+#define UDD_EP_JOB_COUNT (USB_DEVICE_MAX_EP * 2)
+#endif
+static udd_ep_job_t udd_ep_job[UDD_EP_JOB_COUNT];
 
 /**
  * \brief Buffer to store the data received on bulk/interrupt endpoints
@@ -478,7 +495,7 @@ void udd_enable(void)
 	}
 #if (0!=USB_DEVICE_MAX_EP)
 	// Reset internal variables
-	for (i = 0; i < (USB_DEVICE_MAX_EP * 2); i++) {
+	for (i = 0; i < UDD_EP_JOB_COUNT; i++) {
 		udd_ep_job[i].busy = false;
 	}
 #endif
@@ -954,19 +971,21 @@ void udd_interrupt_tc(void)
 	if ((active_transport == TRANSPORT_ISO6)
 			&& (ep >= (1 | USB_EP_DIR_IN)) && (ep <= (6 | USB_EP_DIR_IN))) {
 		uint8_t slice = (ep & USB_EP_ADDR_MASK) - 1;
-		uint16_t start = slice * 125;
-		// usb_state is only ever 0 or 1.  Adding rather than multiplying
-		// keeps this path inside the call-clobbered registers, so the
-		// function's prologue stays empty (see src/usb_isr.s).
-		if (global_mode < 5) {
-			// Modes 0-4: slices 0-2 are the first channel's half, 3-5 the second's.
-			if (slice > 2) start += HALFPACKET_SIZE;
-			if (usb_state) start += HALFPACKET_SIZE;
-		} else if (usb_state) {
-			start += PACKET_SIZE;
+		uint16_t start = 0;
+		// Slices 0-2 carry the frame's first half and 3-5 its second (the
+		// tier's sizes, globals.h): in modes 0-4 the two channels' rings, in
+		// modes 6 and 7 the two halves of one frame buffer.  usb_state is only ever 0 or 1.  Adding rather than
+		// multiplying keeps this path inside the call-clobbered registers,
+		// so the function's prologue stays empty (see src/usb_isr.s).
+		if (slice > 2) {
+			slice -= 3;
+			start = (global_mode < 5) ? PACKET_SIZE : HALFPACKET_SIZE;
 		}
+		if (slice == 1) start += iso6_slice_bytes;
+		else if (slice == 2) start += 2 * iso6_slice_bytes;
+		if (usb_state) start += (global_mode < 5) ? HALFPACKET_SIZE : PACKET_SIZE;
 		udd_endpoint_in_reset_nb_sent(ep_ctrl);
-		udd_endpoint_in_set_bytecnt(ep_ctrl, 125);
+		udd_endpoint_in_set_bytecnt(ep_ctrl, iso6_slice_bytes);
 		udd_endpoint_set_buf(ep_ctrl, (uint8_t *)&isoBuf[start]);
 		udd_endpoint_clear_NACK0(ep_ctrl);
 		goto udd_interrupt_tc_end;
@@ -1023,6 +1042,21 @@ static void udd_ep_init(udd_ep_id_t ep, uint8_t bmAttributes,
 	type = USB_EP_TYPE_CONTROL_gc;
 #endif
 
+#ifdef AIO_INTERFACE
+	// Labrador: the rate tiers' endpoints have sizes the hardware has no
+	// setting for (iso6 84, 125 and 168; iso1 500, 750 and 1000).  An IN
+	// endpoint sends the byte count it is armed with, up to the setting, so
+	// take the next setting up.
+	if (MaxEndpointSize > 512) {
+		MaxEndpointSize = 1023;
+	} else if (MaxEndpointSize > 256) {
+		MaxEndpointSize = 512;
+	} else if (MaxEndpointSize > 128) {
+		MaxEndpointSize = 256;
+	} else if (MaxEndpointSize > 64) {
+		MaxEndpointSize = 128;
+	}
+#endif
 	// Translate USB endpoint size to hardware defines
 	switch (MaxEndpointSize) {
 	default:
@@ -1401,12 +1435,21 @@ static uint16_t udd_ep_get_size(UDD_EP_t * ep_ctrl)
 
 static udd_ep_job_t *udd_ep_get_job(udd_ep_id_t ep)
 {
+#if defined(AIO_INTERFACE)
+	return &udd_ep_job[(ep & USB_EP_ADDR_MASK) - 1];
+#else
 	return &udd_ep_job[(2 * (ep & USB_EP_ADDR_MASK) +
 		((ep & USB_EP_DIR_IN) ? 1 : 0)) - 2];
+#endif
 }
 
 bool udd_ep_is_valid(udd_ep_id_t ep)
 {
+#if defined(AIO_INTERFACE)
+	if (!(ep & USB_EP_DIR_IN)) {
+		return false;
+	}
+#endif
 	ep &= USB_EP_ADDR_MASK;
 	if (ep == 0) {
 		return false;

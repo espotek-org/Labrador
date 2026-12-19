@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 
 namespace
 {
@@ -269,6 +270,25 @@ void Board::applyCalibration(const CalibrationState& c)
         m_calibration_sent = true;
         m_supply_sent_at = -1; // the offset counts from the next time the voltage is set
     }
+}
+
+// librador is asked which tier it is on, so nothing here has to remember what
+// was sent, and a librador that has been started again gets the tier again.
+// Its tiers are numbered as RateTier is (LABRADOR_RATE_TIER_500 = 0). While
+// streaming, librador restarts the stream on the new tier's alternate setting;
+// a failure there is reported, and the wedge check deals with a stream that
+// does not come back.
+void Board::applyRateTier(InstrumentState& state)
+{
+    const RateTier tier = state.rate_tier;
+    if (librador_get_rate_tier() == static_cast<int>(tier))
+        return;
+    const int error = librador_set_rate_tier(static_cast<int>(tier));
+    if (error)
+        fprintf(stderr, "librador_set_rate_tier(%s) failed: %d\n", rateTierLabel(tier), error);
+    // As for a new input mode (update): the record a pause froze was taken at
+    // the rates before, and librador has let it go with its buffers.
+    state.setPaused(false);
 }
 
 // Full scale at gain g spans 1.65 V +- 23.65 V / g at the input (the Qt app's

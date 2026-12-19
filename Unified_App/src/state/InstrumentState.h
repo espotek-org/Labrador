@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/RateTier.h"
 #include "librador.h"
 #include "state/Waveforms.h"
 
@@ -26,7 +27,7 @@ enum class InputMode : int
     Ch1Logic = 3,
     LogicLogic = 4,
     None = 5, // nothing measured; only the mobile layout offers it
-    Scope750 = 6,
+    ScopeFast = 6, // CH1 alone at twice a channel's rate (750 kS/s at the default rate tier)
     Multimeter = 7,
 };
 bool inputIsScope(InputMode mode, int ch);
@@ -133,10 +134,12 @@ struct LoggerState
     unsigned char keep_every = 1;
 };
 
-// The analysis page's forms; the numbers are positions in their lists.
+// The analysis page's forms; the numbers are positions in their lists, except
+// the spectrum's sample rate: its list is the rate tier's, so the rate itself
+// is kept.
 struct SpectrumState
 {
-    int SampleRatesComboCurrentItem = 0;
+    int SampleRate = 0; // Hz, one of constants::SampleRateDivisors(); 0: not chosen yet (the tier's highest)
     int WindowComboCurrentItem = 0;
     int UnitsComboCurrentItem = 0;
     int AcquisitionModeComboCurrentItem = 0;
@@ -170,6 +173,9 @@ struct CalibrationState
 struct InstrumentState
 {
     float supply_v = static_cast<float>(LIBRADOR_PSU_MIN_V);
+    // The scope's rate tier (Device menu, the 1 MSa/s beta popup): the stream
+    // restarts on a new one.
+    RateTier rate_tier = kDefaultRateTier;
     InputMode input = InputMode::ScopeScope;
     double gain = 16; // of the scope inputs: one of kGains
     bool auto_gain = true;
@@ -195,10 +201,10 @@ struct InstrumentState
     // What the app starts with when the first layout it shows is the mobile one.
     void startInMobile();
 
-    // settings.ini: the gain and the calibration. The supply's voltage is
-    // deliberately not kept: it is sent as soon as a board connects, so a
-    // saved high voltage would energise whatever is wired to the output at
-    // launch, without any user action.
+    // settings.ini: the rate tier, the gain and the calibration. The supply's
+    // voltage is deliberately not kept: it is sent as soon as a board connects,
+    // so a saved high voltage would energise whatever is wired to the output
+    // at launch, without any user action.
     // The gain is kept once it has been changed: what a first layout merely
     // starts with (startInMobile) is not for the others to start with.
     void load(const Settings& s);

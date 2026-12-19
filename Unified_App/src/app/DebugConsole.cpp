@@ -1,4 +1,5 @@
 #include "DebugConsole.h"
+#include <iterator>
 
 #include "imgui.h"
 #include "librador.h" // librador_logger_set, librador_avr_debug, librador_is_connected; pulls logging.h (LOG_* levels)
@@ -96,6 +97,29 @@ std::string DebugConsole::joinedText()
     for (const Line& line : m_lines)
     {
         out += line.text;
+        out += '\n';
+    }
+    return out;
+}
+
+std::string DebugConsole::tailText(size_t max_bytes)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t bytes = 0;
+    auto first = m_lines.end();
+    while (first != m_lines.begin())
+    {
+        auto prev = std::prev(first);
+        if (bytes + prev->text.size() + 1 > max_bytes)
+            break;
+        bytes += prev->text.size() + 1;
+        first = prev;
+    }
+    std::string out;
+    out.reserve(bytes);
+    for (auto it = first; it != m_lines.end(); ++it)
+    {
+        out += it->text;
         out += '\n';
     }
     return out;

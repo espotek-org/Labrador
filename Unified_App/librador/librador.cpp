@@ -11,6 +11,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdexcept>
 
 #ifdef PLATFORM_ANDROID
 JNIEXPORT void JNICALL Java_com_EspoTek_Labrador_MainActivity_nativeRespondToStartupOrUsbStateChange(JNIEnv *env, jobject thisobject, jboolean is_plugged_in, jint file_descriptor, jboolean bootloader_mode)
@@ -224,6 +225,67 @@ int librador_capture_around_trigger(const librador_capture_request* req, librado
     usb->get_frame_stats(nullptr, &frames_bad1, &frames_dropped1, nullptr);
     res->frames_bad_checksum = frames_bad1 - frames_bad0;
     res->frames_dropped = frames_dropped1 - frames_dropped0;
+    return 0;
+}
+
+int librador_set_rate_tier(int tier)
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->set_rate_tier(tier);
+}
+
+int librador_get_rate_tier()
+{
+    CHECK_API_INITIALISED
+    return internal_librador_object->usb_driver->get_rate_tier();
+}
+
+// A caller that has not initialised librador is told so: the error code the
+// other calls return would pass for a rate here (it was shown as
+// "-0.42 kSa/s").
+double librador_get_scope_sample_rate()
+{
+    if(!internal_librador_object) throw std::logic_error("librador_get_scope_sample_rate() called before librador_init()");
+    return internal_librador_object->usb_driver->scope_sample_rate();
+}
+
+double librador_get_fast_sample_rate()
+{
+    if(!internal_librador_object) throw std::logic_error("librador_get_fast_sample_rate() called before librador_init()");
+    return internal_librador_object->usb_driver->fast_sample_rate();
+}
+
+int librador_get_usb_location(char* buf, int len)
+{
+    CHECK_API_INITIALISED
+    std::string text;
+    int rc = 0;
+    try
+    {
+        text = internal_librador_object->usb_driver->usb_location();
+    }
+    catch (const std::runtime_error& e)
+    {
+        text = e.what();
+        rc = -1;
+    }
+    if (len > 0)
+        snprintf(buf, (size_t)len, "%s", text.c_str());
+    return rc;
+}
+
+int librador_get_usb_hubs(std::vector<UsbHub>* hubs)
+{
+    hubs->clear();
+    CHECK_API_INITIALISED
+    try
+    {
+        *hubs = internal_librador_object->usb_driver->usb_hubs();
+    }
+    catch (const std::runtime_error&)
+    {
+        return -1;
+    }
     return 0;
 }
 

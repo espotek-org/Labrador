@@ -291,7 +291,7 @@ Device-mode arbitration: a new **InputsControl** widget (design base = Brent's
 `inputs_ui`) owns the device mode. Per-channel function select (CH1/CH2 =
 Scope | Logic | Off) plus special modes (750 kSps single-channel, Multimeter).
 Mode map (usbcallhandler): 0=CH1 scope, 1=CH1 scope+CH2 logic, 2=dual scope,
-3=CH1 logic, 4=dual logic, 6=750k, 7=multimeter. On change it calls
+3=CH1 logic, 4=dual logic, 6=fast (CH1 alone at twice the rate), 7=multimeter. On change it calls
 librador_set_device_mode (which already resets buffers + resends SG settings).
 Other widgets read the current mode from it:
 - **MultimeterControl** (new): active in mode 7. V/I/R/C with the conversion

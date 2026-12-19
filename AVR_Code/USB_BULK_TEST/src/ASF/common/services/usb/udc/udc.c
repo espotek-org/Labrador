@@ -95,7 +95,10 @@ static usb_iface_desc_t UDC_DESC_STORAGE *udc_ptr_iface;
  * \brief Language ID of USB device (US ID by default)
  */
 COMPILER_WORD_ALIGNED
-static UDC_DESC_STORAGE usb_str_lgid_desc_t udc_string_desc_languageid = {
+// Labrador: the string descriptors stay in SRAM whatever UDC_DESC_STORAGE is:
+// the USB module sends them straight from memory, and udc_string_desc is filled
+// at run time.
+static usb_str_lgid_desc_t udc_string_desc_languageid = {
 	.desc.bLength = sizeof(usb_str_lgid_desc_t),
 	.desc.bDescriptorType = USB_DT_STRING,
 	.string = {LE16(USB_LANGID_EN_US)}
@@ -163,7 +166,7 @@ struct udc_string_desc_t {
 			USB_DEVICE_PRODUCT_NAME_SIZE), USB_DEVICE_SERIAL_NAME_SIZE)];
 };
 COMPILER_WORD_ALIGNED
-static UDC_DESC_STORAGE struct udc_string_desc_t udc_string_desc = {
+static struct udc_string_desc_t udc_string_desc = {
 	.header.bDescriptorType = USB_DT_STRING
 };
 //! @}
@@ -440,6 +443,15 @@ static bool udc_req_std_dev_get_status(void)
 }
 
 #if (0!=USB_DEVICE_MAX_EP)
+#if defined(AIO_INTERFACE)
+//Labrador: the driver keeps jobs for the IN endpoints only (usb_device.c), so
+//a request for an endpoint the board does not have is refused (stalled).
+bool udd_ep_is_valid(udd_ep_id_t ep);
+#define UDC_EP_REQUEST_VALID(ep) udd_ep_is_valid(ep)
+#else
+#define UDC_EP_REQUEST_VALID(ep) true
+#endif
+
 /**
  * \brief Standard endpoint request to get endpoint status
  *
@@ -450,6 +462,9 @@ static bool udc_req_std_ep_get_status(void)
 	static le16_t udc_ep_status;
 
 	if (udd_g_ctrlreq.req.wLength != sizeof(udc_ep_status)) {
+		return false;
+	}
+	if (!UDC_EP_REQUEST_VALID(udd_g_ctrlreq.req.wIndex & 0xFF)) {
 		return false;
 	}
 
@@ -493,6 +508,9 @@ static bool udc_req_std_dev_clear_feature(void)
 static bool udc_req_std_ep_clear_feature(void)
 {
 	if (udd_g_ctrlreq.req.wLength) {
+		return false;
+	}
+	if (!UDC_EP_REQUEST_VALID(udd_g_ctrlreq.req.wIndex & 0xFF)) {
 		return false;
 	}
 
@@ -574,6 +592,9 @@ static bool udc_req_std_dev_set_feature(void)
 static bool udc_req_std_ep_set_feature(void)
 {
 	if (udd_g_ctrlreq.req.wLength) {
+		return false;
+	}
+	if (!UDC_EP_REQUEST_VALID(udd_g_ctrlreq.req.wIndex & 0xFF)) {
 		return false;
 	}
 	if (udd_g_ctrlreq.req.wValue == USB_EP_FEATURE_HALT) {
@@ -674,6 +695,45 @@ static bool udc_req_std_dev_get_str_desc(void)
  *
  * \return true if success
  */
+#if defined(AIO_INTERFACE)
+// Descriptors live in flash (UDC_DESC_STORAGE), but the USB module sends a
+// control transfer's data from SRAM: a descriptor goes out in chunks of up to
+// one packet, copied into the control endpoint's buffer as each is needed
+// (the UDD asks for the next through over_under_run).
+uint8_t *udd_ctrl_buffer_for_in(void);
+static const __flash uint8_t *udc_flash_src;
+static uint16_t udc_flash_left;
+
+static bool udc_flash_next_chunk(void)
+{
+	uint8_t *buf;
+	uint8_t i, n;
+	if (udc_flash_left == 0) {
+		return false;
+	}
+	buf = udd_ctrl_buffer_for_in();
+	n = (udc_flash_left > USB_DEVICE_EP_CTRL_SIZE) ? USB_DEVICE_EP_CTRL_SIZE : (uint8_t) udc_flash_left;
+	for (i = 0; i < n; i++) {
+		buf[i] = udc_flash_src[i];
+	}
+	udc_flash_src += n;
+	udc_flash_left -= n;
+	udd_set_setup_payload(buf, n);
+	return true;
+}
+
+static void udc_set_flash_payload(const __flash void *desc, uint16_t len)
+{
+	if (len > udd_g_ctrlreq.req.wLength) {
+		len = udd_g_ctrlreq.req.wLength;
+	}
+	udc_flash_src = (const __flash uint8_t *) desc;
+	udc_flash_left = len;
+	udc_flash_next_chunk();
+	udd_g_ctrlreq.over_under_run = udc_flash_next_chunk;
+}
+#endif
+
 static bool udc_req_std_dev_get_descriptor(void)
 {
 	uint8_t conf_num;
@@ -692,9 +752,14 @@ static bool udc_req_std_dev_get_descriptor(void)
 		} else
 #endif
 		{
+#if defined(AIO_INTERFACE)
+			udc_set_flash_payload(udc_config.confdev_lsfs,
+				udc_config.confdev_lsfs->bLength);
+#else
 			udd_set_setup_payload(
 				(uint8_t *) udc_config.confdev_lsfs,
 				udc_config.confdev_lsfs->bLength);
+#endif
 		}
 		break;
 
@@ -718,12 +783,19 @@ static bool udc_req_std_dev_get_descriptor(void)
 					bNumConfigurations) {
 				return false;
 			}
+#if defined(AIO_INTERFACE)
+			udc_set_flash_payload(udc_config.conf_lsfs[conf_num].desc,
+				le16_to_cpu(udc_config.conf_lsfs[conf_num].desc->wTotalLength));
+#else
 			udd_set_setup_payload(
 				(uint8_t *)udc_config.conf_lsfs[conf_num].desc,
 				le16_to_cpu(udc_config.conf_lsfs[conf_num].desc->wTotalLength));
+#endif
 		}
+#if !defined(AIO_INTERFACE)
 		((usb_conf_desc_t *) udd_g_ctrlreq.payload)->bDescriptorType =
 				USB_DT_CONFIGURATION;
+#endif
 		break;
 
 #ifdef USB_DEVICE_HS_SUPPORT
@@ -1112,7 +1184,7 @@ static bool udc_reqvend(void){
 			udd_set_setup_payload(dacBuf_CH1, udd_g_ctrlreq.req.wLength);
 			if(dacBuf_len != udd_g_ctrlreq.req.wLength){
 				dacBuf_len = udd_g_ctrlreq.req.wLength;
-				tiny_dma_delayed_set(global_mode);
+				tiny_dma_delayed_rebuild();
 			}
 			return 1;
 		case 0xa2: //CH2 waveform
@@ -1123,7 +1195,7 @@ static bool udc_reqvend(void){
 			udd_set_setup_payload(dacBuf_CH2, udd_g_ctrlreq.req.wLength);
 			if(auxDacBufLen != udd_g_ctrlreq.req.wLength){
 				auxDacBufLen = udd_g_ctrlreq.req.wLength;
-				tiny_dma_delayed_set(global_mode);
+				tiny_dma_delayed_rebuild();
 			}
 			return 1;
 		case 0xb2: //CH2 UART waveform
@@ -1133,7 +1205,7 @@ static bool udc_reqvend(void){
 			TC_AUXDAC.CTRLA = (unsigned char) udd_g_ctrlreq.req.wIndex & 0x0F;
 			udd_set_setup_payload(dacBuf_CH2, udd_g_ctrlreq.req.wLength);
 			auxDacBufLen = udd_g_ctrlreq.req.wLength;
-			tiny_dma_delayed_set(global_mode);
+			tiny_dma_delayed_rebuild();
 			return 1;
 		case 0xa3: //PSU voltage control
 			TC_PSU.CCA = 0;
@@ -1159,17 +1231,17 @@ static bool udc_reqvend(void){
 			}
 			switch(udd_g_ctrlreq.req.wValue){
 				case 0:  //Mode 0
-					tiny_adc_setup(0, 0);
+					tiny_adc_setup(0);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex);
 					tiny_dma_delayed_set(0);
 					break;
 				case 1:  //Mode 1
-					tiny_adc_setup(0, 0);
+					tiny_adc_setup(1);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex);
 					tiny_dma_delayed_set(1);
 					break;
 				case 2:  //Mode 2
-					tiny_adc_setup(1, 1);
+					tiny_adc_setup(2);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex);
 					tiny_adc_ch1setup(udd_g_ctrlreq.req.wIndex>>8);
 					tiny_dma_delayed_set(2);
@@ -1181,17 +1253,17 @@ static bool udc_reqvend(void){
 					tiny_dma_delayed_set(4);
 					break;
 				case 5:  //Mode 5
-					tiny_adc_setup(0, 0);
+					tiny_adc_setup(5);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex);
 					tiny_dma_delayed_set(5);
 					break;
 				case 6:  //Mode 6
-					tiny_adc_setup(0, 1);
+					tiny_adc_setup(6);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex);
 					tiny_dma_delayed_set(6);
 					break;		
 				case 7:  //Mode 7
-					tiny_adc_setup(0, 2);
+					tiny_adc_setup(7);
 					tiny_adc_ch0setup(udd_g_ctrlreq.req.wIndex | 0x80);
 					tiny_dma_delayed_set(7);
 					break;
@@ -1209,8 +1281,7 @@ static bool udc_reqvend(void){
 		
 		if(udd_g_ctrlreq.req.wValue){
 			eeprom_safe_read();
-			memcpy(eeprom_buffer_write, eeprom_buffer_read, EEPROM_PAGE_SIZE);
-			eeprom_buffer_write[0] = 1;
+			eeprom_flag_page[0] = 1;
 			eeprom_safe_write();
 			eeprom_safe_read();
 		}
@@ -1238,6 +1309,8 @@ static bool udc_reqvend(void){
 			aio_dbg[0] = active_transport;
 			aio_dbg[6] = usb_state;
 			aio_dbg[7] = global_mode;
+			aio_dbg[8] = acq_switch_waits_timed_out[0];
+			aio_dbg[9] = acq_switch_waits_timed_out[1];
 			udd_set_setup_payload((uint8_t *) aio_dbg, udd_g_ctrlreq.req.wLength);
 			return 1;
 #endif

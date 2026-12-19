@@ -97,7 +97,7 @@ int StreamTestCommand::run(const std::vector<std::string>& args)
     if (options.check[1] && options.scope.mode != ScopeMode::Ch1Ch2)
         throw UsageError("checking ch2 needs '--mode scope2'");
 
-    DeviceSession session(options.scope.verbose, options.scope.transport);
+    DeviceSession session(options.scope.verbose, options.scope.transport, options.scope.tier);
     SignalOutput out1, out2;
     options.stimulus.apply(out1, out2);
     session.configureScope(options.scope.mode, options.scope.gain, options.scope.settle_s);
@@ -150,6 +150,16 @@ int StreamTestCommand::run(const std::vector<std::string>& args)
                       c.median_period_samples, c.frequency_hz, c.max_period_deviation * 100,
                       static_cast<unsigned long long>(c.anomalies), STREAM_ANOMALY_FRACTION * 100);
         std::cout << line;
+        // A few samples can match the ones 2 ms before by chance; a stretch of
+        // several frames means the board is sending the same buffers again.
+        if (c.longest_repeat_s >= 0.004)
+        {
+            std::snprintf(line, sizeof line,
+                          "CH%d: the stream repeated itself every 2 ms for %.3f s: the board sent the "
+                          "same two frames again and again (its acquisition was not running)\n",
+                          c.channel, c.longest_repeat_s);
+            std::cout << line;
+        }
     }
     std::cout.flush();
     return EXIT_SUCCESS;

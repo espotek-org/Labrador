@@ -136,15 +136,20 @@ With SG1 wired to CH1 it is a quick end-to-end check of the board.
 ```
 labrador-cli measure [options]
 
-  --seconds S    length of the window, up to 9.5 (4.5 in scope1-750k); default 0.1
+  --seconds S    length of the window, up to 12.8 (6.1 in scope1-fast) at the
+                 default tier, 19.5 (9.5) at tier 500, 9.5 (4.5) at tier 1000;
+                 default 0.1
   --sg1 SPEC     drive signal generator 1; default off
   --sg2 SPEC     drive signal generator 2; default off
   --psu VOLTS    power supply voltage, 4.5 to 12; default 4.5
-  --mode MODE    scope1 (CH1 only), scope2 (CH1 and CH2, 375 kS/s each) or
-                 scope1-750k (CH1 only at 750 kS/s); default scope2
+  --mode MODE    scope1 (CH1 only), scope2 (CH1 and CH2) or scope1-fast (CH1
+                 alone at twice the rate); default scope2
   --gain G       hardware gain 0.5, 1, 2, 4, 8, 16, 32 or 64; default 4
   --settle S     pause after configuring the board; default 0.5
   --transport T  auto, iso6, iso1 or bulk; default auto
+  --tier TIER    rate tier, the bytes each 1 ms USB frame carries: 500 (250 kS/s
+                 a channel, 500 kS/s in scope1-fast), 750 (375 and 750 kS/s) or
+                 1000 (500 kS/s and 1 MS/s); default 750
   --csv FILE     also save the window's samples (same format as capture)
   --json         print the results as JSON instead of text
   --verbose      also show librador's debug messages on stderr
@@ -184,7 +189,8 @@ through its mid level at least twice.
 
 Arms an edge trigger on one scope channel, waits for it to fire, and writes
 the samples from `--pre` seconds before to `--post` seconds after the trigger
-at the board's full rate, 375 kS/s per channel (750 kS/s in `scope1-750k`).
+at the board's full rate for the `--tier`: 375 kS/s per channel (750 kS/s in
+`scope1-fast`) at the default tier.
 `armed: ...` on stderr means the trigger is waiting; Ctrl-C aborts. The
 generators and PSU are left as they are unless `--sg1`, `--sg2` or `--psu` is
 given; then all three are set first, in the same session, so a circuit's
@@ -199,20 +205,24 @@ labrador-cli capture --out FILE [options]
   --pre SECONDS            keep this long before the trigger; default 0.2
   --post SECONDS           keep this long after the trigger; default 0.3
   --timeout SECONDS        give up if no trigger; 0 waits forever (default)
-  --mode MODE              scope1 (CH1 only), scope2 (CH1 and CH2) or scope1-750k
-                           (CH1 only at 750 kS/s); default scope2
+  --mode MODE              scope1 (CH1 only), scope2 (CH1 and CH2) or scope1-fast
+                           (CH1 alone at twice the rate); default scope2
   --gain G                 hardware gain 0.5, 1, 2, 4, 8, 16, 32 or 64; default 4
   --settle SECONDS         pause after configuring the scope; default 0.5
   --transport T            USB transport: auto (the platform default: iso6 on Windows
                            and Linux, bulk on macOS), iso6, iso1 or bulk; default auto
+  --tier TIER              rate tier, the bytes each 1 ms USB frame carries: 500
+                           (250 kS/s a channel, 500 kS/s in scope1-fast), 750 (375
+                           and 750 kS/s) or 1000 (500 kS/s and 1 MS/s); default 750
   --verbose                also show librador's debug messages on stderr
   --sg1 SPEC               first set signal generator 1 (see Signal specs)
   --sg2 SPEC               first set signal generator 2; switched off if not given
   --psu VOLTS              power supply voltage for the generators; default 4.5
 ```
 
-`--pre` plus `--post` must fit in the board's 10 s sample buffer with 0.5 s
-to spare. Full scale is about 1.65 V ± 23.65 V / gain, so pick the lowest gain
+`--pre` plus `--post` must fit in the sample buffer with 0.5 s to spare. It
+holds 5,000,000 samples per channel: 13.3 s at the default tier (6.7 s in
+`scope1-fast`), 20 s at tier 500 and 10 s at tier 1000. Full scale is about 1.65 V ± 23.65 V / gain, so pick the lowest gain
 that keeps the signal in range; larger signals clip.
 
 ### Examples
@@ -359,7 +369,8 @@ counters, the sample rate actually delivered and the longest pause in the
 stream. With `--check ch1|ch2|both` it also follows a periodic signal on that
 input (a generator wired to it and driven with `--sg1`/`--sg2`) and counts
 periods more than 5 % off the median: a lost or repeated 1 ms frame shifts the
-waveform by 375 samples and shows up there even when no counter notices.
+waveform by a frame's worth of samples (375 at the default tier) and shows up
+there even when no counter notices.
 Progress goes to stderr every five seconds.
 
 ```
@@ -367,12 +378,13 @@ labrador-cli stream-test [options]
 
   --seconds S    how long to stream; default 60
   --check CH     ch1, ch2 or both: inputs carrying a periodic signal to follow
-  --sg1/--sg2/--psu, --mode/--gain/--settle/--transport/--verbose as for measure
+  --sg1/--sg2/--psu, --mode/--gain/--settle/--transport/--tier/--verbose as for measure
   --json         print the results as JSON instead of text
 ```
 
-Pick a frequency whose period is not a whole fraction of 375 samples (for
-example 354.1 Hz), so every frame carries a different part of the waveform:
+Pick a frequency whose period is not a whole fraction of a frame's samples
+(for example 354.1 Hz), so every frame carries a different part of the
+waveform:
 
 ```sh
 labrador-cli stream-test --sg1 sine:354.1:2:0.5 --check ch1 --seconds 12
@@ -397,9 +409,17 @@ document holds `transport`, `samples`, `delivered_sample_rate_hz`,
 `max_stall_s`, `frames` (`ok`, `bad_checksum`, `dropped`, `unvalidated`),
 `anomaly_fraction` and per checked channel `continuity` entries (`channel`,
 `periods`, `median_period_samples`, `frequency_hz`, `max_period_deviation`,
-`anomalies`, and the first 20 `anomaly_times_s`). Exit status is 0 whenever
-the test ran, whatever it found, so scripts must read the counts to judge the
-link.
+`anomalies`, the first 20 `anomaly_times_s`, and `longest_repeat_s`). Exit
+status is 0 whenever the test ran, whatever it found, so scripts must read the
+counts to judge the link.
+
+`longest_repeat_s` is the longest stretch over which every sample equalled the
+one 2 ms (two USB frames) before it. A board whose acquisition has stopped
+keeps sending its two frame buffers: nothing is dropped, every checksum is
+right, and the periods can look regular, because each crossing sits in the
+same place of every second frame. A live signal that is not locked to the 1 ms
+frame gives a few samples at most, so anything from 0.004 s up means the
+stream was not live (the text output says so).
 
 ## `update-firmware`: flash the bundled firmware
 
@@ -411,7 +431,7 @@ seconds; do not unplug the board meanwhile.
 ```
 labrador-cli update-firmware [options]
 
-  --hex FILE  Intel hex image to flash; default is the bundled labrafirm_0013_03.hex
+  --hex FILE  Intel hex image to flash; default is the bundled labrafirm_0014_03.hex
   --force     reflash even if the board already runs the expected firmware
   --verbose   also show librador's debug messages on stderr
 ```
@@ -432,7 +452,7 @@ Reflash regardless, or flash a different image:
 
 ```sh
 labrador-cli update-firmware --force
-labrador-cli update-firmware --hex ~/labrafirm_0013_03.hex
+labrador-cli update-firmware --hex ~/labrafirm_0014_03.hex
 ```
 
 `capture` refuses to run on a board with other firmware and points here:

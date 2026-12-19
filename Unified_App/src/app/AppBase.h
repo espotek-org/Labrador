@@ -22,6 +22,7 @@ class AppBase
 
     // Render this many frames then exit (0 = run until quit). For smoke tests/CI.
     void SetSmokeFrames(int frames) { m_smoke_frames = frames; }
+    bool smokeRun() const { return m_smoke_frames > 0; }
 
     // QA builds (-DLABRADOR_QA=ON): run the test suite headlessly and exit.
     // filter is a Test Engine filter string ("all", "gui", "hw", ...).

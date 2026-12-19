@@ -171,7 +171,7 @@ UDC_DESC_STORAGE udc_desc_t udc_desc_hs = {
 
 //! Associate an UDI for each USB interface
 #ifdef AIO_INTERFACE
-UDC_DESC_STORAGE udi_api_t *udi_apis[USB_DEVICE_NB_INTERFACE] = {
+UDC_DESC_STORAGE udi_api_t *UDC_DESC_STORAGE udi_apis[USB_DEVICE_NB_INTERFACE] = {
 	&udi_api_aio_iso6,
 	&udi_api_aio_iso1,
 	&udi_api_aio_bulk,
