@@ -6,8 +6,8 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
+#include <sstream>
 
 // Save at most this often while dirty (see Settings::saveIfDirty).
 static constexpr double SAVE_THROTTLE_S = 1.0;
@@ -19,11 +19,25 @@ const std::string& Settings::filePath()
     return m_path;
 }
 
+// The file is read and written with SDL's file functions, which take UTF-8 paths
+// on every platform. std::ifstream and std::ofstream hand a path to Windows in
+// the ANSI code page instead, so under a profile named, say, "Jürgen" they could
+// neither read nor write settings.ini, and every setting, the calibration
+// included, was lost when the app closed.
 void Settings::load()
 {
-    std::ifstream file(filePath());
-    if (!file.is_open())
+    if (!SDL_GetPathInfo(filePath().c_str(), nullptr))
         return; // first launch — no settings saved yet, that's fine
+    size_t size = 0;
+    void* data = SDL_LoadFile(m_path.c_str(), &size);
+    if (data == nullptr)
+    {
+        std::cerr << "Settings: FAILED to read " << m_path << ": " << SDL_GetError()
+                  << std::endl;
+        return;
+    }
+    std::istringstream file(std::string(static_cast<const char*>(data), size));
+    SDL_free(data);
 
     std::string line;
     int lineno = 0;
@@ -53,22 +67,23 @@ void Settings::save()
     // Write to a temp file and rename over the original so a mid-write kill
     // (Android process death) can't leave a truncated settings.ini behind.
     const std::string tmp = filePath() + ".tmp";
+    std::string text;
+    for (const auto& kv : m_values)
+        text += kv.first + '=' + kv.second + '\n';
+    SDL_IOStream* file = SDL_IOFromFile(tmp.c_str(), "wb");
+    if (file == nullptr)
     {
-        std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-        if (!file.is_open())
-        {
-            std::cerr << "Settings: FAILED to open " << tmp << " for writing"
-                      << std::endl;
-            return; // still dirty — the next save retries
-        }
-        for (const auto& kv : m_values)
-            file << kv.first << '=' << kv.second << '\n';
-        file.close();
-        if (file.fail())
-        {
-            std::cerr << "Settings: FAILED to write " << tmp << std::endl;
-            return;
-        }
+        std::cerr << "Settings: FAILED to open " << tmp << " for writing: "
+                  << SDL_GetError() << std::endl;
+        return; // still dirty — the next save retries
+    }
+    const bool written = SDL_WriteIO(file, text.data(), text.size()) == text.size();
+    const bool closed = SDL_CloseIO(file); // flushes, and reports a failed flush
+    if (!written || !closed)
+    {
+        std::cerr << "Settings: FAILED to write " << tmp << ": " << SDL_GetError()
+                  << std::endl;
+        return;
     }
     // SDL_RenamePath replaces the destination on every platform (POSIX
     // rename(), MoveFileEx+REPLACE_EXISTING on Windows).  std::filesystem is

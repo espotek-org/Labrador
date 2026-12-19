@@ -134,5 +134,6 @@ class AutoQa
     // screenshot tour resizes it; gui.window.on_screen judges it.
     std::optional<AppBase::WindowPlacement> m_opened_window;
     void evaluateWindowPlacement(TestContext& ctx) const;
+    void evaluateSettingsSaved(TestContext& ctx) const;
 };
 } // namespace autoqa
