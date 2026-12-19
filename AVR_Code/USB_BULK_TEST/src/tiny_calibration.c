@@ -255,7 +255,6 @@ ISR(TCE0_CCA_vect){
 	if(channels & ACQ_START_CH3_FIRST) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
 	if(channels & ACQ_START_CH2) DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
 	if(channels & ACQ_START_CH3) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
-	//Mode 4: a transfer requested by hand, so the two channels start level.
-	if(channels & ACQ_START_CH2_REQUEST) DMA.CH2.CTRLA |= DMA_CH_TRFREQ_bm;
+	if(channels & ACQ_START_CH0) DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;
 	acq_start_channels = 0;
 }

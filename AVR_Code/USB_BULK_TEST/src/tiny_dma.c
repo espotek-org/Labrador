@@ -107,8 +107,8 @@ static void tiny_dma_stop_channel(DMA_CH_t *ch){
 }
 
 void tiny_dma_flush(void){
-	//The logic analyser's bytes stop here; a logic mode starts them again.
-	tiny_uart_loop_interrupt(0);
+	//The logic analyser's bytes end here, with the two the USART has in hand:
+	//the channel that keeps it sending is stopped with the rest (tiny_uart.c).
 	tiny_dma_stop_channel(&DMA.CH2);
 	tiny_dma_stop_channel(&DMA.CH3);
 	tiny_dma_stop_channel(&DMA.CH0);
@@ -228,16 +228,18 @@ void tiny_dma_set_mode_1(void){
 	global_mode = 1;
 	
 	tiny_dma_flush();
-	tiny_uart_loop_interrupt(1);
+	tiny_uart_idle_and_empty();
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH0.CTRLA = 0x00;
 	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 		
 	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH0.CTRLB = 0x00;  //No int
 	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH0.TRFCNT = 0;
 	DMA.CH0.REPCNT = 0;
 		
@@ -249,11 +251,7 @@ void tiny_dma_set_mode_1(void){
 	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
 		
-	//Must enable last for REPCNT won't work!
-	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
-
-	USARTC0.DATA = 0x55;
-	USARTC0.DATA = 0x55;
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm;
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -313,7 +311,7 @@ void tiny_dma_set_mode_1(void){
 	
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH3_FIRST | ACQ_START_CH2);
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH3_FIRST | ACQ_START_CH2 | ACQ_START_CH0);
 }
 
 void tiny_dma_loop_mode_1(void){
@@ -419,8 +417,8 @@ void tiny_dma_loop_mode_2(void){
 
 void tiny_dma_set_mode_3(void){
 	global_mode = 3;
-	tiny_dma_flush();	
-	tiny_uart_loop_interrupt(1);
+	tiny_dma_flush();
+	tiny_uart_idle_and_empty();
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -469,14 +467,16 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH3.CTRLA = 0x00;
 	DMA.CH3.CTRLA = DMA_CH_RESET_bm;
 	
 	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH3.CTRLB = 0x00;  //No int
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH3.TRFCNT = 0;
 	DMA.CH3.REPCNT = 0;
 	
@@ -488,11 +488,8 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH3.DESTADDR2 = 0x00;
 	
-	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH3.CTRLA |= DMA_CH_REPEAT_bm;
 	
-	USARTC0.DATA = 0x55;
-		
 	//Actual data being transferred
 	DMA.CH2.CTRLA = 0x00;
 	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
@@ -513,7 +510,7 @@ void tiny_dma_set_mode_3(void){
 		
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2);
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
 }
 
 void tiny_dma_loop_mode_3(void){
@@ -525,16 +522,18 @@ void tiny_dma_set_mode_4(void){
 	global_mode = 4;
 	
 	tiny_dma_flush();
-	tiny_uart_loop_interrupt(1);
+	tiny_uart_idle_and_empty();
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH0.CTRLA = 0x00;
 	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 
 	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH0.CTRLB = 0x00;  //No int
 	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH0.TRFCNT = 0;
 	DMA.CH0.REPCNT = 0;
 	
@@ -546,10 +545,7 @@ void tiny_dma_set_mode_4(void){
 	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
 	
-	//Must enable last for REPCNT won't work!
-	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
-	
-	USARTC0.DATA = 0x55;
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm;
 	
 	// TX UART waveform
 	if(!repeat_forever)
@@ -611,9 +607,7 @@ void tiny_dma_set_mode_4(void){
 		
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	//Channel 2 gets a transfer requested by hand as the two start, so that
-	//they start level.
-	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3 | ACQ_START_CH2_REQUEST);
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3 | ACQ_START_CH0);
 }
 
 void tiny_dma_loop_mode_4(void){

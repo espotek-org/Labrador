@@ -14,9 +14,7 @@
 
 void tiny_uart_setup(void);
 void tiny_uart_set_rate(void);
-//The receive interrupt that keeps the logic analyser's bytes going: on in the
-//logic modes (1, 3 and 4) and off in every other (tiny_uart.c).
-void tiny_uart_loop_interrupt(unsigned char on);
+void tiny_uart_idle_and_empty(void);
 void tiny_spi_setup(void);
 
 

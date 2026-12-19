@@ -174,9 +174,10 @@ void tiny_adc_dma_rebuilt(void){
 //
 //Not a matter of this delay: at tier 1000 some streams had one or two
 //samples beside every gain switch standing off the rest (up to 9 and 19
-//steps at 8x and 16x).  That was the logic analyser's bytes, still being
-//clocked in a scope mode, stopping while the switch held interrupts off;
-//they are not clocked in a scope mode any more (tiny_uart.c).
+//steps at 8x and 16x).  That was the logic analyser's bytes, which a receive
+//interrupt went on clocking in the scope modes, stopping while the switch
+//held interrupts off.  The interrupt is gone and the USART is at rest in a
+//scope mode (tiny_uart.c).
 volatile unsigned char acq_write_delay = 1;
 #define ACQ_WRITE_DELAY_T750        4
 #define ACQ_WRITE_DELAY_T750_MODE2  3
