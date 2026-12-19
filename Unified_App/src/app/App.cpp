@@ -624,7 +624,7 @@ void App::Update()
     // when a stream starts, and restarts a running stream for a new one). Not
     // while a flash or recovery worker owns USB.
     if (!m_flashing && !m_recovering)
-        m_board.applyRateTier(m_state->rate_tier);
+        m_board.applyRateTier(*m_state);
 
     pollDevice();
 

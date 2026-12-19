@@ -228,7 +228,9 @@ LIBRADORSHARED_EXPORT int librador_find_view_edges(int channel, bool rising, dou
 LIBRADORSHARED_EXPORT double librador_get_samples_per_second();
 // Rate tier (LABRADOR_RATE_TIER_500, _750 or _1000, usbcallhandler.h): the
 // alternate setting the stream runs on.  Setting it while streaming restarts
-// the stream on the new tier.  Returns 0, or -1 for an unknown tier.
+// the stream on the new tier.  A new tier empties the sample buffers and
+// releases a pause on either channel, since what they held was taken at the
+// old tier's rates.  Returns 0, or -1 for an unknown tier.
 LIBRADORSHARED_EXPORT int librador_set_rate_tier(int tier);
 LIBRADORSHARED_EXPORT int librador_get_rate_tier();
 // The tier's rates, connected or not: a channel in modes 0-4 and 7, and CH1

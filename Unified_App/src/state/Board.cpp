@@ -278,13 +278,17 @@ void Board::applyCalibration(const CalibrationState& c)
 // streaming, librador restarts the stream on the new tier's alternate setting;
 // a failure there is reported, and the wedge check deals with a stream that
 // does not come back.
-void Board::applyRateTier(RateTier tier)
+void Board::applyRateTier(InstrumentState& state)
 {
+    const RateTier tier = state.rate_tier;
     if (librador_get_rate_tier() == static_cast<int>(tier))
         return;
     const int error = librador_set_rate_tier(static_cast<int>(tier));
     if (error)
         fprintf(stderr, "librador_set_rate_tier(%s) failed: %d\n", rateTierLabel(tier), error);
+    // As for a new input mode (update): the record a pause froze was taken at
+    // the rates before, and librador has let it go with its buffers.
+    state.setPaused(false);
 }
 
 // Full scale at gain g spans 1.65 V +- 23.65 V / g at the input (the Qt app's

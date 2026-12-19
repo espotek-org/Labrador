@@ -28,8 +28,9 @@ class Board
     void applyCalibration(const CalibrationState& calibration);
 
     // The rate tier, to librador, whether or not a board is connected: the
-    // next stream starts on it, and one that is running restarts on it.
-    void applyRateTier(RateTier tier);
+    // next stream starts on it, and one that is running restarts on it. A new
+    // tier releases a pause, as a new input mode does.
+    void applyRateTier(InstrumentState& state);
 
     // Generators off, at exit.
     void shutDown();

@@ -2026,11 +2026,19 @@ int usbCallHandler::set_rate_tier(int tier){
 }
 
 // The buffers hold samples at the tier's rates; the UART and I2C decoders
-// read them from there.  What they held is from the old tier, so it goes.
+// read them from there.  What they held is from the old tier, so it goes, and
+// a pause goes with it: the record it froze was taken at the old rates and
+// would be read at the new ones (a frozen trace was redrawn at the new tier's
+// time scale).
 void usbCallHandler::apply_rate_tier_to_buffers(){
-    internal_o1_buffer_CHA->setSamplesPerSecond(scope_sample_rate());
-    internal_o1_buffer_CHB->setSamplesPerSecond(scope_sample_rate());
-    internal_o1_buffer_fast->setSamplesPerSecond(fast_sample_rate());
+    {
+        std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
+        internal_o1_buffer_CHA->setSamplesPerSecond(scope_sample_rate());
+        internal_o1_buffer_CHB->setSamplesPerSecond(scope_sample_rate());
+        internal_o1_buffer_fast->setSamplesPerSecond(fast_sample_rate());
+        pause_channel(1, false);
+        pause_channel(2, false);
+    }
     reset_scope_buffers();
 }
 
