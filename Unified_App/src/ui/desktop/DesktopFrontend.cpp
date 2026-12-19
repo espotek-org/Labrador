@@ -404,7 +404,7 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         {
             for (int i = 0; i < InputsControl::ModeCount; i++)
             {
-                if (ImGui::MenuItem(InputsControl::modeLabel(i), NULL,
+                if (ImGui::MenuItem(InputsControl::modeLabel(i).c_str(), NULL,
                         InputsWidget.selectedIndex() == i))
                     InputsWidget.selectIndex(i);
             }
@@ -726,16 +726,16 @@ void DesktopFrontend::renderToolbar(App& app, float height)
     // "CH1 + CH2 oscilloscope" in the wide retro pixel font at large text.
     float mode_w = 0.0f;
     for (int i = 0; i < InputsControl::ModeCount; i++)
-        mode_w = std::max(mode_w, ImGui::CalcTextSize(InputsControl::modeLabel(i)).x);
+        mode_w = std::max(mode_w, ImGui::CalcTextSize(InputsControl::modeLabel(i).c_str()).x);
     ImGui::SetNextItemWidth(
         mode_w + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetFrameHeight());
     if (ImGui::BeginCombo(
-            "##toolbar_mode", InputsWidget.currentLabel()))
+            "##toolbar_mode", InputsWidget.currentLabel().c_str()))
     {
         for (int i = 0; i < InputsControl::ModeCount; i++)
         {
             const bool sel = (i == InputsWidget.selectedIndex());
-            if (ImGui::Selectable(InputsControl::modeLabel(i), sel))
+            if (ImGui::Selectable(InputsControl::modeLabel(i).c_str(), sel))
                 InputsWidget.selectIndex(i);
             if (sel)
                 ImGui::SetItemDefaultFocus();
@@ -1109,21 +1109,14 @@ void DesktopFrontend::renderStatusBar(App& app)
     const double sps = app.isConnected() ? librador_get_samples_per_second() : 0.0;
     if (sps > 0.0)
     {
-        char rate[32];
-        if (sps >= 1e6)
-            snprintf(rate, sizeof rate, "%.3g MSa/s", sps / 1e6);
-        else if (sps >= 1e3)
-            snprintf(rate, sizeof rate, "%.3g kSa/s", sps / 1e3);
-        else
-            snprintf(rate, sizeof rate, "%.3g Sa/s", sps);
         snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
-            InputsWidget.currentLabel(), rate,
+            InputsWidget.currentLabel().c_str(), RateText(sps, "Sa/s").c_str(),
             OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
     }
     else
     {
         snprintf(right, sizeof right, "%s   |   Gain %gx%s",
-            InputsWidget.currentLabel(),
+            InputsWidget.currentLabel().c_str(),
             OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
     }
     const float rw = ImGui::CalcTextSize(right).x;

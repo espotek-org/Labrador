@@ -24,6 +24,20 @@
 #define MATH_CUSTOM 15
 
 
+// A sample rate with its SI prefix and the unit the place shows it in: 750000
+// with "Sps" is "750 kSps", 1000000 with "Sa/s" is "1 MSa/s".
+inline std::string RateText(double rate, const char* unit)
+{
+	char text[48];
+	if (rate >= 1e6)
+		snprintf(text, sizeof text, "%.3g M%s", rate / 1e6, unit);
+	else if (rate >= 1e3)
+		snprintf(text, sizeof text, "%.3g k%s", rate / 1e3, unit);
+	else
+		snprintf(text, sizeof text, "%.3g %s", rate, unit);
+	return text;
+}
+
 namespace constants
 {
 // Desired Firmware Version/Variant

@@ -5,6 +5,7 @@
 #include <chrono>
 #include "imgui_internal.h"
 #include "inputs_ui.h"
+#include "instruments/util.h"
 
 ImVec2 center_checkbox_delta(float full_col_width, ImGuiStyle& style) {
     return ImVec2((full_col_width - CHECKBOX_SIZE)/2. - style.CellPadding.x, 0.0); // for centered checkbox
@@ -120,7 +121,7 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         row3_pos + center_checkbox_delta(col_width, style),
         row4_pos + ImVec2(2 * col_width  ,0.f) + center_checkbox_delta(col_width, style)
     };
-    const char* internal_labels[2] = {"##1 MHz","##multimeter Mode"};
+    const char* internal_labels[2] = {"##fast mode","##multimeter Mode"};
 
     for(int i = 0; i < 2; i++)
     {
@@ -132,8 +133,10 @@ void inputsUI::draw(float width_pixels, inputsUI* inputs_ui)
         *checkbox_bool[i] &= checkbox_enable[i];
         ImGui::EndDisabled();
     }
-    ImGui::SetCursorScreenPos(row3_pos + ImVec2(col_width - style.CellPadding.x + (2*col_width - ImGui::CalcTextSize("1 MHz").x)/2.,2 * style.FramePadding.y - style.ItemSpacing.y));
-    ImGui::Text("1 MHz");
+    // The fast mode's rate is the rate tier's: 500 kHz, 750 kHz or 1 MHz.
+    const std::string fast_rate = RateText(librador_get_fast_sample_rate(), "Hz");
+    ImGui::SetCursorScreenPos(row3_pos + ImVec2(col_width - style.CellPadding.x + (2*col_width - ImGui::CalcTextSize(fast_rate.c_str()).x)/2.,2 * style.FramePadding.y - style.ItemSpacing.y));
+    ImGui::Text("%s", fast_rate.c_str());
     ImGui::PushFont(NULL, style.FontSizeBase * 1.3);
     ImGui::SetCursorScreenPos(row4_pos + ImVec2(col_width - style.CellPadding.x - ImGui::CalcTextSize("\xee\xa4\x82").x/2.,0.f));
     ImGui::Text("\xee\xa4\x82");

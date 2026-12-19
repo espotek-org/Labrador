@@ -122,7 +122,7 @@ chmod +x package_mac.sh
 
 #### Specifications
 
-- **Sample Rate**: 750 ksps
+- **Sample Rate**: 750 ksps with one channel and 375 ksps per channel with two, at the standard rate. Device > Sample rate also offers 500 ksps and 1 Msps (beta).
 - **Input Voltage Range**: -20 V to +20 V
 
 #### Additional Information
