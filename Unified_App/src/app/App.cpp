@@ -169,7 +169,7 @@ void App::pushSettings()
 
 bool App::rateBetaPopupPending() const
 {
-    return !m_rate_beta_popup_shown && !qaRun() && m_auto_qa == nullptr;
+    return !m_rate_beta_popup_shown && !qaRun() && !smokeRun() && m_auto_qa == nullptr;
 }
 
 void App::markRateBetaPopupShown()

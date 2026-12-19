@@ -101,7 +101,8 @@ class App : public AppBase
     bool& showShortcuts() { return m_show_shortcuts; }
 
     // The once-only launch popup about the 1 MSa/s beta: true until it has
-    // been shown (persisted as "rate_beta_popup_shown"), never in QA runs.
+    // been shown (persisted as "rate_beta_popup_shown"), never in QA or
+    // --smoke runs, whose frames are checked and photographed.
     bool rateBetaPopupPending() const;
     void markRateBetaPopupShown();
 
