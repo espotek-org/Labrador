@@ -107,6 +107,8 @@ static void tiny_dma_stop_channel(DMA_CH_t *ch){
 }
 
 void tiny_dma_flush(void){
+	//The logic analyser's bytes stop here; a logic mode starts them again.
+	tiny_uart_loop_interrupt(0);
 	tiny_dma_stop_channel(&DMA.CH2);
 	tiny_dma_stop_channel(&DMA.CH3);
 	tiny_dma_stop_channel(&DMA.CH0);
@@ -226,6 +228,7 @@ void tiny_dma_set_mode_1(void){
 	global_mode = 1;
 	
 	tiny_dma_flush();
+	tiny_uart_loop_interrupt(1);
 	
 	//AUX channel (to keep it tx, therefore always rx)
 	DMA.CH0.CTRLA = 0x00;
@@ -417,6 +420,7 @@ void tiny_dma_loop_mode_2(void){
 void tiny_dma_set_mode_3(void){
 	global_mode = 3;
 	tiny_dma_flush();	
+	tiny_uart_loop_interrupt(1);
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -521,6 +525,7 @@ void tiny_dma_set_mode_4(void){
 	global_mode = 4;
 	
 	tiny_dma_flush();
+	tiny_uart_loop_interrupt(1);
 	
 	//AUX channel (to keep it tx, therefore always rx)
 	DMA.CH0.CTRLA = 0x00;
