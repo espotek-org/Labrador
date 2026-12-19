@@ -592,7 +592,7 @@ void tiny_dma_set_mode_4(void){
 		
 		
 	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.CTRLB = 0x00; //Re-armed with channel 2 (DMA_CH2_vect)
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
 	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_SPIC_gc;
 	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
@@ -793,7 +793,7 @@ ISR(DMA_CH2_vect){
 	#if defined(AIO_INTERFACE) || defined(SINGLE_ENDPOINT_INTERFACE)
 	{
 	//Frame buffer b is the half usb_state does not name: CH1's samples at
-	//its start, CH2's (mode 2) half a frame on.
+	//its start, CH2's (modes 2 and 4) half a frame on.
 	const unsigned short half = HALFPACKET_SIZE;
 	const unsigned char b = usb_state ? 0 : 1;
 	uint16_t dest = (uint16_t)&isoBuf[b ? PACKET_SIZE : 0];
@@ -803,19 +803,27 @@ ISR(DMA_CH2_vect){
 	DMA.CH2.TRFCNT = half;
 	DMA.CH2.DESTADDR0 = dest & 0xFF;
 	DMA.CH2.DESTADDR1 = dest >> 8;
-	if(global_mode == 2){
-		//Mode 2: channel 3 takes CH2's samples on the same conversions, so
-		//its block ends on the same one, a transfer after channel 2's, and is
-		//re-armed here with it.  Both must be enabled again before the next
-		//conversion, 96 CPU cycles later at tier 1000.  Channel 3 used to be
-		//re-armed by its own interrupt, which waited for this one to finish
-		//and so often came too late: it missed a conversion, and from then on
-		//ran a sample behind.  On bulk at tier 1000 it fell about 60 samples
+	if(global_mode == 2 || global_mode == 4){
+		//Modes 2 and 4: channel 3 takes CH2's data in step with channel 2,
+		//so its block ends on the same sample, and it is re-armed here with
+		//channel 2.  In mode 2 both channels take the same ADC conversions,
+		//channel 3 a transfer after channel 2.  In mode 4 channel 2 takes
+		//the bytes the USART receives (logic CH1) and channel 3 those of the
+		//SPI slave (logic CH2), which runs off the USART's clock and so
+		//receives each byte with it; the two start on the same byte
+		//(tiny_calibration_start_at_phase).  Both must be enabled again
+		//before the next conversion or byte, 96 CPU cycles later at tier
+		//1000.  Channel 3 used to be re-armed by its own interrupt, which
+		//waited for this one to finish and so often came too late: it missed
+		//a conversion or byte, and from then on ran a sample or a byte
+		//behind.  In mode 2 on bulk at tier 1000 it fell about 60 samples
 		//behind within 5 s (CH2's trace 120 us late against CH1's), and when
-		//its block ends reached the frame on the wire, it overwrote it.  If it
-		//is ever found still running here, it is behind: it is stopped and
-		//started level with channel 2, losing the last few samples of the
-		//block it was in.
+		//its block ends reached the frame on the wire, it overwrote it.  In
+		//mode 4 on iso1 at tier 1000 it missed one byte at the first wrap of
+		//every start, so logic CH2's edges came a byte early against logic
+		//CH1's.  If channel 3 is ever found still running here, it is behind:
+		//it is stopped and started level with channel 2, losing the last few
+		//samples of the block it was in.
 		unsigned char guard = 4;
 		while((DMA.CH3.CTRLA & DMA_CH_ENABLE_bm) && --guard);
 		if(!guard){
@@ -852,8 +860,11 @@ ISR(DMA_CH3_vect){
 	#ifdef AIO_INTERFACE
 	if(active_transport == TRANSPORT_ISO6) return;
 	#endif
-	//Modes 1 and 4 (the logic analyser, whose second channel is the USART's
-	//or the SPI's); mode 2's channel 3 is re-armed in DMA_CH2_vect.
+	//Mode 1 only, whose channel 3 takes the logic analyser's bytes while
+	//channel 2 takes the ADC's: the two are not in step, so channel 3 is
+	//re-armed by itself.  The USART's two-byte receive buffer covers a late
+	//re-arm: logic CH1 starts in the same place in modes 1, 3 and 4 at every
+	//tier.  Modes 2 and 4 re-arm channel 3 in DMA_CH2_vect.
 	DMA.CH3.CTRLA = 0x00;
 	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH3.TRFCNT = HALFPACKET_SIZE;
