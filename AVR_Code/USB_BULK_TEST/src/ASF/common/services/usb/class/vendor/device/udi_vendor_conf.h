@@ -107,9 +107,9 @@
 
 #ifdef AIO_INTERFACE
 //! AIO layout: three interfaces, each streaming transport on its own endpoints
-//!  iface 0 alt 1: iso IN 0x81..0x86 (128 bytes each) + iso IN 0x89 (8-byte meta)
-//!  iface 1 alt 1: iso IN 0x87 (1023 bytes) + iso IN 0x8a (8-byte meta)
-//!  iface 2 alt 1: bulk IN 0x88 (64 bytes; header framed in-stream)
+//!  iface 0 alt 1-3: iso IN 0x81..0x86 (84/125/168 bytes each) + iso IN 0x89 (8-byte meta)
+//!  iface 1 alt 1-3: iso IN 0x87 (500/750/1000 bytes) + iso IN 0x8a (8-byte meta)
+//!  iface 2 alt 1-3: bulk IN 0x88 (64 bytes; header framed in-stream)
 //! The meta endpoints carry {magic, seq, checksum, mode} describing the
 //! previous frame's payload so the host can detect drops and DMA stomps.
 #define  UDI_AIO_IFACE_ISO6   0

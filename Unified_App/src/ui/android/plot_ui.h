@@ -11,9 +11,9 @@ class plotUI
     double xmax = 0.;
     double ymin = -2.;
     double ymax = 2.;
-    const double max_time_window_375khz = 10;
+    const double max_time_window_scope = 10;
     const double max_voltage = 20;
-    double x_constraint_min = -max_time_window_375khz;
+    double x_constraint_min = -max_time_window_scope;
     double x_constraint_max = 0.;
     const double min_window_size = 1.e-6;
     const double min_voltage_diff = 1.e-3;

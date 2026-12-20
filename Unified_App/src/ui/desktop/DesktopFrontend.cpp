@@ -5,8 +5,10 @@
 // for the ASCII sketch.
 #include "ui/desktop/DesktopFrontend.h"
 #include "app/App.h"
+#include "app/RateTier.h"
 #include "app/settings.h"
 #include "platform/file_dialog.h"
+#include "ui/ReportProblemDialog.h"
 #include "librador.h"
 
 #include <SDL3/SDL.h>
@@ -402,9 +404,20 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         {
             for (int i = 0; i < InputsControl::ModeCount; i++)
             {
-                if (ImGui::MenuItem(InputsControl::modeLabel(i), NULL,
+                if (ImGui::MenuItem(InputsControl::modeLabel(i).c_str(), NULL,
                         InputsWidget.selectedIndex() == i))
                     InputsWidget.selectIndex(i);
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Sample rate"))
+        {
+            static constexpr RateTier tiers[kRateTierCount]
+                = { RateTier::Tier500, RateTier::Tier750, RateTier::Tier1000 };
+            for (RateTier tier : tiers)
+            {
+                if (ImGui::MenuItem(rateTierLabel(tier), NULL, app.state().rate_tier == tier))
+                    app.state().rate_tier = tier;
             }
             ImGui::EndMenu();
         }
@@ -637,6 +650,8 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         if (ImGui::MenuItem("Troubleshooting"))
             TroubleShoot.show_help = true;
         ImGui::Separator();
+        if (ImGui::MenuItem("Report a problem"))
+            openReportProblemDialog();
         if (ImGui::MenuItem("About EspoTek Labrador"))
             m_show_about = true;
         ImGui::EndMenu();
@@ -711,16 +726,16 @@ void DesktopFrontend::renderToolbar(App& app, float height)
     // "CH1 + CH2 oscilloscope" in the wide retro pixel font at large text.
     float mode_w = 0.0f;
     for (int i = 0; i < InputsControl::ModeCount; i++)
-        mode_w = std::max(mode_w, ImGui::CalcTextSize(InputsControl::modeLabel(i)).x);
+        mode_w = std::max(mode_w, ImGui::CalcTextSize(InputsControl::modeLabel(i).c_str()).x);
     ImGui::SetNextItemWidth(
         mode_w + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetFrameHeight());
     if (ImGui::BeginCombo(
-            "##toolbar_mode", InputsWidget.currentLabel()))
+            "##toolbar_mode", InputsWidget.currentLabel().c_str()))
     {
         for (int i = 0; i < InputsControl::ModeCount; i++)
         {
             const bool sel = (i == InputsWidget.selectedIndex());
-            if (ImGui::Selectable(InputsControl::modeLabel(i), sel))
+            if (ImGui::Selectable(InputsControl::modeLabel(i).c_str(), sel))
                 InputsWidget.selectIndex(i);
             if (sel)
                 ImGui::SetItemDefaultFocus();
@@ -1089,14 +1104,21 @@ void DesktopFrontend::renderStatusBar(App& app)
     else
         ImGui::TextUnformatted(left);
 
-    // Right cluster: input mode | sample rate | gain (+ REC while recording)
+    // Right cluster: input mode | sample rate (when connected) | gain (+ REC while recording)
     char right[192];
-    const char* rate = (InputsWidget.mode() == InputsControl::Mode::Scope750)
-        ? "750 kSa/s"
-        : "375 kSa/s";
-    snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
-        InputsWidget.currentLabel(), rate,
-        OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    const double sps = app.isConnected() ? librador_get_samples_per_second() : 0.0;
+    if (sps > 0.0)
+    {
+        snprintf(right, sizeof right, "%s   |   %s   |   Gain %gx%s",
+            InputsWidget.currentLabel().c_str(), RateText(sps, "Sa/s").c_str(),
+            OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    }
+    else
+    {
+        snprintf(right, sizeof right, "%s   |   Gain %gx%s",
+            InputsWidget.currentLabel().c_str(),
+            OSCWidget.getSelectedGain(), OSCWidget.AutoGain ? " (auto)" : "");
+    }
     const float rw = ImGui::CalcTextSize(right).x;
     const bool rec = DAQWidget.isRecording();
     const float rec_w = rec ? ImGui::CalcTextSize("REC").x + 18.0f : 0.0f;

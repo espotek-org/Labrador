@@ -24,17 +24,19 @@
 	#define DMA_STANDARD_TRANSFER_LENGTH ((active_transport == TRANSPORT_ISO6) ? PACKET_SIZE : HALFPACKET_SIZE)
 	//Acquisition block phase (modes 0-4).  TC_CALI counts 24000/frame with
 	//SOF at 12000.  The classic start phase (CNT=500 = SOF+521us) puts each
-	//375-sample block boundary - and the DMA re-arm that begins overwriting
+	//500-sample block boundary - and the DMA re-arm that begins overwriting
 	//the OTHER buffer half - at ~SOF+533us.  An iso transaction has drained
 	//by then, but bulk transactions trickle out across the whole frame, and
-	//the second half-packet region (payload bytes 375..549) is still on the
-	//wire at ~500us: a 29us race, lost on ~20% of frames (measured, mode 2
-	//under signal-gen load).  For bulk, start the DMA at CNT=7200
-	//(=SOF-200us) so the block boundary lands at ~SOF+800us: the writer
-	//enters the transmitted half 130us after its last byte left, and the
-	//re-arm interrupt stays 200us clear of the SOF handler.
+	//the second channel's region (payload bytes 500 and up) can still be on
+	//the wire at ~500us (with 375-sample frames this race was lost on ~20%
+	//of frames, measured in mode 2 under signal-gen load).  For bulk, start
+	//the DMA at CNT=7200 (=SOF-200us) so the block boundary lands at
+	//~SOF+800us, and the re-arm interrupt stays 200us clear of the SOF
+	//handler.  The median TRFCNT is where the block stands at SOF, in bytes of
+	//the tier's half frame: 467us in (200 of 375 at tier 750) and 200us in
+	//(300 of 375).
 	#define AIO_DMA_START_PHASE   ((active_transport == TRANSPORT_BULK) ? 7200 : 500)
-	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_BULK) ? 300 : 200)
+	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_BULK) ? (unsigned short)(HALFPACKET_SIZE * 4UL / 5) : (unsigned short)(HALFPACKET_SIZE * 8UL / 15))
 #elif !defined(SINGLE_ENDPOINT_INTERFACE)
 	#define DMA_STANDARD_INTERRUPT (0x00)
 	#define DMA_STANDARD_CTRLA (DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm)
@@ -80,16 +82,7 @@ void tiny_dma_apply_transport(void){
 	//Match the DMA priority scheme to the transport and rebuild the current
 	//acquisition mode so block lengths and interrupts fit the new regime.
 	DMA.CTRL = DMA_ENABLE_bm | DMA_PRIMODE_CH0123_gc;
-	//A mode request the main loop has not built yet stands: re-posting
-	//global_mode here replaced it with the mode it was replacing (mode 2
-	//requested, then the stream started, left the DMA in mode 0 with the
-	//ADC set up for mode 2, and CH2 streaming zeros).
-	if(modeChanged){
-		return;
-	}
-	if(global_mode < 8){
-		tiny_dma_delayed_set(global_mode);
-	}
+	tiny_dma_delayed_rebuild();
 }
 #endif
 //Stops one DMA channel and puts it back in its reset state.
@@ -114,6 +107,8 @@ static void tiny_dma_stop_channel(DMA_CH_t *ch){
 }
 
 void tiny_dma_flush(void){
+	//The logic analyser's bytes end here, with the two the USART has in hand:
+	//the channel that keeps it sending is stopped with the rest (tiny_uart.c).
 	tiny_dma_stop_channel(&DMA.CH2);
 	tiny_dma_stop_channel(&DMA.CH3);
 	tiny_dma_stop_channel(&DMA.CH0);
@@ -134,9 +129,22 @@ void tiny_dma_flush(void){
 	dma_ch0_ran = 0;
 	dma_ch1_ran = 0;
 }
+//A mode request (0xa5): the main loop builds the mode.
 void tiny_dma_delayed_set(unsigned char mode){
 	futureMode = mode;
 	modeChanged = 1;	
+}
+//The mode has to be built again: a new transport or tier, or a generator
+//waveform of another length.  The main loop builds the mode last requested,
+//futureMode, which this does not touch.  It used to post global_mode, the
+//mode last built, and while a mode request was still waiting to be built
+//that replaced the request with the mode it was replacing (mode 2 requested,
+//then the stream started: the DMA stayed in mode 0 with the ADC set up for
+//mode 2, and CH2 streamed zeros).
+void tiny_dma_delayed_rebuild(void){
+	if(futureMode < 8){
+		modeChanged = 1;
+	}
 }
 void tiny_dma_set_mode_0(void){
 	
@@ -207,11 +215,9 @@ void tiny_dma_set_mode_0(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2);
 }
 
 void tiny_dma_loop_mode_0(void){
@@ -222,15 +228,18 @@ void tiny_dma_set_mode_1(void){
 	global_mode = 1;
 	
 	tiny_dma_flush();
+	tiny_uart_idle_and_empty();
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH0.CTRLA = 0x00;
 	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 		
 	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH0.CTRLB = 0x00;  //No int
 	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH0.TRFCNT = 0;
 	DMA.CH0.REPCNT = 0;
 		
@@ -242,11 +251,7 @@ void tiny_dma_set_mode_1(void){
 	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
 		
-	//Must enable last for REPCNT won't work!
-	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
-
-	USARTC0.DATA = 0x55;
-	USARTC0.DATA = 0x55;
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm;
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -304,11 +309,9 @@ void tiny_dma_set_mode_1(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 	
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH3_FIRST | ACQ_START_CH2 | ACQ_START_CH0);
 }
 
 void tiny_dma_loop_mode_1(void){
@@ -386,7 +389,7 @@ void tiny_dma_set_mode_2(void){
 	
 				
 	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.CTRLB = 0x00; //Re-armed with channel 2 (DMA_CH2_vect)
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
 	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_ADCA_CH0_gc;	//Triggered from ADCA channel 0
 	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
@@ -401,12 +404,9 @@ void tiny_dma_set_mode_2(void){
 				
 	//Must enable last for REPCNT won't work!
 
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
 }
 
 void tiny_dma_loop_mode_2(void){
@@ -417,7 +417,8 @@ void tiny_dma_loop_mode_2(void){
 
 void tiny_dma_set_mode_3(void){
 	global_mode = 3;
-	tiny_dma_flush();	
+	tiny_dma_flush();
+	tiny_uart_idle_and_empty();
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -466,14 +467,16 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
 
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH3.CTRLA = 0x00;
 	DMA.CH3.CTRLA = DMA_CH_RESET_bm;
 	
 	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH3.CTRLB = 0x00;  //No int
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH3.TRFCNT = 0;
 	DMA.CH3.REPCNT = 0;
 	
@@ -485,11 +488,8 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH3.DESTADDR2 = 0x00;
 	
-	//Must enable last for REPCNT won't work!
-	DMA.CH3.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
+	DMA.CH3.CTRLA |= DMA_CH_REPEAT_bm;
 	
-	USARTC0.DATA = 0x55;
-		
 	//Actual data being transferred
 	DMA.CH2.CTRLA = 0x00;
 	DMA.CH2.CTRLA = DMA_CH_RESET_bm;
@@ -508,12 +508,9 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-
-	//Must enable last for REPCNT won't work!
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
 }
 
 void tiny_dma_loop_mode_3(void){
@@ -525,15 +522,18 @@ void tiny_dma_set_mode_4(void){
 	global_mode = 4;
 	
 	tiny_dma_flush();
+	tiny_uart_idle_and_empty();
 	
-	//AUX channel (to keep it tx, therefore always rx)
+	//The channel that keeps the USART sending: a byte whenever its data
+	//register is empty.  The start enables it, after the channel that stores
+	//the bytes received (tiny_uart.c).
 	DMA.CH0.CTRLA = 0x00;
 	DMA.CH0.CTRLA = DMA_CH_RESET_bm;
 
 	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH0.CTRLB = 0x00;  //No int
 	DMA.CH0.ADDRCTRL = DMA_CH_SRCDIR_FIXED_gc | DMA_CH_DESTDIR_FIXED_gc;   //Source and address fixed.
-	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_RXC_gc;
+	DMA.CH0.TRIGSRC = DMA_CH_TRIGSRC_USARTC0_DRE_gc;
 	DMA.CH0.TRFCNT = 0;
 	DMA.CH0.REPCNT = 0;
 	
@@ -545,10 +545,7 @@ void tiny_dma_set_mode_4(void){
 	DMA.CH0.DESTADDR1 = (( (uint16_t) &USARTC0.DATA) >> 8) & 0xFF;
 	DMA.CH0.DESTADDR2 = 0x00;
 	
-	//Must enable last for REPCNT won't work!
-	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm | DMA_CH_ENABLE_bm;  //Enable!
-	
-	USARTC0.DATA = 0x55;
+	DMA.CH0.CTRLA |= DMA_CH_REPEAT_bm;
 	
 	// TX UART waveform
 	if(!repeat_forever)
@@ -595,7 +592,7 @@ void tiny_dma_set_mode_4(void){
 		
 		
 	DMA.CH3.CTRLA = DMA_STANDARD_CTRLA;
-	DMA.CH3.CTRLB = DMA_STANDARD_INTERRUPT;
+	DMA.CH3.CTRLB = 0x00; //Re-armed with channel 2 (DMA_CH2_vect)
 	DMA.CH3.ADDRCTRL = DMA_CH_SRCRELOAD_BURST_gc | DMA_CH_SRCDIR_INC_gc | DMA_CH_DESTDIR_INC_gc | DMA_CH_DESTRELOAD_BLOCK_gc;   //Source reloads after each burst, with byte incrementing.  Dest does not reload, but does increment address.
 	DMA.CH3.TRIGSRC = DMA_CH_TRIGSRC_SPIC_gc;
 	DMA.CH3.TRFCNT = DMA_STANDARD_TRANSFER_LENGTH;
@@ -608,14 +605,9 @@ void tiny_dma_set_mode_4(void){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
 	DMA.CH3.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(AIO_DMA_START_PHASE, 200);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!
-
-	// Hack: manually trigger a transfer to ensure zero phase difference.
-	DMA.CH2.CTRLA |= DMA_CH_TRFREQ_bm;
+	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3 | ACQ_START_CH0);
 }
 
 void tiny_dma_loop_mode_4(void){
@@ -696,10 +688,9 @@ void tiny_dma_set_mode_6(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
-	tiny_calibration_synchronise_phase(500, 200);
-	median_TRFCNT = 400;
+	median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+	tiny_calibration_start_at_phase(500, ACQ_START_CH2);
 	
 	
 }
@@ -777,10 +768,9 @@ void tiny_dma_set_mode_7(void){
 		DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 		DMA.CH2.DESTADDR2 = 0x00;
 				
-		tiny_calibration_synchronise_phase(500, 200);
-		median_TRFCNT = 400;
+		median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 		median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
-		DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;  //Enable!	
+		tiny_calibration_start_at_phase(500, ACQ_START_CH2);
 		
 }
 
@@ -801,24 +791,62 @@ ISR(DMA_CH2_vect){
 		return;
 	}
 	#if defined(AIO_INTERFACE) || defined(SINGLE_ENDPOINT_INTERFACE)
-	DMA.CH2.CTRLA = 0x00;
-	DMA.CH2.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
-	DMA.CH2.TRFCNT = HALFPACKET_SIZE;
-
-	short ptr = usb_state ? 0 : PACKET_SIZE;
-
-	DMA.CH2.DESTADDR0 = (( (uint16_t) &isoBuf[ptr]) >> 0) & 0xFF;  //Dest address is isoBuf
-	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
-
-	DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
+	{
+	//Frame buffer b is the half usb_state does not name: CH1's samples at
+	//its start, CH2's (modes 2 and 4) half a frame on.
+	const unsigned short half = HALFPACKET_SIZE;
+	const unsigned char b = usb_state ? 0 : 1;
+	uint16_t dest = (uint16_t)&isoBuf[b ? PACKET_SIZE : 0];
+	//A channel that has finished its block is disabled already, with its
+	//settings: only the count, the destination and the enable are written,
+	//the enable last.
+	DMA.CH2.TRFCNT = half;
+	DMA.CH2.DESTADDR0 = dest & 0xFF;
+	DMA.CH2.DESTADDR1 = dest >> 8;
+	if(global_mode == 2 || global_mode == 4){
+		//Modes 2 and 4: channel 3 takes CH2's data in step with channel 2,
+		//so its block ends on the same sample, and it is re-armed here with
+		//channel 2.  In mode 2 both channels take the same ADC conversions,
+		//channel 3 a transfer after channel 2.  In mode 4 channel 2 takes
+		//the bytes the USART receives (logic CH1) and channel 3 those of the
+		//SPI slave (logic CH2), which runs off the USART's clock and so
+		//receives each byte with it; the two start on the same byte
+		//(tiny_calibration_start_at_phase).  Both must be enabled again
+		//before the next conversion or byte, 96 CPU cycles later at tier
+		//1000.  Channel 3 used to be re-armed by its own interrupt, which
+		//waited for this one to finish and so often came too late: it missed
+		//a conversion or byte, and from then on ran a sample or a byte
+		//behind.  In mode 2 on bulk at tier 1000 it fell about 60 samples
+		//behind within 5 s (CH2's trace 120 us late against CH1's), and when
+		//its block ends reached the frame on the wire, it overwrote it.  In
+		//mode 4 on iso1 at tier 1000 it missed one byte at the first wrap of
+		//every start, so logic CH2's edges came a byte early against logic
+		//CH1's.  If channel 3 is ever found still running here, it is behind:
+		//it is stopped and started level with channel 2, losing the last few
+		//samples of the block it was in.
+		unsigned char guard = 4;
+		while((DMA.CH3.CTRLA & DMA_CH_ENABLE_bm) && --guard);
+		if(!guard){
+			DMA.CH3.CTRLA = 0x00;
+			guard = 20;
+			while((DMA.CH3.CTRLA & DMA_CH_ENABLE_bm) && --guard);
+		}
+		dest += half;
+		DMA.CH3.TRFCNT = half;
+		DMA.CH3.DESTADDR0 = dest & 0xFF;
+		DMA.CH3.DESTADDR1 = dest >> 8;
+		DMA.CH2.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.CH3.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+		DMA.INTFLAGS = 0x08;
+	}
+	else{
+		DMA.CH2.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm;
+	}
 	//Tag the buffer this block fills and switch a queued gain; after the
-	//re-arm, so the block starts as soon as it did before.  In mode 2 the
-	//switch waits for channel 3's interrupt, which runs next: made here, it
-	//would hold channel 3 un-armed while it waits for the ADC, and channel 3
-	//would miss a conversion.
-	unsigned char b = usb_state ? 0 : 1;
+	//re-arm, so the blocks start as soon as they can.
 	acq_set_tag(b, adc_gain_code);
-	if(adc_gain_pending && global_mode != 2) tiny_adc_switch_now(b, HALFPACKET_SIZE);
+	if(adc_gain_pending) tiny_adc_switch_now(b, half);
+	}
 	#endif
 }
 
@@ -832,6 +860,11 @@ ISR(DMA_CH3_vect){
 	#ifdef AIO_INTERFACE
 	if(active_transport == TRANSPORT_ISO6) return;
 	#endif
+	//Mode 1 only, whose channel 3 takes the logic analyser's bytes while
+	//channel 2 takes the ADC's: the two are not in step, so channel 3 is
+	//re-armed by itself.  The USART's two-byte receive buffer covers a late
+	//re-arm: logic CH1 starts in the same place in modes 1, 3 and 4 at every
+	//tier.  Modes 2 and 4 re-arm channel 3 in DMA_CH2_vect.
 	DMA.CH3.CTRLA = 0x00;
 	DMA.CH3.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm; //Do not repeat!
 	DMA.CH3.TRFCNT = HALFPACKET_SIZE;
@@ -842,7 +875,5 @@ ISR(DMA_CH3_vect){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[ptr]) >> 8) & 0xFF;
 
 	DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
-	//Mode 2's gain switch, now both channels are re-armed (see DMA_CH2_vect).
-	if(adc_gain_pending && global_mode == 2) tiny_adc_switch_now(usb_state ? 0 : 1, HALFPACKET_SIZE);
 	#endif
 }

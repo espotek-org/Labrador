@@ -77,7 +77,16 @@ extern "C" {
  *
  * For Mega application used "code".
  */
+#if defined(AIO_INTERFACE)
+// Labrador AIO: in flash.  The rate tiers give every transport three
+// streaming alternate settings, and the configuration descriptor (over 300
+// bytes) no longer fits in SRAM.  GCC reads __flash data with LPM wherever
+// the UDC walks it; the USB module reads a control transfer's data from SRAM,
+// so udc.c copies descriptors out in 64-byte chunks (udc_set_flash_payload).
+#define  UDC_DESC_STORAGE const __flash
+#else
 #define  UDC_DESC_STORAGE
+#endif
 	// Descriptor storage in internal RAM
 #if (defined UDC_DATA_USE_HRAM_SUPPORT)
 #	if defined(__GNUC__)

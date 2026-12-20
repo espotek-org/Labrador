@@ -73,8 +73,8 @@ constexpr double GAIN_WINDOW_S = 0.25;
 constexpr double GAIN_MIN_STRETCH_S = 0.04;
 const Wave WAVES[] = {Wave::Sine, Wave::Square, Wave::Triangle, Wave::Sawtooth};
 // The waveform tests run at 2237 Hz and again at exactly 831 Hz (owner's requirement, a hard
-// constraint: every waveform test has an 831 Hz version). The scope streams 375 kS/s in 1 ms
-// USB frames of 375 samples, and a frequency whose period divides that frame evenly (500 Hz,
+// constraint: every waveform test has an 831 Hz version). At the default rate tier the scope
+// streams 375 kS/s in 1 ms USB frames of 375 samples, and a frequency whose period divides that frame evenly (500 Hz,
 // 1 kHz, 2 kHz) repeats exactly every frame, so a frame that librador back-fills with the
 // previous one, or an endpoint a frame out of step, reads exactly like a clean capture. Both
 // frequencies here are incommensurate with the frame: 2237 Hz is prime and 167.635 samples a
@@ -357,10 +357,14 @@ class Suite
 
   private:
     // --- helpers ---------------------------------------------------------
+    // The session the test in hand streams on, opened on the default rate tier
+    // (750) when there is none.  A test on another tier opens its own and
+    // closes it when it ends (tierModes), so the next test to ask gets tier
+    // 750 back.
     DeviceSession& session()
     {
         if (!m_session)
-            m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto);
+            m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, ScopeRateTier::T750);
         return *m_session;
     }
 
@@ -805,7 +809,8 @@ class Suite
     void gain(TestContext& ctx, double g, double hz);
     void sweep(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
-    void mode750k(TestContext& ctx, double hz);
+    void modeFast(TestContext& ctx, double hz);
+    void tierModes(TestContext& ctx, ScopeRateTier tier);
     void isolation(TestContext& ctx, int src, Wave w);
     void trigger(TestContext& ctx, int ch, bool rising, double level, Wave w, double hz);
     void triggerPlacement(TestContext& ctx, double hz);
@@ -1133,18 +1138,77 @@ void Suite::modeScope1(TestContext& ctx, double hz)
 {
     const SignalSpec spec = SignalSpec::periodic(Wave::Sine, hz, 2, 0.5);
     const Capture c = measure(ctx, "scope1", spec, SignalSpec::off(), 4, ScopeMode::Ch1);
-    ctx.measure("sample rate", "S/s", c.window.sample_rate_hz, 375000, 375000, 375000);
+    ctx.measure("sample rate", "S/s", c.window.sample_rate_hz, librador_get_scope_sample_rate(), librador_get_scope_sample_rate(), librador_get_scope_sample_rate());
     ctx.measureText("CH2 streamed", c.window.ch2.empty() ? "no" : "yes", "no");
     checkWave(ctx, "CH1", c, 1, "scope1: SG1 " + spec.text() + " -> CH1");
 }
 
-void Suite::mode750k(TestContext& ctx, double hz)
+void Suite::modeFast(TestContext& ctx, double hz)
 {
     const SignalSpec spec = SignalSpec::periodic(Wave::Sine, hz, 2, 0.5);
-    const Capture c = measure(ctx, "scope1_750k", spec, SignalSpec::off(), 4, ScopeMode::Ch1Fast);
-    ctx.measure("sample rate", "S/s", c.window.sample_rate_hz, 750000, 750000, 750000);
+    const Capture c = measure(ctx, "scope1_fast", spec, SignalSpec::off(), 4, ScopeMode::Ch1Fast);
+    ctx.measure("sample rate", "S/s", c.window.sample_rate_hz, librador_get_fast_sample_rate(), librador_get_fast_sample_rate(), librador_get_fast_sample_rate());
     ctx.measureText("CH2 streamed", c.window.ch2.empty() ? "no" : "yes", "no");
-    checkWave(ctx, "CH1", c, 1, "scope1-750k: SG1 " + spec.text() + " -> CH1");
+    checkWave(ctx, "CH1", c, 1, "scope1-fast: SG1 " + spec.text() + " -> CH1");
+}
+
+// A rate tier other than the default: both channels at 831 Hz (a sine on
+// CH1, a triangle on CH2), then CH1 alone in the fast mode, each at the
+// tier's rate, with the same shape, level and lost-frame checks as the
+// default tier's tests.  831 Hz moves 0.83 of a period per lost frame at any
+// tier, since the frame is still 1 ms.
+void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
+{
+    m_session.reset();
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, tier);
+    // Every helper below streams on this session (session()); it goes when
+    // the test ends, passed or failed, so no later test runs on this tier.
+    struct CloseSession
+    {
+        std::unique_ptr<DeviceSession>& session;
+        ~CloseSession() { session.reset(); }
+    } close_session{m_session};
+    const std::string t = scopeRateTierName(tier);
+    // Tier 1000 over bulk is 16 full packets a millisecond, and the transaction
+    // translator of a USB 2.0 hub carries about 12.5 for a full-speed device
+    // (usbcallhandler.h), so behind one the stream loses frames whatever the
+    // build under test does.  The test is skipped only when libusb names such a
+    // hub in the board's path.  When it names none, or cannot describe the
+    // path, the test runs and is judged as on any other machine.
+    if (tier == ScopeRateTier::T1000 && m_session->activeTransport() == LABRADOR_TRANSPORT_BULK)
+    {
+        std::vector<UsbHub> hubs;
+        if (librador_get_usb_hubs(&hubs) != 0)
+            ctx.note("librador could not list the hubs between the board and the computer, so the test ran as on a "
+                     "board with none");
+        for (const UsbHub& hub : hubs)
+        {
+            if (!hub.high_speed)
+                continue;
+            char id[16];
+            std::snprintf(id, sizeof id, "%04x:%04x", hub.vendor_id, hub.product_id);
+            char where[256];
+            librador_get_usb_location(where, sizeof where);
+            ctx.skip(std::string("tier 1000 over bulk does not fit through the transaction translator of a USB 2.0 "
+                                 "hub, and the board is behind one: hub ") +
+                     id + " at " + hub.location + " (the board: " + where +
+                     "). The test runs with the board on one of the computer's own ports.");
+        }
+    }
+    // What the tier's 1 ms frame holds, said here and not asked of librador,
+    // so a stream on another tier fails the rate checks.
+    const double frame_bytes = tier == ScopeRateTier::T500 ? 500 : tier == ScopeRateTier::T750 ? 750 : 1000;
+    const double scope_rate = frame_bytes * 500;
+    const double fast_rate = frame_bytes * 1000;
+    const SignalSpec sine = SignalSpec::periodic(Wave::Sine, ODD_HZ, 2, 0.5);
+    const SignalSpec tri = SignalSpec::periodic(Wave::Triangle, ODD_HZ, 2, 0.5);
+    const Capture dual = measure(ctx, "tier" + t + "_scope2", sine, tri, 4, ScopeMode::Ch1Ch2);
+    ctx.measure("scope2 sample rate", "S/s", dual.window.sample_rate_hz, scope_rate, scope_rate, scope_rate);
+    checkWave(ctx, "CH1", dual, 1, "tier " + t + " scope2: SG1 " + sine.text() + " -> CH1");
+    checkWave(ctx, "CH2", dual, 2, "tier " + t + " scope2: SG2 " + tri.text() + " -> CH2");
+    const Capture fast = measure(ctx, "tier" + t + "_scope1_fast", sine, SignalSpec::off(), 4, ScopeMode::Ch1Fast);
+    ctx.measure("scope1-fast sample rate", "S/s", fast.window.sample_rate_hz, fast_rate, fast_rate, fast_rate);
+    checkWave(ctx, "CH1", fast, 1, "tier " + t + " scope1-fast: SG1 " + sine.text() + " -> CH1");
 }
 
 void Suite::isolation(TestContext& ctx, int src, Wave w)
@@ -1709,7 +1773,7 @@ void Suite::transportMeasure(TestContext& ctx, const std::string& t, double hz, 
         ctx.fail(m_wiring_fault);
     }
     m_session.reset();
-    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
     const std::string active = transportName(m_session->activeTransport());
     if (active != t)
     {
@@ -1753,7 +1817,7 @@ void Suite::transportRestarts(TestContext& ctx, const std::string& t)
         m_status("hw.transport." + t + ".restarts_831hz: start " + std::to_string(start) + " of " +
                  std::to_string(TRANSPORT_RESTARTS));
         m_session.reset();
-        m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
+        m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
         const std::string label = "start " + std::to_string(start);
         ctx.measureText(label + ": transport", transportName(m_session->activeTransport()), t);
         // measure() records the start's lost or corrupt frames, which fail it.
@@ -1787,7 +1851,7 @@ void Suite::transportRestarts(TestContext& ctx, const std::string& t)
 void Suite::transportQuiet(TestContext& ctx, const std::string& t)
 {
     m_session.reset();
-    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
     ctx.measureText("transport", transportName(m_session->activeTransport()), t);
     applyPsu(PSU_MIN_V);
     applySignal(1, SignalSpec::off());
@@ -1803,9 +1867,9 @@ void Suite::transportQuiet(TestContext& ctx, const std::string& t)
 void Suite::transportSoak(TestContext& ctx, const std::string& t)
 {
     m_session.reset();
-    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t));
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
     // 354.1 Hz and 1234.5 Hz have periods that are not a whole fraction of the
-    // 375-sample USB frame, so a lost or repeated frame shifts the waveform and
+    // 375-sample USB frame (default tier), so a lost or repeated frame shifts the waveform and
     // shows up as a period anomaly even when no counter sees it.
     const SignalSpec a = SignalSpec::periodic(Wave::Sine, 354.1, 2, 0.5);
     const SignalSpec b = SignalSpec::periodic(Wave::Triangle, 1234.5, 1.5, 0.8);
@@ -1910,6 +1974,8 @@ void Suite::recordSoakWindow(TestContext& ctx, const StreamCheckResult& r, const
         ctx.measure(chs + " periods more than 5% off the median", "", static_cast<double>(c.anomalies), 0,
                     std::nullopt, 0);
         ctx.measure(chs + " largest period deviation", "fraction", c.max_period_deviation);
+        ctx.measure(chs + " longest stretch repeating the samples of 2 ms before", "s", c.longest_repeat_s, 0,
+                    std::nullopt, tol::MAX_REPEAT_S);
         ctx.measure(chs + " median frequency", "Hz", c.frequency_hz, f, f * (1 - tol::FREQUENCY),
                     f * (1 + tol::FREQUENCY));
         if (!c.anomaly_times_s.empty())
@@ -1944,7 +2010,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
         // 1. Down to 0x0007: librador reports 1 (flashed, but not the firmware it streams from).
         m_status("firmware.round_trip: flashing firmware 0x0007");
         {
-            LibradorScope librador(&verbose, UsbTransport::Auto);
+            LibradorScope librador(&verbose, UsbTransport::Auto, ScopeRateTier::T750);
             const int connect = librador_connect();
             ctx.measure("before: connect result (0: current firmware)", "", connect, 0, 0, 0);
             const double t0 = nowSeconds();
@@ -1958,7 +2024,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
         // 2. Back to the bundled image, the way the app's flash dialog does it.
         m_status("firmware.round_trip: flashing the bundled firmware back");
         {
-            LibradorScope librador(&verbose, UsbTransport::Auto);
+            LibradorScope librador(&verbose, UsbTransport::Auto, ScopeRateTier::T750);
             const int connect = librador_connect();
             ctx.measure("old firmware: connect result (1: other firmware)", "", connect, 1, 1, 1);
             const double t0 = nowSeconds();
@@ -1972,7 +2038,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
         // 3. The re-flashed board streams.
         m_status("firmware.round_trip: streaming from the re-flashed board");
         {
-            DeviceSession s(false, UsbTransport::Auto);
+            DeviceSession s(false, UsbTransport::Auto, ScopeRateTier::T750);
             s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
             const SampleWindow w = s.acquire(0.05);
             ctx.measure("after update: USB frames received in 50 ms", "", static_cast<double>(w.frames.ok),
@@ -1991,7 +2057,7 @@ void Suite::firmwareRoundTrip(TestContext& ctx)
 void Suite::ensureBundledFirmware(TestContext& ctx)
 {
     const bool verbose = false;
-    LibradorScope librador(&verbose, UsbTransport::Auto);
+    LibradorScope librador(&verbose, UsbTransport::Auto, ScopeRateTier::T750);
     bool bootloader = false, gobindar = false;
     if (librador_device_present_ex(&bootloader, &gobindar) && !bootloader && !gobindar &&
         librador_connect() == 0)
@@ -2083,14 +2149,22 @@ std::vector<HwTest> Suite::catalogue(Level level)
         add("hw.sweep.f" + idNum(f) + "hz", "Frequency sweep: " + num(f) + " Hz sine on each generator in turn, frequency, levels and shape",
             both, [f](Suite& s, TestContext& c) { s.sweep(c, f); });
     }
-    add("hw.mode.scope1", "Scope mode scope1 (CH1 only, 375 kS/s) with a 2237 Hz sine", sg1,
+    add("hw.mode.scope1", "Scope mode scope1 (CH1 only, 375 kS/s at the default tier) with a 2237 Hz sine", sg1,
         [](Suite& s, TestContext& c) { s.modeScope1(c, BASE_HZ); });
-    add("hw.mode.scope1_831hz", "Scope mode scope1 (CH1 only, 375 kS/s) with an 831 Hz sine", sg1,
+    add("hw.mode.scope1_831hz", "Scope mode scope1 (CH1 only, 375 kS/s at the default tier) with an 831 Hz sine", sg1,
         [](Suite& s, TestContext& c) { s.modeScope1(c, ODD_HZ); });
-    add("hw.mode.scope1_750k", "Scope mode scope1-750k (CH1 only, 750 kS/s) with a 10477 Hz sine", sg1,
-        [](Suite& s, TestContext& c) { s.mode750k(c, 10477); });
-    add("hw.mode.scope1_750k_831hz", "Scope mode scope1-750k (CH1 only, 750 kS/s) with an 831 Hz sine", sg1,
-        [](Suite& s, TestContext& c) { s.mode750k(c, ODD_HZ); });
+    add("hw.mode.scope1_fast", "Scope mode scope1-fast (CH1 only, 750 kS/s at the default tier) with a 10477 Hz sine", sg1,
+        [](Suite& s, TestContext& c) { s.modeFast(c, 10477); });
+    add("hw.mode.scope1_fast_831hz", "Scope mode scope1-fast (CH1 only, 750 kS/s at the default tier) with an 831 Hz sine", sg1,
+        [](Suite& s, TestContext& c) { s.modeFast(c, ODD_HZ); });
+    for (const ScopeRateTier tier : {ScopeRateTier::T500, ScopeRateTier::T1000})
+    {
+        const std::string t = scopeRateTierName(tier);
+        add("hw.tier." + t + "_831hz",
+            "Rate tier " + t + ": both channels at 831 Hz (sine on CH1, triangle on CH2), then CH1 alone in "
+            "the fast mode, at the tier's sample rates",
+            both, [tier](Suite& s, TestContext& c) { s.tierModes(c, tier); });
+    }
     for (const Wave w : {Wave::Sine, Wave::Square})
         for (int src = 1; src <= 2; src++)
             add("hw.isolation.sg" + std::to_string(src) + "_to_ch" + std::to_string(src == 1 ? 2 : 1) + "." +

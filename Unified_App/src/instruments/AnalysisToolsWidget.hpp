@@ -1,5 +1,6 @@
 #pragma once
 #include "ControlWidget.hpp"
+#include <algorithm>
 #include <chrono>
 #include <array>
 #include "UIComponents.hpp"
@@ -20,9 +21,12 @@ public:
 		bool Acquire = false;
 		const char* SignalComboList[2] = { "OSC1", "OSC2" };
 
-		std::array<const char*, 56> SampleRatesComboList{};
-		std::array<std::string, 56> SampleRatesLabels{};
-		std::array<int, 56> SampleRatesValues{};
+		// The divisors of the rate tier's per-channel rate, highest first
+		// (rebuilt when the tier changes: buildSampleRatesCombo).
+		std::vector<const char*> SampleRatesComboList;
+		std::vector<std::string> SampleRatesLabels;
+		std::vector<int> SampleRatesValues;
+		int SampleRatesBase = 0;
 
 		const char* WindowComboList[2] = { "Hann", "Rectangular" };
 		float ItemWidth = 100.0f;
@@ -188,11 +192,15 @@ public:
 							widget();
 						};
 
+						buildSampleRatesCombo();
 						row("Sample Rate", [&] {
-							ImGui::Combo("##SampleRate",
-								&spectrum.SampleRatesComboCurrentItem,
+							int item = (int)(std::find(SA.SampleRatesValues.begin(), SA.SampleRatesValues.end(),
+								spectrum.SampleRate) - SA.SampleRatesValues.begin());
+							if (ImGui::Combo("##SampleRate",
+								&item,
 								SA.SampleRatesComboList.data(),
-								(int)SA.SampleRatesComboList.size());
+								(int)SA.SampleRatesComboList.size()))
+								spectrum.SampleRate = SA.SampleRatesValues[item];
 						});
 
 						if (spectrum.AcquisitionModeComboCurrentItem == 0) {
@@ -351,6 +359,12 @@ public:
 	void SetNetworkAnalyser(NetworkAnalyser* na, NetworkAnalyser::Config* cfg) {
 		na_ = na; cfg_ = cfg;
 	}
+	// The spectrum's sample rate, one the current rate tier has (the plot
+	// asks whether or not this widget is being drawn).
+	int spectrumSampleRate() {
+		buildSampleRatesCombo();
+		return spectrum.SampleRate;
+	}
 private:
 	NetworkAnalyser* na_ = nullptr;
 	NetworkAnalyser::Config* cfg_ = nullptr;
@@ -362,10 +376,25 @@ private:
 			}
 			else return std::to_string(hz) + " Hz";
 		};
-		for (int i = 0; i < 56; ++i) {
-			SA.SampleRatesLabels[i] = fmt_hz_khz(constants::DIVISORS_375000[55 - i]);
-			SA.SampleRatesComboList[i] = SA.SampleRatesLabels[i].c_str();
-			SA.SampleRatesValues[i] = constants::DIVISORS_375000[55 - i];
+		const std::vector<int>& divisors = constants::SampleRateDivisors();
+		if (divisors.back() != SA.SampleRatesBase) {
+			const size_t n = divisors.size();
+			SA.SampleRatesLabels.resize(n);
+			SA.SampleRatesComboList.resize(n);
+			SA.SampleRatesValues.resize(n);
+			for (size_t i = 0; i < n; ++i) {
+				SA.SampleRatesValues[i] = divisors[n - 1 - i];
+				SA.SampleRatesLabels[i] = fmt_hz_khz(SA.SampleRatesValues[i]);
+			}
+			for (size_t i = 0; i < n; ++i)
+				SA.SampleRatesComboList[i] = SA.SampleRatesLabels[i].c_str();
+			SA.SampleRatesBase = divisors.back();
 		}
+		// A new tier keeps the chosen rate if it has it, and takes its top
+		// otherwise. The rate is the shared state's, so this holds whichever
+		// layout's widget meets the new tier first.
+		if (std::find(SA.SampleRatesValues.begin(), SA.SampleRatesValues.end(), spectrum.SampleRate)
+			== SA.SampleRatesValues.end())
+			spectrum.SampleRate = SA.SampleRatesValues.front();
 	}
 };

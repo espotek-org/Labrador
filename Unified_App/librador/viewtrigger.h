@@ -73,7 +73,7 @@ public:
     // converter's own noise makes none on a steady input.
     static constexpr double kHysteresisFraction = 0.25;
     static constexpr int kMinHysteresisSteps = 4;
-    static constexpr int kBlockSamples = 375; // a USB frame of one channel: 1 ms at 375 ksps
+    static constexpr int kBlockSamples = 375; // a USB frame of one channel at rate tier 750 (1 ms at 375 ksps); as many samples at every tier
     static constexpr int kHeightBlocks = 200;
 
     // Looks for edges afresh from sample `from` on.

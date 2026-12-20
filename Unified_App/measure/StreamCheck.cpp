@@ -28,11 +28,26 @@ struct Follower
     double last_crossing = -1;     // fractional sample index
     std::vector<double> periods;   // in samples
     std::vector<double> period_at; // sample index where each period ended
+    // The last two USB frames of samples, to find a stream that repeats itself.
+    std::vector<double> history;
+    size_t history_at = 0;
+    bool history_full = false;
+    uint64_t repeat_run = 0, longest_repeat = 0;
 
     void feed(uint64_t first, const std::vector<double>& volts)
     {
         for (size_t i = 0; i < volts.size(); i++)
         {
+            if (history_full && volts[i] == history[history_at])
+                longest_repeat = std::max(longest_repeat, ++repeat_run);
+            else
+                repeat_run = 0;
+            history[history_at] = volts[i];
+            if (++history_at == history.size())
+            {
+                history_at = 0;
+                history_full = true;
+            }
             double position;
             if (!detector->feed(first + i, volts[i], &position))
                 continue;
@@ -52,6 +67,7 @@ struct Follower
         c.vpp = vpp;
         c.level_v = level_v;
         c.periods = periods.size();
+        c.longest_repeat_s = static_cast<double>(longest_repeat) / sample_rate;
         if (periods.empty())
             return c;
         std::vector<double> sorted = periods;
@@ -119,6 +135,8 @@ StreamCheckResult runStreamCheck(const DeviceSession& session, double seconds, c
         double hysteresis;
         crossingLevels(stats.min_v, stats.max_v, lsb, &f.level_v, &hysteresis);
         f.detector = std::make_unique<RisingCrossings>(f.level_v, hysteresis);
+        // two USB frames (2 ms) of this channel's samples
+        f.history.assign(static_cast<size_t>(std::lround(first.sample_rate_hz * 0.002)), 0.0);
         followers.push_back(std::move(f));
     }
 
@@ -210,6 +228,7 @@ void StreamCheckResult::writeJson(JsonWriter& json) const
         json.field("frequency_hz", c.frequency_hz);
         json.field("max_period_deviation", c.max_period_deviation);
         json.field("anomalies", c.anomalies);
+        json.field("longest_repeat_s", c.longest_repeat_s);
         json.key("anomaly_times_s").beginArray();
         for (const double t : c.anomaly_times_s)
             json.value(t);
