@@ -330,8 +330,13 @@ static void udd_ctrl_endofrequest(void);
  * \brief Sub interrupt routine to manage error on control endpoint
  *
  * \return \c 1 if an error about control endpoint is occurred, otherwise \c 0.
+ *
+ * Labrador: kept out of line so that udd_interrupt_bus_event needs no
+ * call-saved registers for SOF (see src/usb_isr.s): clearing the control
+ * endpoint's UNF and OVF flags here has the compiler keep their address in
+ * one across the calls below.
  */
-static bool udd_ctrl_interrupt_error(void);
+static bool udd_ctrl_interrupt_error(void) __attribute__((noinline));
 
 /**
  * \brief Sub interrupt routine to manage a SETUP transfer complete on control endpoint
@@ -1365,9 +1370,25 @@ static void udd_ctrl_endofrequest(void)
 static bool udd_ctrl_interrupt_error(void)
 {
 	// Underflow only managed for control endpoint
+	//
+	// Labrador: UNFIF and OVFIF are device-wide.  The bulk transport's IN
+	// endpoint raises UNFIF whenever the host polls it with nothing armed,
+	// hundreds of times a second while it streams, so the control
+	// endpoint's own UNF and OVF flags say whether the event was its own.
+	// Those flags are cleared here, as the event is handled.  ASF cleared
+	// them only at the end of a request (udd_ctrl_init), but an IN request's
+	// data stage nearly always sets UNF: the host's IN tokens are NAKed
+	// while the SETUP is decoded.  That flag stayed set into the OUT
+	// handshake, and the next bulk underflow then stalled the status stage
+	// of a request that had gone right (udd_ctrl_underflow), which the host
+	// saw as a failed control read.  Cleared here, an underflow is handled
+	// once, in the state it happened in: USB_BUSEVENT_vect outranks
+	// USB_TRNCOMPL_vect, so this runs before the completion of the data
+	// stage moves the state on.
 	if (udd_is_underflow_event()) {
 		udd_ack_underflow_event();
 		if (udd_control_in_underflow()) {
+			udd_control_ack_in_underflow();
 			udd_ctrl_underflow();
 		}
 		return true;
@@ -1376,6 +1397,7 @@ static bool udd_ctrl_interrupt_error(void)
 	if (udd_is_overflow_event()) {
 		udd_ack_overflow_event();
 		if (udd_control_out_overflow()) {
+			udd_control_ack_out_overflow();
 			udd_ctrl_overflow();
 		}
 		return true;
