@@ -2162,10 +2162,18 @@ bool UpdateInput(ImPlotPlot& plot) {
             if (x_hov[i] && !x_axis.IsInputLocked() && !equal_locked) {
 
                 ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, plot.ID);
-                if (zoom_rate != 0.0f) {
+                // espotek-qa-bot (#526): with the pointer on the X axis itself, the ordinary
+                // (vertical) wheel zooms that axis as well, so a mouse without a sideways wheel
+                // can zoom time. Over the plot area the vertical wheel still zooms only the Y axes.
+                float x_zoom_rate = zoom_rate;
+                if (x_axis.Hovered) {
+                    ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, plot.ID);
+                    x_zoom_rate += IO.MouseWheel * 0.1;
+                }
+                if (x_zoom_rate != 0.0f) {
 
-                    const double plot_l = x_axis.PixelsToPlot(plot.PlotRect.Min.x - rect_size.x * tx * zoom_rate);
-                    const double plot_r = x_axis.PixelsToPlot(plot.PlotRect.Max.x + rect_size.x * (1 - tx) * zoom_rate);
+                    const double plot_l = x_axis.PixelsToPlot(plot.PlotRect.Min.x - rect_size.x * tx * x_zoom_rate);
+                    const double plot_r = x_axis.PixelsToPlot(plot.PlotRect.Max.x + rect_size.x * (1 - tx) * x_zoom_rate);
                     x_axis.SetMin(x_axis.IsInverted() ? plot_r : plot_l);
                     x_axis.SetMax(x_axis.IsInverted() ? plot_l : plot_r);
                     if (equal_zoom)
