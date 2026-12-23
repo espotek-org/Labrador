@@ -910,6 +910,13 @@ void App::showSidePanelPage(int page)
         m_active_frontend->showSidePanelPage(page);
 }
 
+const PlotWidget& App::scopePlot() const
+{
+    if (m_active_frontend == nullptr)
+        throw std::logic_error("no layout is being drawn yet");
+    return m_active_frontend->scopePlot();
+}
+
 void App::finishAutoQa(int exit_code)
 {
     m_exit_code = exit_code;

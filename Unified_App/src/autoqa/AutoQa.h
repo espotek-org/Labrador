@@ -92,6 +92,21 @@ class AutoQa
     const Shot& shotFor(const std::string& id) const;
     void evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, int h,
                       const std::vector<unsigned char>& rgb);
+    // gui.plot.wheel_on_time_axis, which also spans several frames of the tour.
+    enum class WheelStep
+    {
+        Setup,
+        Settle,
+        Point,
+        ShotBefore,
+        Wheel,
+        ShotAfter
+    };
+    void wheelFrame(App& app, const PlannedTest& planned);
+    // One frame of the test once it has begun; true when it has been judged.
+    bool wheelStep(App& app, TestContext& ctx);
+    void wheelShot(TestContext& ctx, const char* when, const std::string& caption, const std::string& expect, int w,
+                   int h, const std::vector<unsigned char>& rgb);
     void finish(App& app);
     // complete is false while the run is still going (the report is rewritten after
     // every result, so a crash or a killed VM leaves everything recorded so far).
@@ -123,6 +138,9 @@ class AutoQa
     std::vector<Shot> m_shots; // the whole matrix, looked up by id
     size_t m_shot = 0;         // index into m_iter_shots
     ShotStep m_step = ShotStep::Setup;
+    WheelStep m_wheel_step = WheelStep::Setup;
+    float m_wheel_x = 0, m_wheel_y = 0;            // where the pointer is put, on the time axis
+    double m_span_x_before = 0, m_span_y_before = 0; // the plot's spans before the wheel turns
     double m_step_start = 0;
     int m_step_frames = 0;
     int m_last_w = 0, m_last_h = 0, m_stable_frames = 0;

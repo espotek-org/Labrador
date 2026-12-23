@@ -82,7 +82,7 @@ clean 60 s windows instead of one, and its title says so. The assignment lives i
 between levels means moving its id from one list to another (an id there that
 names no test stops the app).
 
-- `quick` (31 tests, a few minutes): `hw.board.present`, both `hw.wiring`
+- `quick` (32 tests, a few minutes): `hw.board.present`, both `hw.wiring`
   tests, both `hw.noise` tests, the eight `hw.siggen.chN.<wave>_831hz`,
   `hw.siggen.dc_levels`, `hw.gain.x0_5_831hz`, `hw.gain.x4_831hz`,
   `hw.gain.x64_831hz`, `hw.trigger.ch1_rising_831hz`,
@@ -93,8 +93,9 @@ names no test stops the app).
   restarted app reads back, in the user's settings folder and in a folder
   named `settings-Jürgen` under `<out_dir>`, since a Windows profile named
   like that puts a non-ASCII character in every path under it; it needs no
-  board), and four screenshots: desktop, compact and mobile in Classic Dark
-  with the board, and desktop with USB off.
+  board), four screenshots: desktop, compact and mobile in Classic Dark
+  with the board, and desktop with USB off, and `gui.plot.wheel_on_time_axis`
+  (see the end of phase 2).
 - `standard`: every other test, the firmware round trip included.
 - `thorough`: no extra tests yet, only the five-window soaks.
 
@@ -226,6 +227,17 @@ Classic Dark and Phosphor Retro; text sizes 0.85, 1.2 and 1.45 on the Scope
 and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
 1280x720; mobile at 480x720, with compact once more straight after it; and five
 of those with USB off. Desktop runs at 1280x720.
+
+After the shots, `gui.plot.wheel_on_time_axis` (#526) goes back to the desktop
+layout in Classic Dark at 1280x720 and puts the pointer on the middle of the
+time axis, the way ImGui moves it for keyboard navigation
+(`ImGui::TeleportMousePos`, which has the platform backend warp the system
+pointer there). Three frames later it captures the frame
+(`gui.plot.wheel_on_time_axis.before` in `screenshots[]`) and queues one notch
+of the ordinary (vertical) wheel, as the backend would; three frames after that
+it captures the frame again (`.after`), and the time axis's span must have grown
+by a factor of 1.1 (1.05 to 1.15) and the voltage axis's stayed the same
+(within 0.1 %). The system pointer isn't in either capture. It needs no board.
 
 **Phase 3 of 3, back on the worker thread: the firmware round trip.** It
 runs last because it is the step most likely to break the USB link (both

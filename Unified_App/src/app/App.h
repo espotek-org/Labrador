@@ -17,6 +17,7 @@ namespace autoqa
 {
 class AutoQa;
 }
+class PlotWidget;
 
 // Shared session controller. Owns everything form-factor-independent: SDL/GL
 // lifecycle (via AppBase), the librador connection + polling, firmware /
@@ -43,6 +44,9 @@ class App : public AppBase
     void enableUsb();
     // Show a side-panel page in layouts that have one (desktop, tablet).
     void showSidePanelPage(int page);
+    // The scope plot of the layout being drawn. Throws std::logic_error in a layout
+    // without one (mobile draws its own plot).
+    const PlotWidget& scopePlot() const;
     // End the run with this exit code.
     void finishAutoQa(int exit_code);
     // One line for --auto-qa's checks: layout, theme, text size, board state

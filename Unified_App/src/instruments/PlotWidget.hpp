@@ -44,6 +44,9 @@ public:
 	double VisibleXMin = 0.0;
 	double VisibleXMax = 0.0;
 	bool VisibleXValid = false;
+	// Where the time view's time axis (its tick labels) is on screen, captured with
+	// VisibleX; --auto-qa's gui.plot.wheel_on_time_axis puts the mouse on it.
+	ImRect TimeAxisRect;
 	// One-shot request from such a control: re-window the time view to this
 	// span (seconds), keeping the current centre. 0 = no request.
 	double PendingXSpan = 0.0;
@@ -657,6 +660,7 @@ public:
 			VisibleXMin = ImPlot::GetPlotLimits().X.Min;
 			VisibleXMax = ImPlot::GetPlotLimits().X.Max;
 			VisibleXValid = true;
+			TimeAxisRect = ImPlot::GetCurrentPlot()->XAxis(0).HoverRect;
 			// Plot Oscilloscope 2 Signal
 			std::vector<double> time_osc2 = OSC2Data->GetTime();
 			if (osc_control->DisplayCheckOSC2)
