@@ -646,7 +646,7 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         ImGui::MenuItem("Keyboard Shortcuts", "F1", &app.showShortcuts());
         ImGui::Separator();
         if (ImGui::MenuItem("Pinout Diagram"))
-            GeneralHelp.show_help = true;
+            GeneralHelp.showPinout(true);
         if (ImGui::MenuItem("Troubleshooting"))
             TroubleShoot.show_help = true;
         ImGui::Separator();
@@ -951,7 +951,7 @@ void DesktopFrontend::renderPSUPanel()
     PSUWidget.renderControl();
     ImGui::Spacing();
     ImGui::TextColored(constants::GRAY_TEXT,
-        "4.5 - 12 V programmable supply on the PSU pin.");
+        "4.5 - 12 V programmable supply on the PSU+ pin.");
     ImGui::TextColored(constants::GRAY_TEXT,
         "Also limits the signal generators' output range.");
 }
@@ -960,8 +960,8 @@ void DesktopFrontend::renderMeterPanel()
 {
     if (InputsWidget.mode() != InputsControl::Mode::Multimeter)
     {
-        ImGui::TextWrapped("The multimeter measures across the DUT+ / DUT- pins "
-                           "and needs the board in multimeter mode.");
+        ImGui::TextWrapped("The multimeter measures from the OSC1-DC pin (+) to the "
+                           "OSC2-DC pin (-) and needs the board in multimeter mode.");
         ImGui::Spacing();
         if (WhiteOutlineButton("Switch to multimeter mode", ImVec2(240, 30)))
             InputsWidget.setMode(InputsControl::Mode::Multimeter);

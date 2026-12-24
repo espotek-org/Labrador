@@ -81,6 +81,7 @@ struct Shot
     int page;
     float font_scale;
     bool board;
+    bool pinout = false; // Help > Pinout Diagram open over the layout
 
     std::string id() const
     {
@@ -88,9 +89,9 @@ struct Shot
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::string page_part = panel ? std::string(".") + PAGES[page] : std::string();
         std::transform(page_part.begin(), page_part.end(), page_part.begin(), ::tolower);
-        std::snprintf(text, sizeof text, "gui.%s_%dx%d.%s%s.text%d.%s", layout_name, width, height,
-                      THEMES[theme][0], page_part.c_str(), static_cast<int>(std::lround(font_scale * 100)),
-                      board ? "board" : "noboard");
+        std::snprintf(text, sizeof text, "gui.%s_%dx%d.%s%s%s.text%d.%s", layout_name, width, height,
+                      THEMES[theme][0], page_part.c_str(), pinout ? ".pinout" : "",
+                      static_cast<int>(std::lround(font_scale * 100)), board ? "board" : "noboard");
         return text;
     }
 
@@ -98,14 +99,18 @@ struct Shot
     {
         char text[240];
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
-        std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s, text size %g, %s", layout_name,
+        std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s%s, text size %g, %s", layout_name,
                       width, height, THEMES[theme][1], panel ? ", " : "", panel ? (std::string(PAGES[page]) + " page").c_str() : "",
-                      font_scale, board ? "board connected, generators looped back" : "USB disabled (no board)");
+                      pinout ? ", Pinout Diagram window open" : "", font_scale, board ? "board connected, generators looped back" : "USB disabled (no board)");
         return text;
     }
 
     std::string expect() const
     {
+        if (pinout)
+            return "The General help window in the middle of the app, with the pinout diagram unfolded in it: the "
+                   "whole board on white, all labels horizontal and readable, no two pins with the same short name, "
+                   "and no label cut off by the window's edge or crossed by another pin's line.";
         const std::string theme = THEMES[theme_index()][1];
         const std::string id = THEMES[theme_index()][0];
         const std::string style = id.rfind("classic", 0) == 0 ? "plain bordered panels"
@@ -176,6 +181,9 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Compact, "compact", 800, 480, 0, 0, 1.0f, false});
     shots.push_back({L::Tablet, "tablet", 1024, 768, 0, 0, 1.0f, false});
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, false});
+    // Help > Pinout Diagram, on a dark and a light theme
+    shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false, true});
+    shots.push_back({L::Desktop, "desktop", 1280, 720, 1, 0, 1.0f, false, true});
     return shots;
 }
 
@@ -579,6 +587,7 @@ void AutoQa::shotFrame(App& app)
         app.setFontScale(shot.font_scale);
         app.setWindowSize(shot.width, shot.height);
         app.showSidePanelPage(shot.page);
+        app.showPinoutDiagram(shot.pinout);
         m_step = ShotStep::Settle;
         m_step_start = nowSeconds();
         m_step_frames = 0;
@@ -590,6 +599,7 @@ void AutoQa::shotFrame(App& app)
         // The side panel page needs the frontend for this layout, which exists
         // from the first frame after the layout switch.
         app.showSidePanelPage(shot.page);
+        app.showPinoutDiagram(shot.pinout);
         m_step_frames++;
         int w, h;
         app.windowPixelSize(&w, &h);

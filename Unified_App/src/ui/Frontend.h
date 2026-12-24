@@ -41,4 +41,8 @@ class Frontend
     // Show side-panel page `page` (0 Scope ... 6 Analysis), for layouts that have
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
+
+    // Open or close the Help > Pinout Diagram window, for layouts that have it;
+    // the screenshot tour drives this too.
+    virtual void showPinoutDiagram(bool show) {}
 };

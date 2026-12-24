@@ -115,7 +115,7 @@ public:
 			// Qt: "Please disconnect all wires from your Labrador board then
 			// press OK to continue."
 			ImGui::TextWrapped("Step 1 of 2: Please disconnect everything from "
-			                   "CH1 and CH2 (all wires off the Labrador board), "
+			                   "the board (all wires off its pins), "
 			                   "then press Next.");
 			renderNextCancel();
 			break;
@@ -127,8 +127,8 @@ public:
 		case Stage::ScopeGroundPrompt:
 			// Qt: "Please connect both oscilloscope channels to the outer
 			// shield of the USB connector then press OK to continue."
-			ImGui::TextWrapped("Step 2 of 2: Please connect both CH1 and CH2 to "
-			                   "ground (the outer shield of the USB connector), "
+			ImGui::TextWrapped("Step 2 of 2: Please connect both OSC1-DC and OSC2-DC "
+			                   "to ground (the outer shield of the USB connector), "
 			                   "then press Next.");
 			renderNextCancel();
 			break;
@@ -153,9 +153,8 @@ public:
 		case Stage::PsuConnectPrompt:
 			// Qt: "Please connect your Labrador's Oscilloscope CH1 (DC) pin to
 			// the Power Supply Output (positive) then press OK to continue."
-			ImGui::TextWrapped("Please connect the Oscilloscope CH1 (DC) pin to "
-			                   "the Power Supply output (positive), then press "
-			                   "Next.");
+			ImGui::TextWrapped("Please connect the OSC1-DC pin to the PSU+ pin "
+			                   "(the power supply's output), then press Next.");
 			renderNextCancel();
 			break;
 

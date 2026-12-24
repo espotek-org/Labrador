@@ -484,7 +484,7 @@ void App::drawGobindarPopup()
         ImGui::TextWrapped("Your board is misconfigured!\n"
                            "Please enable Bootloader mode to repair the issue.");
         ImGui::Spacing();
-        ImGui::TextWrapped("To do this, connect Digital Out 1 to GND (as shown below), "
+        ImGui::TextWrapped("To do this, connect DO1 (Digital Out 1) to GND (as shown below), "
                            "then reconnect the board to your computer.");
         if (m_gobindar_texture != 0)
         {
@@ -908,6 +908,12 @@ void App::showSidePanelPage(int page)
 {
     if (m_active_frontend)
         m_active_frontend->showSidePanelPage(page);
+}
+
+void App::showPinoutDiagram(bool show)
+{
+    if (m_active_frontend)
+        m_active_frontend->showPinoutDiagram(show);
 }
 
 void App::finishAutoQa(int exit_code)

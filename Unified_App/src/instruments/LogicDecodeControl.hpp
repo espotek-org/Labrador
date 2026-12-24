@@ -225,7 +225,7 @@ private:
 		ChannelDecode& state = ch_state[ch - 1];
 		UartDecodeState& uart = decode.uart[ch - 1];
 		ImGui::PushID(ch);
-		ImGui::SeparatorText(ch == 1 ? "CH1 UART" : "CH2 UART");
+		ImGui::SeparatorText(ch == 1 ? "CH1 UART (LA1 pin)" : "CH2 UART (LA2 pin)");
 		ImGui::Checkbox("Decode", &uart.on);
 		ImGui::SameLine();
 		// Hex is a widget-side rendering of the raw bytes — meaningless for
@@ -281,7 +281,7 @@ private:
 	void renderI2c()
 	{
 		ImGui::SeparatorText("I2C");
-		ImGui::TextDisabled("SDA = CH1, SCL = CH2");
+		ImGui::TextDisabled("SDA = LA1 pin, SCL = LA2 pin");
 		renderConsole("##i2c_console", i2c_console, i2c_console);
 	}
 

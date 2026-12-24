@@ -53,7 +53,14 @@ chmod +x package_mac.sh
 #### About the board
 
 - This application controls the EspoTek Labrador Board.
-- Not all pins are utilised by this application. See Pinout below for a diagram showing the location of all pins used by this application.
+- Every pin has a short name of its own, which this application uses wherever it mentions a pin. The Pinout Diagram below shows where each one is.
+- **OSC1-DC, OSC1-AC, OSC2-DC, OSC2-AC**: Oscilloscope inputs. OSC1-DC2, OSC1-DC3, OSC2-DC2 and OSC2-DC3 are the same connection as OSC1-DC and OSC2-DC.
+- **SG1-DC, SG1-AC, SG2-DC, SG2-AC**: Signal generator outputs
+- **LA1, LA2**: Logic analyzer inputs
+- **DO1 to DO4**: Digital outputs
+- **PSU+, PSU-**: Power supply output and its ground
+- **3V3, GND**: 3.3 V output and ground
+- The multimeter measures from OSC1-DC (+) to OSC2-DC (-).
 - The pins that are labelled 'AC' (short for AC Coupled) will contain, perhaps unexpectedly for the user, a DC component of ~1.65 V. The board manufacturer highly recommends that DC Pins are used unless the user is certain of what they are doing.
 
 ### Troubleshooting
