@@ -624,7 +624,6 @@ private:
     void handle_bulk_bytes(unsigned char *data, int length);
     void note_seq(uint16_t seq, uint8_t marker);
     void reset_frame_state();
-    void reset_alignment_state();
 
     o1buffer *internal_o1_buffer_CHA;
     o1buffer *internal_o1_buffer_CHB;
