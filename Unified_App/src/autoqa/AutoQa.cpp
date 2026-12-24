@@ -184,6 +184,8 @@ static std::vector<Shot> shotMatrix()
     // Help > Pinout Diagram, on a dark and a light theme
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false, true});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 1, 0, 1.0f, false, true});
+    shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 3, 1.0f, false}); // EVIDENCE ONLY: resistance wiring text
+    shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 4, 1.0f, false}); // EVIDENCE ONLY: logic pins
     return shots;
 }
 
@@ -582,6 +584,13 @@ void AutoQa::shotFrame(App& app)
             m_shot++; // precondition unmet: recorded already
             return;
         }
+        if (!shot.board && shot.page == 3)
+        {
+            app.state().input = InputMode::Multimeter;
+            app.state().meter.mode = MeterState::Mode::R;
+        }
+        if (!shot.board && shot.page == 4)
+            app.state().input = InputMode::LogicLogic;
         app.setLayoutMode(shot.layout);
         app.setThemeId(THEMES[shot.theme][0]);
         app.setFontScale(shot.font_scale);
