@@ -145,7 +145,7 @@ public:
 				TreeNode new_header;
 				new_header.name = line;
 				help_trees.push_back(new_header);
-				help_trees.back().expanded = false;
+				help_trees.back().expanded = true;
 			}
 			else help_trees.back().bullets.push_back(line);
 			
