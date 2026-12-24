@@ -348,6 +348,8 @@ void InstrumentFrontend::loadHelpFile()
 {
     // In-app documentation parsed from the bundled help.md (the Monash README)
     std::vector<unsigned char> help_data = loadAsset("help.md");
+    // Git on Windows checks help.md out with CRLF line ends, and the headings are matched whole
+    help_data.erase(std::remove(help_data.begin(), help_data.end(), '\r'), help_data.end());
     std::istringstream file(std::string(help_data.begin(), help_data.end()));
 
     std::stringstream buffer;
