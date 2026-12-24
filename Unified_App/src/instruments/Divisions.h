@@ -33,8 +33,9 @@ inline int stepFor(double span, int max_count)
     return step;
 }
 
-// ImPlot locator: a labelled gridline at every division. Labels that would run into each
-// other are thinned to every 2nd, 5th, 10th... line, counted from zero.
+// ImPlot locator: a labelled gridline at every division, zero and every tenth from it drawn
+// as major. Labels that would run into each other are thinned to every 2nd, 5th, 10th...
+// line, counted from zero, and one at the right edge is left out if it would be cut off.
 inline void locate(ImPlotTicker& ticker, const ImPlotRange& range, float pixels, bool vertical,
     ImPlotFormatter formatter, void* formatter_data)
 {
@@ -46,7 +47,7 @@ inline void locate(ImPlotTicker& ticker, const ImPlotRange& range, float pixels,
     float largest = 0.0f;
     for (long long n = first; size(step, n) <= range.Max; n++)
     {
-        const ImVec2 label = ticker.AddTick(size(step, n), true, 0, true, formatter, formatter_data).LabelSize;
+        const ImVec2 label = ticker.AddTick(size(step, n), n % 10 == 0, 0, true, formatter, formatter_data).LabelSize;
         largest = std::max(largest, vertical ? label.y : label.x * 1.25f);
     }
     const double pixels_per_division = pixels * size(step) / range.Size();
@@ -54,7 +55,14 @@ inline void locate(ImPlotTicker& ticker, const ImPlotRange& range, float pixels,
     while (size(thin) * pixels_per_division < largest)
         thin++;
     const long long every = std::llround(size(thin));
+    // How far past the plot's right edge the window lets a label be drawn
+    const double room = ImGui::GetWindowDrawList()->GetClipRectMax().x - ImPlot::GetCurrentPlot()->CanvasRect.Max.x;
     for (int i = idx0; i < ticker.TickCount(); i++)
-        ticker.Ticks[i].ShowLabel = (first + i - idx0) % every == 0;
+    {
+        ImPlotTick& tick = ticker.Ticks[i];
+        const double x = (tick.PlotPos - range.Min) / range.Size() * pixels;
+        tick.ShowLabel = (first + i - idx0) % every == 0 &&
+            (vertical || x + tick.LabelSize.x * 0.5 <= pixels + room);
+    }
 }
 } // namespace divisions
