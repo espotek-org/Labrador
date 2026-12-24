@@ -82,7 +82,7 @@ clean 60 s windows instead of one, and its title says so. The assignment lives i
 between levels means moving its id from one list to another (an id there that
 names no test stops the app).
 
-- `quick` (34 tests, a few minutes): `hw.board.present`, both `hw.wiring`
+- `quick` (35 tests, a few minutes): `hw.board.present`, both `hw.wiring`
   tests, both `hw.noise` tests, the eight `hw.siggen.chN.<wave>_831hz`,
   `hw.siggen.dc_levels`, `hw.gain.x0_5_831hz`, `hw.gain.x4_831hz`,
   `hw.gain.x64_831hz`, `hw.trigger.ch1_rising_831hz`,
@@ -94,8 +94,8 @@ names no test stops the app).
   named `settings-Jürgen` under `<out_dir>`, since a Windows profile named
   like that puts a non-ASCII character in every path under it; it needs no
   board), four screenshots: desktop, compact and mobile in Classic Dark
-  with the board, and desktop with USB off, and the three `gui.plot.wheel`
-  tests (see the end of phase 2).
+  with the board, and desktop with USB off, and `gui.plot.per_div` and the
+  three `gui.plot.wheel` tests (see the end of phase 2).
 - `standard`: every other test, the firmware round trip included.
 - `thorough`: no extra tests yet, only the five-window soaks.
 
@@ -228,7 +228,14 @@ and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
 1280x720; mobile at 480x720, with compact once more straight after it; and five
 of those with USB off. Desktop runs at 1280x720.
 
-After the shots, three tests turn the ordinary (vertical) mouse wheel one notch
+After the shots, `gui.plot.per_div` clicks the - button beside Time/div and then
+the one beside Volts/div in the desktop layout's Scope panel, with frames
+captured before and after (`gui.plot.per_div.before` and `.after` in
+`screenshots[]`). Each must go one step down the 1-2-5 ladder, leaving the plot 10
+of the new time divisions wide and 8 of the new voltage divisions high (within
+0.001). It needs no board.
+
+Then three tests turn the ordinary (vertical) mouse wheel one notch
 up in the desktop layout, in Classic Dark at 1280x720 (#526, #527). They need no
 board.
 

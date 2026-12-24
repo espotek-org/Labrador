@@ -104,6 +104,10 @@ chmod +x package_mac.sh
 - **Run / Stop**: Starts or stops the signal acquisition and display.
 - **Auto Fits**: Sets zoom of plot to appropriate scale, based on calculated period for time axis or Vpp for voltage axis.
 
+#### Scale
+
+- **Time/div** and **Volts/div**: How far apart the plot's gridlines are, as on a bench scope. Pick a value from the list or step through them with - and +: the plot then shows 10 divisions of time or 8 of voltage, about the middle of the view. Zooming with the mouse still works, and these follow it.
+
 #### Display
 
 - **Channel Switches**: Enables/disables respective channel reading and display.

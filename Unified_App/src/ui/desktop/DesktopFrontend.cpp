@@ -901,6 +901,10 @@ void DesktopFrontend::renderScopePanel()
         ImGui::TextColored(constants::GRAY_TEXT, "Paused");
 
     ImGui::Dummy(ImVec2(0, 8.0f));
+    ImGui::SeparatorText("Scale");
+    PlotWidgetObj.renderScaleSection();
+
+    ImGui::Dummy(ImVec2(0, 8.0f));
     ImGui::SeparatorText("Display");
     OSCWidget.renderDisplaySection(false); // XY/eye live in the Scope menu
 

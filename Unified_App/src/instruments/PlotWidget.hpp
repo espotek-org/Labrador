@@ -15,6 +15,7 @@
 #include "NetworkAnalyser.hpp"
 #include "AnalysisToolsWidget.hpp"
 #include "implot_internal.h"
+#include "Divisions.h"
 #include <chrono>
 #include "util.h"
 using Clock = std::chrono::steady_clock;
@@ -51,6 +52,17 @@ public:
 	// One-shot request from such a control: re-window the time view to this
 	// span (seconds), keeping the current centre. 0 = no request.
 	double PendingXSpan = 0.0;
+	// The same for the voltage axis (volts), kept inside its +-20 V.
+	double PendingYSpan = 0.0;
+
+	// What time/div and V/div can be picked: 5 us to 2 s and 5 mV to 5 V, places on
+	// the divisions ladder. Zooming freely can go past either end.
+	static constexpr int kMinTimeStep = -16, kMaxTimeStep = 1;
+	static constexpr int kMinVoltStep = -7, kMaxVoltStep = 2;
+	// Where the - buttons of renderScaleSection are on screen; --auto-qa's
+	// gui.plot.per_div clicks them.
+	ImRect TimeStepDownRect;
+	ImRect VoltStepDownRect;
 
 	// Where the plot-help "?" lives: under the plot (classic/lowres) or
 	// hosted by the desktop toolbar (which sets show_help itself).
@@ -97,6 +109,30 @@ public:
 		}
 	}
 
+
+	/// <summary>
+	/// Time/div and V/div of the time view, for a layout's side panel. They show the
+	/// spacing of the plot's gridlines however the view was zoomed; picking one makes the
+	/// view 10 divisions wide or 8 high about its middle.
+	/// </summary>
+	void renderScaleSection()
+	{
+		// XY and eye have axes of their own, and nothing is known before the first frame
+		const bool time_view = VisibleXValid && !osc_control->XYMode && !osc_control->EyeDiagram;
+		ImGui::BeginDisabled(!time_view);
+		if (ImGui::BeginTable("ScaleTable", 2))
+		{
+			ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed,
+			    ImGui::CalcTextSize("Volts/div").x + ScaledPx(14.0f));
+			ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
+			TimeStepDownRect = renderStepRow("Time/div", "s", time_view, VisibleXMax - VisibleXMin,
+			    divisions::kAcross, kMinTimeStep, kMaxTimeStep, PendingXSpan);
+			VoltStepDownRect = renderStepRow("Volts/div", "V", time_view, VisibleYMax - VisibleYMin,
+			    divisions::kUp, kMinVoltStep, kMaxVoltStep, PendingYSpan);
+			ImGui::EndTable();
+		}
+		ImGui::EndDisabled();
+	}
 
 	/// <summary>
 	/// Generic function to render plot widget with correct style
@@ -325,6 +361,17 @@ public:
 			}
 			PendingXSpan = 0.0;
 		}
+		if (PendingYSpan > 0.0)
+		{
+			if (!xy_mode && !eye_mode && VisibleXValid && !next_autofitY)
+			{
+				const double room = std::max(0.0, 20.0 - PendingYSpan * 0.5); // the axis stops at +-20 V
+				const double c = std::clamp(0.5 * (VisibleYMin + VisibleYMax), -room, room);
+				ImPlot::SetNextAxisLimits(ImAxis_Y1, c - PendingYSpan * 0.5,
+				    c + PendingYSpan * 0.5, ImPlotCond_Always);
+			}
+			PendingYSpan = 0.0;
+		}
 
 		// --- before BeginPlot ---
 		ImPlotFlags base_plot_flags = ImPlotFlags_NoFrame | ImPlotFlags_NoLegend | ImPlotFlags_NoMenus;
@@ -531,6 +578,9 @@ public:
 			// Setup Axis to show units
 			ImPlot::SetupAxisFormat(ImAxis_X1, MetricFormatter, (void*)"s");
 			ImPlot::SetupAxisFormat(ImAxis_Y1, MetricFormatter, (void*)"V");
+			// Gridlines at the divisions that renderScaleSection shows
+			ImPlot::GetCurrentPlot()->XAxis(0).Locator = divisions::locate;
+			ImPlot::GetCurrentPlot()->YAxis(0).Locator = divisions::locate;
 			if (ImPlot::IsPlotHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
 			{
 				if (ImGui::IsKeyDown(ImGuiKey_LeftCtrl))
@@ -1893,6 +1943,54 @@ public:
 	}
 
 protected:
+	// One row of renderScaleSection: the label, then - [the step now shown, or a list to
+	// pick from] +. Returns where the - button is on screen.
+	ImRect renderStepRow(const char* label, const char* unit, bool enabled, double span, int count,
+	    int min_step, int max_step, double& pending_span)
+	{
+		auto name = [unit](int step) {
+			char text[32];
+			MetricFormatter(divisions::size(step), text, sizeof text, (void*)unit);
+			return std::string(text);
+		};
+		const float button = ImGui::GetFrameHeight();
+		const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+		const int now = enabled ? divisions::stepFor(span, count) : 0;
+		int pick = now;
+
+		ImGui::PushID(label);
+		ImGui::TableNextColumn();
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted(label);
+		ImGui::TableNextColumn();
+		if (ImGui::Button("-", ImVec2(button, button)))
+			pick = std::clamp(now - 1, min_step, max_step);
+		const ImRect down(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+		ImGui::SameLine(0.0f, gap);
+		ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button - gap);
+		if (ImGui::BeginCombo("##step", enabled ? name(now).c_str() : ""))
+		{
+			for (int step = min_step; step <= max_step; step++)
+			{
+				if (ImGui::Selectable(name(step).c_str(), step == now))
+				{
+					pick = step;
+					pending_span = divisions::size(step, count); // also evens up a view between steps
+				}
+				if (step == now)
+					ImGui::SetItemDefaultFocus();
+			}
+			ImGui::EndCombo();
+		}
+		ImGui::SameLine(0.0f, gap);
+		if (ImGui::Button("+", ImVec2(button, button)))
+			pick = std::clamp(now + 1, min_step, max_step);
+		if (pick != now)
+			pending_span = divisions::size(pick, count);
+		ImGui::PopID();
+		return down;
+	}
+
 	ImVec2 size;
 	bool paused = false;
 	int prev_main_view = 0; // last frame's main-plot view (0 time, 1 XY, 2 eye)

@@ -54,6 +54,7 @@ const std::vector<std::string> QUICK_TESTS = {
     "gui.compact_800x480.classic-dark.text100.board",
     "gui.mobile_480x720.classic-dark.text100.board",
     "gui.desktop_1280x720.classic-dark.scope.text100.noboard",
+    "gui.plot.per_div",
     "gui.plot.wheel",
     "gui.plot.wheel_ctrl",
     "gui.plot.wheel_on_time_axis",
