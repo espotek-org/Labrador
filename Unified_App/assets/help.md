@@ -204,9 +204,10 @@ chmod +x package_mac.sh
 - **Panning**:
   - Click and drag on the plot window to pan in any direction
 - **Zooming**: 
-  - Scroll on the time axis (the time labels under the plot) to zoom only time
-  - Scroll on the voltage axis to zoom only voltage
-  - Over the plot itself, scrolling up and down zooms voltage and scrolling sideways (two fingers on a touchpad, or a tilting mouse wheel) zooms time
+  - Scroll up to zoom in and down to zoom out, around the pointer
+  - Over the plot, scrolling zooms voltage, and scrolling with Ctrl held (Cmd on a Mac) zooms time
+  - Scroll on the time axis (the time labels under the plot) to zoom only time, or on the voltage axis to zoom only voltage
+  - Scrolling sideways (two fingers on a touchpad, or a tilting mouse wheel) also zooms time
   - On a touch screen, pinch the plot to zoom
   - Right-click and drag a box on the plot to zoom to it
   - Double-click an axis to auto-fit it, or Ctrl + double-click it to go back to its default range

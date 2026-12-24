@@ -268,7 +268,35 @@ static const char* archName()
 // --- AutoQa --------------------------------------------------------------------
 static const char* const WINDOW_TEST_ID = "gui.window.on_screen";
 static const char* const SETTINGS_TEST_ID = "gui.settings.saved";
-static const char* const WHEEL_TEST_ID = "gui.plot.wheel_on_time_axis";
+
+// One notch of the ordinary mouse wheel, up, in the desktop layout. Up zooms in, about the
+// pointer, as in the Qt app; a notch divides a span by 1.1 (implot.cpp's UpdateInput).
+struct WheelCase
+{
+    const char* id;
+    bool on_time_axis; // else over the plot area
+    bool ctrl;         // Ctrl held, or Cmd on macOS
+    bool zooms_time;   // else voltage
+    const char* where; // for the captions
+};
+static constexpr WheelCase WHEEL_CASES[] = {
+    {"gui.plot.wheel", false, false, false, "the plot area"},
+    {"gui.plot.wheel_ctrl", false, true, true, "the plot area, with Ctrl (Cmd on macOS) held"},
+    {"gui.plot.wheel_on_time_axis", true, false, true, "the time axis"},
+};
+static const WheelCase* wheelCaseFor(const std::string& id)
+{
+    for (const WheelCase& wheel : WHEEL_CASES)
+        if (id == wheel.id)
+            return &wheel;
+    return nullptr;
+}
+static constexpr double WHEEL_NOTCH = 1.1;
+#ifdef __APPLE__
+static constexpr ImGuiKey WHEEL_CTRL = ImGuiMod_Super; // as SDL's backend reports Cmd
+#else
+static constexpr ImGuiKey WHEEL_CTRL = ImGuiMod_Ctrl;
+#endif
 
 std::vector<TestSpec> screenshotTestSpecs()
 {
@@ -282,10 +310,13 @@ std::vector<TestSpec> screenshotTestSpecs()
     for (const Shot& shot : shotMatrix())
         specs.push_back(TestSpec{shot.id(), "gui", "Screenshot: " + shot.caption(),
                                  shot.board ? std::vector<std::string>{"board"} : std::vector<std::string>{}, {}});
-    specs.push_back(TestSpec{WHEEL_TEST_ID, "gui",
-                             "In the desktop layout, one notch of the ordinary mouse wheel with the pointer on the "
-                             "time axis zooms time and leaves the voltage axis as it was",
-                             {}, {}});
+    for (const WheelCase& wheel : WHEEL_CASES)
+        specs.push_back(TestSpec{wheel.id, "gui",
+                                 std::string("In the desktop layout, one notch up of the ordinary mouse wheel with the "
+                                             "pointer on ") +
+                                     wheel.where + " zooms in on " + (wheel.zooms_time ? "time" : "voltage") +
+                                     " about the pointer and leaves the other axis as it was",
+                                 {}, {}});
     return specs;
 }
 
@@ -566,9 +597,9 @@ void AutoQa::shotFrame(App& app)
         m_shot++;
         return;
     }
-    if (planned.test.id == WHEEL_TEST_ID)
+    if (const WheelCase* wheel = wheelCaseFor(planned.test.id))
     {
-        wheelFrame(app, planned);
+        wheelFrame(app, planned, *wheel);
         return;
     }
     const Shot& shot = shotFor(planned.test.id);
@@ -651,12 +682,12 @@ void AutoQa::shotFrame(App& app)
     }
 }
 
-// #526: with the pointer on the time axis, the ordinary mouse wheel did nothing (only a
-// sideways wheel zoomed time), although the help said scrolling on an axis zooms it. The
-// pointer is moved the way ImGui moves it for keyboard navigation (TeleportMousePos: the
-// backend warps the system pointer there, and ImGui holds the position while it does), and
-// the wheel goes into ImGui's input queue as the platform backend feeds it, frames apart.
-void AutoQa::wheelFrame(App& app, const PlannedTest& planned)
+// #526, #527: the wheel over the plot zooms voltage, with Ctrl (Cmd on macOS) time, and on
+// the time axis time, as in the Qt app. The pointer is moved the way ImGui moves it for
+// keyboard navigation (TeleportMousePos: the backend warps the system pointer there, and
+// ImGui holds the position while it does), and Ctrl and the wheel go into ImGui's input queue
+// as the platform backend feeds them, frames apart.
+void AutoQa::wheelFrame(App& app, const PlannedTest& planned, const WheelCase& wheel)
 {
     if (m_wheel_step == WheelStep::Setup)
     {
@@ -679,7 +710,7 @@ void AutoQa::wheelFrame(App& app, const PlannedTest& planned)
     std::string failure, skip, error;
     try
     {
-        if (!wheelStep(app, *m_runner.openContext()))
+        if (!wheelStep(app, *m_runner.openContext(), wheel))
             return; // goes on next frame
     }
     catch (const TestFailed& e)
@@ -697,13 +728,29 @@ void AutoQa::wheelFrame(App& app, const PlannedTest& planned)
     // ImGui no longer sees a pointer until the system's next moves, so no later
     // screenshot shows the axis highlighted under it.
     ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    if (wheel.ctrl)
+        ImGui::GetIO().AddKeyEvent(WHEEL_CTRL, false);
     m_runner.finish(failure, skip, error);
     m_shot++;
     m_wheel_step = WheelStep::Setup;
 }
 
-bool AutoQa::wheelStep(App& app, TestContext& ctx)
+static PlotView plotView(const PlotWidget& plot, float x, float y)
 {
+    const ImRect& area = plot.PlotAreaRect;
+    PlotView view;
+    view.span_s = plot.VisibleXMax - plot.VisibleXMin;
+    view.span_v = plot.VisibleYMax - plot.VisibleYMin;
+    view.pointer_s = plot.VisibleXMin + view.span_s * (x - area.Min.x) / area.GetWidth();
+    view.pointer_v = plot.VisibleYMax - view.span_v * (y - area.Min.y) / area.GetHeight();
+    return view;
+}
+
+bool AutoQa::wheelStep(App& app, TestContext& ctx, const WheelCase& wheel)
+{
+    const std::string where = wheel.where;
+    const char* const zoomed = wheel.zooms_time ? "time" : "voltage";
+    const char* const kept = wheel.zooms_time ? "voltage" : "time";
     m_step_frames++;
     switch (m_wheel_step)
     {
@@ -723,16 +770,20 @@ bool AutoQa::wheelStep(App& app, TestContext& ctx)
         const PlotWidget& plot = app.scopePlot();
         if (!plot.VisibleXValid)
             throw std::runtime_error("the desktop layout's scope plot has not drawn its time view");
-        const ImRect axis = plot.TimeAxisRect;
-        if (axis.GetWidth() < 1.0f || axis.GetHeight() < 1.0f)
-            throw std::runtime_error("the time axis has no area on screen to put the pointer on");
-        m_wheel_x = axis.GetCenter().x;
-        m_wheel_y = axis.GetCenter().y;
-        char text[160];
-        std::snprintf(text, sizeof text, "time axis from (%.0f, %.0f) to (%.0f, %.0f); pointer put at (%.0f, %.0f)",
-                      axis.Min.x, axis.Min.y, axis.Max.x, axis.Max.y, m_wheel_x, m_wheel_y);
+        const ImRect target = wheel.on_time_axis ? plot.TimeAxisRect : plot.PlotAreaRect;
+        if (target.GetWidth() < 1.0f || target.GetHeight() < 1.0f)
+            throw std::runtime_error(where + " has no area on screen to put the pointer on");
+        // Off the middle both ways, so that a zoom about anything but the pointer shows.
+        m_wheel_x = std::floor(ImLerp(target.Min.x, target.Max.x, 0.25f));
+        m_wheel_y = std::floor(ImLerp(target.Min.y, target.Max.y, wheel.on_time_axis ? 0.5f : 0.25f));
+        char text[200];
+        std::snprintf(text, sizeof text, "%s from (%.0f, %.0f) to (%.0f, %.0f); pointer put at (%.0f, %.0f)",
+                      wheel.on_time_axis ? "time axis" : "plot area", target.Min.x, target.Min.y, target.Max.x,
+                      target.Max.y, m_wheel_x, m_wheel_y);
         ctx.note(text);
         ImGui::TeleportMousePos(ImVec2(m_wheel_x, m_wheel_y));
+        if (wheel.ctrl)
+            ImGui::GetIO().AddKeyEvent(WHEEL_CTRL, true);
         m_wheel_step = WheelStep::Point;
         m_step_frames = 0;
         return false;
@@ -741,7 +792,7 @@ bool AutoQa::wheelStep(App& app, TestContext& ctx)
     {
         ImGui::TeleportMousePos(ImVec2(m_wheel_x, m_wheel_y));
         if (m_step_frames < 3)
-            return false; // ImGui sees the pointer on the axis first
+            return false; // ImGui sees the pointer there first
         app.requestFrameCapture();
         m_wheel_step = WheelStep::ShotBefore;
         return false;
@@ -753,15 +804,13 @@ bool AutoQa::wheelStep(App& app, TestContext& ctx)
         std::vector<unsigned char> rgb;
         if (!app.takeFrameCapture(&w, &h, &rgb))
             return false; // the capture happens after this frame renders
-        wheelShot(ctx, "before", "Desktop scope, pointer on the time axis, before one notch of the mouse wheel",
+        wheelShot(ctx, wheel, "before", "Desktop scope, pointer on " + where + ", before one notch of the wheel",
                   "The desktop scope in Classic Dark at 1280x720 with nothing cut off; the pointer (not drawn) is "
-                  "on the middle of the time axis",
+                  "on " + where + ", a quarter of the way along",
                   w, h, rgb);
-        // The spans the captured frame shows.
-        const PlotWidget& plot = app.scopePlot();
-        m_span_x_before = plot.VisibleXMax - plot.VisibleXMin;
-        m_span_y_before = plot.VisibleYMax - plot.VisibleYMin;
-        ImGui::GetIO().AddMouseWheelEvent(0.0f, 1.0f); // one notch, as SDL reports it
+        // The view the captured frame shows.
+        m_view_before = plotView(app.scopePlot(), m_wheel_x, m_wheel_y);
+        ImGui::GetIO().AddMouseWheelEvent(0.0f, 1.0f); // one notch up, as SDL reports it
         m_wheel_step = WheelStep::Wheel;
         m_step_frames = 0;
         return false;
@@ -784,20 +833,26 @@ bool AutoQa::wheelStep(App& app, TestContext& ctx)
         std::vector<unsigned char> rgb;
         if (!app.takeFrameCapture(&w, &h, &rgb))
             return false;
-        wheelShot(ctx, "after", "Desktop scope after one notch of the mouse wheel on the time axis",
-                  "As the shot before it, except that the time axis shows a window about 10 % longer; the "
-                  "voltage axis is unchanged",
+        wheelShot(ctx, wheel, "after", "Desktop scope after one notch up of the wheel, pointer on " + where,
+                  std::string("As the shot before it, except that the ") + zoomed +
+                      " axis shows about a tenth less, zoomed in about the pointer; the " + kept +
+                      " axis is unchanged",
                   w, h, rgb);
-        const PlotWidget& plot = app.scopePlot();
-        const double span_x = plot.VisibleXMax - plot.VisibleXMin;
-        const double span_y = plot.VisibleYMax - plot.VisibleYMin;
-        ctx.measure("time axis span before the notch", "s", m_span_x_before);
-        ctx.measure("voltage axis span before the notch", "V", m_span_y_before);
-        // One notch scales the axis it zooms by 1 + 0.1 (implot.cpp's zoom rate).
-        ctx.measure("time axis span after one notch, over the span before", "", span_x / m_span_x_before, 1.1,
-                    1.05, 1.15);
-        ctx.measure("voltage axis span after it, over the span before", "", span_y / m_span_y_before, 1.0,
-                    0.999, 1.001);
+        const PlotView before = m_view_before;
+        const PlotView after = plotView(app.scopePlot(), m_wheel_x, m_wheel_y);
+        ctx.measure("time axis span before the notch", "s", before.span_s);
+        ctx.measure("voltage axis span before the notch", "V", before.span_v);
+        const double time_factor = wheel.zooms_time ? 1.0 / WHEEL_NOTCH : 1.0;
+        const double volt_factor = wheel.zooms_time ? 1.0 : 1.0 / WHEEL_NOTCH;
+        ctx.measure("time axis span after one notch, over the span before", "", after.span_s / before.span_s,
+                    time_factor, time_factor - 0.001, time_factor + 0.001);
+        ctx.measure("voltage axis span after one notch, over the span before", "", after.span_v / before.span_v,
+                    volt_factor, volt_factor - 0.001, volt_factor + 0.001);
+        // How far what was under the pointer moved, as a fraction of the axis.
+        ctx.measure("time under the pointer moved by, over the span", "",
+                    (after.pointer_s - before.pointer_s) / before.span_s, 0.0, -0.002, 0.002);
+        ctx.measure("voltage at the pointer's height moved by, over the span", "",
+                    (after.pointer_v - before.pointer_v) / before.span_v, 0.0, -0.002, 0.002);
         return true;
     }
     }
@@ -805,10 +860,10 @@ bool AutoQa::wheelStep(App& app, TestContext& ctx)
 }
 
 // The frames before and after the notch, for whoever reviews the run.
-void AutoQa::wheelShot(TestContext& ctx, const char* when, const std::string& caption, const std::string& expect,
-                       int w, int h, const std::vector<unsigned char>& rgb)
+void AutoQa::wheelShot(TestContext& ctx, const WheelCase& wheel, const char* when, const std::string& caption,
+                       const std::string& expect, int w, int h, const std::vector<unsigned char>& rgb)
 {
-    const std::string id = std::string(WHEEL_TEST_ID) + "." + when;
+    const std::string id = std::string(wheel.id) + "." + when;
     const std::string png = ctx.file("screenshots", id + ".png");
     writePngRgb(ctx.absolute(png), w, h, rgb);
     ctx.artifact(png, "png", caption);

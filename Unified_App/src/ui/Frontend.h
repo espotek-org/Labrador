@@ -45,7 +45,7 @@ class Frontend
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
 
-    // The layout's scope plot, for --auto-qa's gui.plot.wheel_on_time_axis. The
+    // The layout's scope plot, for --auto-qa's gui.plot.wheel tests. The
     // instrument layouts have one; mobile draws its own plot and throws.
     virtual const PlotWidget& scopePlot() const
     {

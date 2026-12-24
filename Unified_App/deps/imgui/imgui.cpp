@@ -1972,6 +1972,9 @@ void ImGuiIO::AddMouseWheelEvent(float wheel_x, float wheel_y)
     e.MouseWheel.WheelY = wheel_y;
     e.MouseWheel.MouseSource = g.InputEventsNextMouseSource;
     g.InputEventsQueue.push_back(e);
+
+    // espotek-qa-bot (#527): implot.cpp zooms about FocusPos, which for a wheel is the pointer
+    g.IO.FocusPos = g.IO.MousePos;
 }
 
 // This is not a real event, the data is latched in order to be stored in actual Mouse events.
@@ -2016,8 +2019,8 @@ void ImGuiIO::AddPinchUpdateEvent(float scale, float span_x, float span_y, float
     e.Source = ImGuiInputSource_Mouse;
     e.EventId = g.InputEventsNextEventId++;
     float norm = ImSqrt(ImPow(span_x,2) + ImPow(span_y,2));
-    e.MouseWheel.WheelX = (1-scale)*100*span_x/norm;
-    e.MouseWheel.WheelY = (1-scale)*100*span_y/norm;
+    e.MouseWheel.WheelX = (scale-1)*100*span_x/norm;
+    e.MouseWheel.WheelY = (scale-1)*100*span_y/norm;
     e.MouseWheel.MouseSource = g.InputEventsNextMouseSource;
     g.InputEventsQueue.push_back(e);
 

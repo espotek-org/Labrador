@@ -791,6 +791,12 @@ void App::Update()
             { "1 / 2", "Toggle cursor 1 / 2" },
             { "C / V", "Show / hide channel 1 / 2" },
             { "B", "Show / hide the side panel (desktop)" },
+            { "Wheel", "Zoom voltage (on the time axis: time)" },
+#ifdef __APPLE__
+            { "Cmd + wheel", "Zoom time" },
+#else
+            { "Ctrl + wheel", "Zoom time" },
+#endif
             { "Esc", "Reconnect device (reset USB)" },
             { "F1", "This help" },
         };

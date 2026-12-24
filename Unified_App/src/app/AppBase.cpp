@@ -183,6 +183,9 @@ AppBase::AppBase(const char* title)
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    // Ctrl + wheel zooms time (implot.cpp's UpdateInput); by default ImPlot ignores the
+    // mouse while Ctrl is held, for dragging plots, which the app doesn't do.
+    ImPlot::GetInputMap().OverrideMod = ImGuiMod_None;
 
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
