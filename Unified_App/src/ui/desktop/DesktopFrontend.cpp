@@ -9,6 +9,9 @@
 #include "app/settings.h"
 #include "platform/file_dialog.h"
 #include "ui/ReportProblemDialog.h"
+#ifndef __ANDROID__
+#include "ui/UpdateDialog.h"
+#endif
 #include "librador.h"
 
 #include <SDL3/SDL.h>
@@ -652,6 +655,10 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         ImGui::Separator();
         if (ImGui::MenuItem("Report a problem"))
             openReportProblemDialog();
+#ifndef __ANDROID__
+        if (app.updater().status().phase != update::Phase::Disabled && ImGui::MenuItem("Check for updates"))
+            openUpdateDialog(app);
+#endif
         if (ImGui::MenuItem("About EspoTek Labrador"))
             m_show_about = true;
         ImGui::EndMenu();

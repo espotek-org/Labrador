@@ -388,6 +388,54 @@ static void RegisterGuiTests(ImGuiTestEngine* e)
         IM_CHECK(App::running()->issueReporter().state() == IssueReporter::State::Idle);
         SetMainRef(ctx);
     };
+
+    // The update dialog, with a pretended state (QA runs have no updater): it
+    // opens by itself once for each new build, "Later" closes it, and a failure
+    // offers another try.
+    t = IM_REGISTER_TEST(e, "gui", "update_dialog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        IM_CHECK(App::running() != nullptr);
+        Updater& updater = App::running()->updater();
+        IM_CHECK(updater.status().phase == update::Phase::Disabled);
+        const auto is_open = [ctx] { return QaActiveWindow(ctx, "//###UpdateDialog") != nullptr; };
+
+        update::Status st;
+        st.phase = update::Phase::Available;
+        st.version = "2.0.999";
+        st.commit = "a";
+        updater.pretend(st);
+        ctx->Yield(3);
+        IM_CHECK(is_open());
+        ctx->ItemClick("//###UpdateDialog/Later");
+        ctx->Yield(5);
+        IM_CHECK(!is_open());
+
+        st.commit = "b";
+        updater.pretend(st);
+        ctx->Yield(3);
+        IM_CHECK(is_open());
+        for (const update::Phase phase : { update::Phase::Downloading, update::Phase::Installing })
+        {
+            st.phase = phase;
+            updater.pretend(st);
+            ctx->Yield(3);
+            IM_CHECK(is_open());
+        }
+        st.phase = update::Phase::Failed;
+        st.install_failed = true;
+        st.error = "this is only a test";
+        updater.pretend(st);
+        ctx->Yield(3);
+        IM_CHECK(ctx->ItemExists("//###UpdateDialog/Try again"));
+        ctx->ItemClick("//###UpdateDialog/Close");
+        ctx->Yield(3);
+        IM_CHECK(!is_open());
+
+        updater.pretend(update::Status{});
+        ctx->Yield(3);
+        SetMainRef(ctx);
+    };
 }
 
 // ---- Interaction fuzz suite ---------------------------------------------------

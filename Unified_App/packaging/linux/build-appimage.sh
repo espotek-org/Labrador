@@ -40,7 +40,7 @@ echo "::endgroup::"
 
 echo "::group::Build"
 export PKG_CONFIG_PATH="$PWD/libusb-static/lib/pkgconfig"
-cmake --preset appimage -DLABRADOR_VERSION="$VERSION"
+cmake --preset appimage -DLABRADOR_VERSION="$VERSION" -DLABRADOR_UPDATER=ON
 cmake --build --preset appimage
 echo "::endgroup::"
 

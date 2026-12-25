@@ -19,7 +19,7 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 git rev-parse HEAD
 
 echo "::group::Build"
-cmake --preset linux -DLABRADOR_VERSION="$VERSION"
+cmake --preset linux -DLABRADOR_VERSION="$VERSION" -DLABRADOR_UPDATER=ON
 cmake --build --preset linux
 check_elf build/linux/labrador build/linux/cli/labrador-cli
 echo "::endgroup::"
@@ -61,6 +61,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: Chris Esposito <admin@espotek.com>
 Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libstdc++6, libusb-1.0-0, libgl1, libopengl0, libx11-6
+Recommends: curl, pkexec | policykit-1
 Homepage: https://espotek.com
 Description: driver and GUI for EspoTek Labrador
  The EspoTek Labrador is an open-source board that turns your PC, Raspberry

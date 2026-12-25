@@ -86,6 +86,29 @@ APK lands in `android/app/build/outputs/apk/debug/`.
 - Settings persist to `settings.ini` in the per-user pref dir
   (macOS: `~/Library/Application Support/EspoTek/Labrador/`).
 
+## Updates
+
+A copy installed from one of the release's packages keeps itself up to date
+(`src/update/`). It reads `update-manifest.txt` from the `continuous` release at
+launch and every half hour, offers a newer build in a dialog, and after one click
+downloads, installs and restarts. **Help > Check for updates** asks straight away.
+
+- **What it trusts:** the manifest is signed in CI with an Ed25519 key whose
+  public half is in `CMakeLists.txt`, and carries each package's SHA-512.
+  GitHub itself is not trusted, and only a build whose commit is newer than the
+  installed one is offered. Replacing the key would strand every installed copy.
+- **How it installs:** the macOS app bundle and the AppImage are swapped in place,
+  and the old one is put back if the new one doesn't start. The `.deb` goes through
+  `apt` and Windows through its installer, so both ask for permission once.
+- **Where it is off:** copies built from source (`LABRADOR_UPDATER` is OFF by
+  default), `--smoke`, `--auto-qa` and `--qa` runs, and Android.
+- **What it needs:** the system's `curl`, which Windows has since 10 version 1803.
+
+`cmake --build build/linux --target update_tests && build/linux/update_tests`
+checks the signature handling and the decisions. Every later build must keep
+accepting `--after-update <pid> <file>`, because the old build is what starts the
+new one.
+
 ## Command-line tool
 
 `labrador-cli` is a headless companion built from the same tree
