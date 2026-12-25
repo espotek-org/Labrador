@@ -32,5 +32,7 @@ The GitHub workflows that packaged it are in the history, at the commit it was
 last released from:
 [`ca19d214`](https://github.com/espotek-org/Labrador/tree/ca19d214f9ae46b717da435d090facefec1022cb/.github/workflows).
 
-With Nix, from the top of the repository:
-`nix build './.deprecated?submodules=1'`.
+The Nix package is run from the top of the repository with
+`nix build './.deprecated?submodules=1'`. It has not built since before it was
+moved here: its compiler defaults to C23, which rejects `dfu-programmer`'s
+`dfu-bool.h`.
