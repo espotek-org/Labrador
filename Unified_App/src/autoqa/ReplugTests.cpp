@@ -41,6 +41,9 @@ constexpr double SETTLE_S = 1.0;
 constexpr double ARRIVING_S = 0.5; // frames that stay away longer than this have stopped
 constexpr double STEADY_S = 1.0;
 constexpr double START_TIMEOUT_S = 20;
+// Windows goes on delivering the frames of a board that has gone for about a second, so a stream
+// counts as the new one only once it has outlived that.
+constexpr double OUTLIVE_S = 2.5;
 // The caller may look for a request only every ten seconds or so.
 constexpr double ANSWER_TIMEOUT_S = 90;
 // What a user may expect: the app looks for a board twice a second.
@@ -200,6 +203,8 @@ void ReplugTests::watch(App& app)
         }
         m_seen.board = board;
     }
+    if (board != "streaming" && m_seen.ended_at < 0)
+        m_seen.ended_at = now;
     if (board != "streaming" || now - m_last_arrival > ARRIVING_S)
         m_seen.streaming_since = -1;
     else if (m_seen.streaming_since < 0)
@@ -294,6 +299,21 @@ void ReplugTests::waitStreaming(const std::string& when, double timeout_s)
                    [](const Seen& s) { return s.streaming_since >= 0 && nowSeconds() - s.streaming_since >= STEADY_S; }))
         throw TestFailed{when + ": the app's stream didn't run within " + oneDecimal(timeout_s) + " s (board: " +
                          seen().history + ")"};
+}
+
+void ReplugTests::waitNewStream(double power_back_at)
+{
+    // A board that has lost its power can't carry on with a stream: the app must have ended the
+    // one it had, however briefly the board was gone.
+    const auto running = [power_back_at](const Seen& s) {
+        return s.ended_at >= 0 && s.streaming_since > s.ended_at &&
+               nowSeconds() - std::max(s.streaming_since, power_back_at + OUTLIVE_S - STEADY_S) >= STEADY_S;
+    };
+    if (!waitUntil(START_TIMEOUT_S, running))
+        throw TestFailed{std::string("after the replug: ") +
+                         (seen().ended_at < 0 ? "the app never noticed that its stream had ended"
+                                              : "the app's new stream didn't run") +
+                         " within " + oneDecimal(START_TIMEOUT_S) + " s (board: " + seen().history + ")"};
 }
 
 void ReplugTests::judge(TestContext& ctx, const std::string& when, const Setup& setup)
@@ -429,7 +449,7 @@ void ReplugTests::unplugged(TestContext& ctx, const Setup& setup)
                      seen().history + ")");
         onMain([](App& app) { app.state().input = InputMode::ScopeScope; });
     }
-    waitStreaming("after the replug", START_TIMEOUT_S);
+    waitNewStream(power_back_at);
     recordReturn(ctx, power_back_at);
     Setup now = setup;
     if (setup.input == InputMode::None)
@@ -453,7 +473,7 @@ void ReplugTests::brieflyUnplugged(TestContext& ctx, const Cut& cut)
     setUp(ctx, setup);
     watchFrom();
     const double power_back_at = waitForAnswer(askFor(cut), cut);
-    waitStreaming("after the replug", START_TIMEOUT_S);
+    waitNewStream(power_back_at);
     recordReturn(ctx, power_back_at);
     judge(ctx, "after", setup);
 }
