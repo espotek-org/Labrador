@@ -320,13 +320,9 @@ AppBase::~AppBase()
     SDL_Quit();
 }
 
-// Debug frame dump (LABRADOR_FRAME_DUMP=<path.ppm> with --smoke): writes the
-// final frame's framebuffer as binary PPM, for eyeballing layouts headlessly.
-static void dumpFramebufferPpm(const char* path, int w, int h)
+// Writes top-to-bottom 8-bit RGB pixels as binary PPM (for --smoke / QA dumps).
+static void writeRgbPpm(const char* path, int w, int h, const std::vector<unsigned char>& rgb)
 {
-    std::vector<unsigned char> rgba((size_t)w * h * 4);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     FILE* f = fopen(path, "wb");
     if (!f)
     {
@@ -334,10 +330,28 @@ static void dumpFramebufferPpm(const char* path, int w, int h)
         return;
     }
     fprintf(f, "P6\n%d %d\n255\n", w, h);
-    for (int y = h - 1; y >= 0; y--) // GL rows are bottom-up
-        for (int x = 0; x < w; x++)
-            fwrite(&rgba[((size_t)y * w + x) * 4], 1, 3, f);
+    fwrite(rgb.data(), 1, rgb.size(), f);
     fclose(f);
+}
+
+// Wait until deadline_ns, waking immediately on discrete input (clicks, keys,
+// wheel, window events) so frame pacing never delays a click. Continuous mouse
+// motion is queued without waking early so high-rate mice stay capped.
+static void waitUntil(Uint64 deadline_ns, std::vector<SDL_Event>& pending)
+{
+    for (;;)
+    {
+        const Uint64 now = SDL_GetTicksNS();
+        if (now >= deadline_ns)
+            return;
+        const Sint32 rem_ms = (Sint32)((deadline_ns - now + 999999) / 1000000);
+        SDL_Event ev;
+        if (!SDL_WaitEventTimeout(&ev, rem_ms))
+            return;
+        pending.push_back(ev);
+        if (ev.type != SDL_EVENT_MOUSE_MOTION)
+            return;
+    }
 }
 
 void AppBase::Run()
@@ -356,27 +370,25 @@ void AppBase::Run()
 
     int frames_rendered = 0;
     // Frame pacing. The interval is a floor under vsync, which many drivers
-    // ignore for a hidden window, and which software OpenGL often lacks.
+    // ignore for a hidden window, and which software rendering often lacks.
     constexpr double kFrameMs = 1000.0 / 65, kSlowFrameMs = 1000.0 / 31;
     int settle_frames = 3; // ImGui needs a few frames to finish reacting to input
     double busy_ms = 0;    // what a frame costs this machine, smoothed
     const bool paced = m_smoke_frames == 0 && !m_qa_run && !SDL_getenv("LABRADOR_PERF_UNPACED");
     FrameCache cache;
-    cache.init(m_window, m_software_gl);
+    cache.initGL(m_window, m_software_gl);
     const bool cached = paced && !SDL_getenv("LABRADOR_PERF_NOCACHE");
+    std::vector<SDL_Event> pending_events;
     while (!m_done)
     {
-        const Uint64 frame_start_ns = SDL_GetTicksNS();
-        if (paced && !animating() && settle_frames <= 0 && !ImGui::IsAnyMouseDown())
+        if (paced && pending_events.empty() && !animating() && settle_frames <= 0 && !ImGui::IsAnyMouseDown())
             SDL_WaitEventTimeout(nullptr, 100);
         const Uint64 work_start_ns = SDL_GetTicksNS();
         if (m_smoke_frames > 0 && frames_rendered++ >= m_smoke_frames)
             m_done = true;
 
         perf.begin();
-        SDL_Event event;
-        while (SDL_PollEvent(&event))
-        {
+        auto handleEvent = [&](const SDL_Event& event) {
             ImGui_ImplSDL3_ProcessEvent(&event);
             settle_frames = 3;
             if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
@@ -386,7 +398,13 @@ void AppBase::Run()
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
                 && event.window.windowID == SDL_GetWindowID(m_window))
                 m_done = true;
-        }
+        };
+        for (const SDL_Event& ev : pending_events)
+            handleEvent(ev);
+        pending_events.clear();
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            handleEvent(event);
 
         if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED)
         {
@@ -439,7 +457,8 @@ void AppBase::Run()
         perf.lap(perf.f.update);
         int display_w, display_h;
         SDL_GetWindowSizeInPixels(m_window, &display_w, &display_h);
-        glViewport(0, 0, display_w, display_h);
+        if (display_w <= 0 || display_h <= 0)
+            continue;
         // The theme's window colour, so that a layout which fills the window
         // needn't draw its background over the cleared one.
         const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
@@ -450,9 +469,14 @@ void AppBase::Run()
         const char* qa_dump = nullptr;
 #endif
         const bool need_readback = m_capture_requested || smoke_dump != nullptr || qa_dump != nullptr;
+        glViewport(0, 0, display_w, display_h);
+        FrameCache::Plan gl_plan;
         bool drew = false;
         if (cached)
-            drew = cache.draw(ImGui::GetDrawData(), display_w, display_h, bg, need_readback);
+        {
+            gl_plan = cache.drawGL(ImGui::GetDrawData(), display_w, display_h, bg, need_readback);
+            drew = gl_plan.action != FrameCache::Action::Skip;
+        }
         else
         {
             glClearColor(bg.x, bg.y, bg.z, 1.0f);
@@ -460,25 +484,26 @@ void AppBase::Run()
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             drew = true;
         }
-        if (smoke_dump)
-            dumpFramebufferPpm(smoke_dump, display_w, display_h);
-        if (qa_dump)
-            dumpFramebufferPpm(qa_dump, display_w, display_h);
-        if (m_capture_requested)
+        if (need_readback)
         {
+            std::vector<unsigned char> rgb((size_t)display_w * display_h * 3);
             std::vector<unsigned char> rgba((size_t)display_w * display_h * 4);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadPixels(0, 0, display_w, display_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-            m_capture_rgb.resize((size_t)display_w * display_h * 3);
             for (int y = 0; y < display_h; y++) // GL rows are bottom-up
                 for (int x = 0; x < display_w; x++)
-                    for (int c = 0; c < 3; c++)
-                        m_capture_rgb[((size_t)y * display_w + x) * 3 + c]
-                            = rgba[((size_t)(display_h - 1 - y) * display_w + x) * 4 + c];
-            m_capture_w = display_w;
-            m_capture_h = display_h;
-            m_capture_requested = false;
-            m_capture_ready = true;
+                    std::memcpy(&rgb[((size_t)y * display_w + x) * 3],
+                        &rgba[((size_t)(display_h - 1 - y) * display_w + x) * 4], 3);
+            if (smoke_dump) writeRgbPpm(smoke_dump, display_w, display_h, rgb);
+            if (qa_dump) writeRgbPpm(qa_dump, display_w, display_h, rgb);
+            if (m_capture_requested)
+            {
+                m_capture_rgb.swap(rgb);
+                m_capture_w = display_w;
+                m_capture_h = display_h;
+                m_capture_requested = false;
+                m_capture_ready = true;
+            }
         }
         perf.lap(perf.f.draw);
         settle_frames--;
@@ -486,20 +511,19 @@ void AppBase::Run()
         if (drew)
         {
             if (cached)
-                cache.present();
+                cache.presentGL(gl_plan);
             else
                 SDL_GL_SwapWindow(m_window);
+            perf.lap(perf.f.swap);
         }
-        perf.lap(perf.f.swap);
         if (perf.end(ImGui::GetDrawData()->TotalVtxCount, ImGui::GetDrawData()->TotalIdxCount))
             m_done = true;
-        if (paced)
+        if (paced && (animating() || settle_frames > 0 || ImGui::IsAnyMouseDown()))
         {
             // Half the frames where drawing them all would take over half a core
             const double floor_ms = m_software_gl || busy_ms > 0.5 * kFrameMs ? kSlowFrameMs : kFrameMs;
-            const double spent_ms = (SDL_GetTicksNS() - frame_start_ns) / 1e6;
-            if (spent_ms < floor_ms)
-                SDL_DelayNS((Uint64)((floor_ms - spent_ms) * 1e6));
+            const Uint64 deadline_ns = work_start_ns + (Uint64)(floor_ms * 1e6);
+            waitUntil(deadline_ns, pending_events);
         }
 
 #ifdef LABRADOR_QA
