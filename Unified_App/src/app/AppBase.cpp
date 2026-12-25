@@ -342,6 +342,8 @@ static void dumpFramebufferPpm(const char* path, int w, int h)
 void AppBase::Run()
 {
     PerfProbe perf;
+    if (!m_perf_log.empty())
+        perf.logTo(m_perf_log);
     StartUp();
 
 #ifdef LABRADOR_QA

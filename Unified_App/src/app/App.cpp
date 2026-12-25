@@ -339,9 +339,18 @@ void App::pollDevice()
         return;
     m_last_poll_time = now;
 
+    // Frames arriving show that the board is there. Listing the USB devices
+    // is a walk through every device in the computer on Windows, on this
+    // thread, so it waits until they stop.
+    if (connected && librador_is_connected() && librador_iso_thread_is_active()
+        && m_stream_check_t >= 0.0 && m_stream_stall_s == 0.0)
+        return;
+
     bool bootloader = false;
     bool gobindar = false;
+    const Uint64 list_start_ns = SDL_GetTicksNS();
     bool any_present = librador_device_present_ex(&bootloader, &gobindar);
+    fprintf(stderr, "perf: listing the USB devices took %.2f ms\n", (SDL_GetTicksNS() - list_start_ns) / 1e6);
     m_device_present = any_present && !gobindar; // legacy meaning: app or bootloader
     m_bootloader_seen = bootloader;
 
@@ -901,6 +910,8 @@ void App::ShutDown()
 void App::attachAutoQa(autoqa::AutoQa* qa)
 {
     m_auto_qa = qa;
+    const std::string settings = qa->settingsPath(); // <out>/isolated-settings/settings.ini
+    m_perf_log = settings.substr(0, settings.find("/isolated-settings")) + "/frames.txt";
 }
 
 void App::disableUsb()

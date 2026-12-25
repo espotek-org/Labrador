@@ -6,13 +6,16 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 struct PerfProbe
 {
     using Clock = std::chrono::steady_clock;
     struct Frame { double start, events, update, draw, swap; int vtx, idx; };
+    std::string auto_qa_path; // --auto-qa: beside its report, for the whole run
     const char* path = SDL_getenv("LABRADOR_PERF_LOG");
+    void logTo(const std::string& file) { auto_qa_path = file; path = auto_qa_path.c_str(); seconds = 1e9; }
     double seconds = SDL_getenv("LABRADOR_PERF_SECONDS") ? atof(SDL_getenv("LABRADOR_PERF_SECONDS")) : 10;
     Clock::time_point t0 = Clock::now(), last = t0;
     std::vector<Frame> frames;

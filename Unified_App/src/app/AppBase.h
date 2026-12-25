@@ -98,6 +98,7 @@ class AppBase
     float m_content_h = 0.0f;
 
   protected:
+    std::string m_perf_log; // measurement only (PerfProbe.h)
     int m_exit_code = 0;
 
   private:
