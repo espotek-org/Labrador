@@ -7,6 +7,10 @@
 *.pdb
 *.properties~
 *.properties
+# ...but the Unified_App Android build needs its gradle config in the repo
+# (local.properties / keystore.properties stay ignored via the rules above)
+!Unified_App/android/gradle.properties
+!Unified_App/android/gradle/wrapper/gradle-wrapper.properties
 Desktop_Interface/android-build
 Desktop_Interface/moc
 Desktop_Interface/qrc
@@ -34,6 +38,8 @@ Desktop_Interface/release
 *.a
 *.so
 *.so.*
+# ...but the Android build links against these prebuilt libusb binaries
+!Unified_App/deps/libusb-android/android/*/libusb1.0.so
 *.deb
 *.tar.gz
 .qmake.stash
@@ -49,6 +55,8 @@ pinout.png
 *.srec
 *.eep
 !Desktop_Interface/resources/firmware/*.hex
+!Unified_App/firmware/*.hex
+!Unified_App/android/app/src/main/assets/firmware/*.hex
 
 libdfuprog/Makefile*
 

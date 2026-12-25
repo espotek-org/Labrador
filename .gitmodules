@@ -1,6 +1,7 @@
 [submodule "libdfuprog/dfu-programmer"]
 	path = libdfuprog/dfu-programmer
-	url = https://github.com/dfu-programmer/dfu-programmer
+	url = https://github.com/espotek-org/dfu-programmer
+	branch = labrador-winusb
 [submodule "Android_App/app/src/main/cpp/deps/implot"]
 	path = Android_App/app/src/main/cpp/deps/implot
 	url = https://github.com/brentfpage/implot.git
@@ -9,6 +10,9 @@
 	path = Android_App/app/src/main/cpp/deps/imgui
 	url = https://github.com/brentfpage/imgui.git
 	branch = for_labrador_android_app
+[submodule "Unified_App/deps/SDL"]
+	path = Unified_App/deps/SDL
+	url = https://github.com/libsdl-org/SDL
 [submodule "Android_App/app/src/main/cpp/deps/SDL"]
 	path = Android_App/app/src/main/cpp/deps/SDL
 	url = https://github.com/libsdl-org/SDL

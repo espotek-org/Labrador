@@ -1,157 +1,222 @@
+# Build + package the Unified_App (SDL3/ImGui) Windows installer. The x64 exe
+# builds with MSYS2 MINGW64; the x86 exe is cross-compiled from Linux with
+# Ubuntu's mingw-w64 (MSYS2 dropped its i686 repo — and the Qt app always
+# shipped 32-bit, so 32-bit Windows must not regress). One Inno Setup 6
+# installer wraps both and installs the exe matching the host (FOSS; replaces
+# the old proprietary Advanced Installer pipeline). Both exes are fully
+# static (MinGW runtime + libusb baked in; only OS DLLs remain dynamic); the
+# installer bundles them with the assets + firmware and the unpacked USB
+# driver packages (whose dpinst32/x86 libusbK.sys already covered 32-bit),
+# installed silently during setup. The headless labrador-cli.exe (same
+# static build, both arches) installs beside labrador.exe.
+# Reusable (called by continuous.yml) and directly dispatchable. Uploads
+# asset-windows-installer.
 name: Build Windows
 
 permissions:
   contents: read
   pull-requests: write
-  
-on: 
+
+on:
   workflow_dispatch:
   workflow_call:
 
-  push:
-    branches:
-      - master
-      - main
-
-  pull_request:
-    branches:
-      - master
-      - main
-
-env:
-  # NOTE: secrets are only provided in original repo, ideal for conditional logic in forks
-  # AI = AdvancedInstaller
-  # ToDo: Chris, please create new secret WINDOWS_AdvancedInstaller_KEY with content of current AI_KEY
-  #WINDOWS_AdvancedInstaller_KEY: ${{ secrets.WINDOWS_AdvancedInstaller_KEY }}
-  WINDOWS_AdvancedInstaller_KEY: ${{ secrets.AI_KEY }}
+defaults:
+  run:
+    working-directory: Unified_App
 
 jobs:
-  build-windows:
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - qt_arch: 'win64_msvc2019_64'
-            platform: 'x64'
-            output_bin_dir: 'bin64'
-          - qt_arch: 'win32_msvc2019'
-            platform: 'x86'
-            output_bin_dir: 'bin32'
+  # 32-bit exe, cross-compiled from Linux (g++-mingw-w64-i686-posix: msvcrt
+  # CRT like MSYS2's MINGW64, and the cross cc1plus is a 64-bit process, so
+  # exprtk's template instantiations don't hit a 32-bit compiler ceiling).
+  build-win32:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          submodules: 'recursive'
+          submodules: recursive
 
-      - name: Install eigen
-        shell: cmd
+      - name: Install dependencies
         run: |
-          choco install eigen
+          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=3 install -y \
+            g++-mingw-w64-i686-posix ninja-build pkg-config
 
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          aqtversion: '==3.1.*'
-          version: '5.15.2'
-          host: 'windows'
-          target: 'desktop'
-          arch: '${{ matrix.qt_arch }}'
-
-      - name: Setup MSVC Developer Command Prompt
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.platform }}
-          toolset: 14.2
-
-      - name: Build librador
-        if: matrix.platform == 'x64'
-        working-directory: Librador_API/___librador/librador
+      # libusb is built from the in-tree copy (Unified_App/deps/libusb) by CMake
+      # (cmake/BundledLibusb.cmake); nothing is downloaded.
+      - name: Build
         run: |
-          qmake -config release
-          nmake
+          cmake --preset windows32 -DLABRADOR_VERSION=2.0.${{ github.run_number }}
+          cmake --build --preset windows32
 
-      - name: Build librademo
-        if: matrix.platform == 'x64'
-        working-directory: Librador_API/___librador/librademo
+      - name: Verify static link
         run: |
-          qmake -config release
-          nmake
+          set -euxo pipefail
+          for EXE in build/windows32/labrador.exe build/windows32/cli/labrador-cli.exe; do
+            i686-w64-mingw32-objdump -x "$EXE" | grep "DLL Name"
+            if i686-w64-mingw32-objdump -x "$EXE" | grep "DLL Name" | grep -iE "libusb|libstdc|libgcc|libwinpthread"; then
+              echo "ERROR: unexpected non-system DLL import in $EXE" >&2
+              exit 1
+            fi
+            i686-w64-mingw32-objdump -f "$EXE" | grep "pei-i386"
+          done
 
-      - name: Build basicdemo
-        if: matrix.platform == 'x64'
-        working-directory: Librador_API/___librador/basicdemo
-        run: |
-          qmake -config release
-          nmake
-
-      - name: Build Labrador
-        working-directory: Desktop_Interface
-        shell: cmd
-        run: |
-          qmake -config release INCLUDEPATH+="C:\ProgramData\chocolatey\lib\eigen\include\eigen3"
-          nmake
-          nmake INSTALL_ROOT=bin install
-          windeployqt bin\Labrador.exe
-
-      - name: Upload artifacts
+      # Both exes; upload-artifact keeps their paths relative to the common
+      # build/windows32 root, so they land as labrador.exe and cli/labrador-cli.exe.
+      - name: Upload x86 exes
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.output_bin_dir }}
-          path: Desktop_Interface/bin
+          name: win32-exe
+          path: |
+            Unified_App/build/windows32/labrador.exe
+            Unified_App/build/windows32/cli/labrador-cli.exe
+          if-no-files-found: error
 
-  build-installer:
-    needs:
-      - build-windows
-    runs-on: windows-2022
+  build-windows:
+    needs: build-win32
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: Unified_App
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          sparse-checkout: Desktop_Interface/build_win
+          submodules: recursive
 
-      - name: Download artifacts
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          # git: CMake reads the commit --auto-qa reports with `git rev-parse HEAD`, and the
+          # MSYS2 shell sees only MSYS2's own packages, so without it the x64 build reported
+          # "commit": null.
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            git
+
+      - name: Download x86 exes
         uses: actions/download-artifact@v4
         with:
-          pattern: bin*
+          name: win32-exe
+          path: Unified_App/win32-exe
 
-      - name: Download additional files
+      - name: Build x64
+        run: |
+          cmake --preset windows -DLABRADOR_VERSION=2.0.${{ github.run_number }}
+          cmake --build --preset windows
+
+      - name: Verify static link
+        run: |
+          set -euxo pipefail
+          # Import table must hold only Windows system DLLs - no MinGW
+          # runtime, no libusb.
+          for EXE in build/windows/labrador.exe build/windows/cli/labrador-cli.exe; do
+            objdump -x "$EXE" | grep "DLL Name"
+            if objdump -x "$EXE" | grep "DLL Name" | grep -iE "libusb|libstdc|libgcc|libwinpthread"; then
+              echo "ERROR: unexpected non-system DLL import in $EXE" >&2
+              exit 1
+            fi
+            objdump -f "$EXE" | grep "pei-x86-64"
+            # Loader-level check (resolves every import).
+            ldd "$EXE"
+          done
+
+      - name: Assemble staging tree
+        run: |
+          set -euxo pipefail
+          STAGE=packaging/windows/staging
+          rm -rf "$STAGE"; mkdir -p "$STAGE/assets" "$STAGE/driver"
+          # Both arch exes; the .iss installs the one matching the host as
+          # labrador.exe.
+          cp build/windows/labrador.exe "$STAGE/labrador64.exe"
+          cp win32-exe/labrador.exe "$STAGE/labrador32.exe"
+          # labrador-cli.exe installs beside labrador.exe and shares its
+          # assets\firmware (SDL_GetBasePath() = exe dir for both).
+          cp build/windows/cli/labrador-cli.exe "$STAGE/labrador-cli64.exe"
+          cp win32-exe/cli/labrador-cli.exe "$STAGE/labrador-cli32.exe"
+          # Assets (+ firmware) next to the exe; SDL_GetBasePath() = exe dir.
+          cp -r assets/. "$STAGE/assets/"
+          mkdir -p "$STAGE/assets/firmware"
+          cp firmware/*.hex "$STAGE/assets/firmware/"
+          # USB driver packages (shared with the Qt build; hardware-generic).
+          # They ship as 7-Zip SFX wrappers around dpinst packages; unpack them
+          # so the installer can run dpscat/dpinst itself, silently.
+          SEVENZIP="/c/Program Files/7-Zip/7z.exe"
+          for pkg in Driver_Install Bootloader_Install Gobindar_Install; do
+            "$SEVENZIP" x -y -o"$STAGE/driver/$pkg" "../Desktop_Interface/build_win/driver/$pkg.exe" >/dev/null
+            test -f "$STAGE/driver/$pkg/dpinst64.exe"
+            test -f "$STAGE/driver/$pkg/dpinst32.exe"
+            test -f "$STAGE/driver/$pkg/dpscat.exe"
+          done
+          # Installer icon next to the .iss (ISCC resolves SetupIconFile relatively).
+          cp ../Desktop_Interface/build_win/appicon.ico packaging/windows/appicon.ico
+          ls -R "$STAGE" | head -60
+
+      # The bootloader (03EB:2FE4) has to get this package, not Atmel's
+      # atmel_usb_dfu.inf for the same device (offered by Windows Update and
+      # installed with Atmel/Microchip tools). Windows ranks signed packages
+      # equally, so the newer DriverVer wins: Atmel's is 06/20/2019 and this
+      # one was 02/24/2013, so such a PC put the bootloader on Atmel's package,
+      # which installs the libusb0 service but copies no libusb0.sys, and every
+      # firmware update failed (#457). Dating it after Atmel's makes it win.
+      # Nothing is signed yet: Setup runs dpscat, which creates and signs the
+      # catalog on the user's PC from the INF as shipped. The INF is UTF-16;
+      # Set-Content writes it back as ASCII, which dpscat and dpinst accept.
+      - name: Date the bootloader driver package after Atmel's
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "http://espotek.com/ai167.msi" -OutFile "ai167.msi"
-          mkdir "Prerequisites/Visual C++ Redistributable for Visual Studio 2015-2019"
-          Invoke-WebRequest -Uri "https://download.visualstudio.microsoft.com/download/pr/9307e627-aaac-42cb-a32a-a39e166ee8cb/E59AE3E886BD4571A811FE31A47959AE5C40D87C583F786816C60440252CD7EC/VC_redist.x86.exe" -OutFile "Prerequisites/Visual C++ Redistributable for Visual Studio 2015-2019/VC_redist.x86.exe"
-          Invoke-WebRequest -Uri "https://download.visualstudio.microsoft.com/download/pr/3b070396-b7fb-4eee-aa8b-102a23c3e4f4/40EA2955391C9EAE3E35619C4C24B5AAF3D17AEAA6D09424EE9672AA9372AEED/VC_redist.x64.exe" -OutFile "Prerequisites/Visual C++ Redistributable for Visual Studio 2015-2019/VC_redist.x64.exe"
+          $inf = 'packaging/windows/staging/driver/Bootloader_Install/ATxmega32A4U.inf'
+          $before = (Select-String -Path $inf -Pattern '^DriverVer').Line
+          (Get-Content $inf) -replace '^DriverVer\s*=.*$', 'DriverVer   = 12/01/2026, 1.2.6.0' | Set-Content -Encoding ASCII $inf
+          $after = (Select-String -Path $inf -Pattern '^DriverVer').Line
+          "before: $before"
+          "after:  $after"
+          if ($after -ne 'DriverVer   = 12/01/2026, 1.2.6.0') { throw "DriverVer not rewritten in $inf" }
 
-      - name: Install Advanced Installer
-        shell: cmd
+      # The CLI needs no display, so it can exercise the staged layout the
+      # installer reproduces under {app}.  update-firmware with no board must
+      # get as far as looking for one, which proves it found assets\firmware
+      # next to the exe.
+      - name: Smoke test labrador-cli from the staging tree
         run: |
-          msiexec /i ai167.msi /qn
-          del ai167.msi
+          set -euxo pipefail
+          STAGE=packaging/windows/staging
+          cp "$STAGE/labrador-cli64.exe" "$STAGE/labrador-cli.exe"
+          "$STAGE/labrador-cli.exe" --help
+          "$STAGE/labrador-cli.exe" help capture
+          "$STAGE/labrador-cli.exe" help update-firmware
+          if "$STAGE/labrador-cli.exe" update-firmware >cli.log 2>&1; then
+            echo "ERROR: update-firmware succeeded with no board attached" >&2
+            exit 1
+          fi
+          cat cli.log
+          grep -q "no Labrador board found" cli.log
+          rm "$STAGE/labrador-cli.exe"
 
-      - name: Register Advanced Installer
-        if: env.WINDOWS_AdvancedInstaller_KEY != ''
-        shell: cmd
-        run: |
-          "C:/Program Files (x86)/Caphyon/Advanced Installer 16.7/bin/x86/AdvancedInstaller.com" /register %WINDOWS_AdvancedInstaller_KEY%
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
 
       - name: Build installer
-        shell: cmd
-        env:
-            PACKAGE_VERSION: "1.0.${{ github.run_number }}"
+        shell: pwsh
+        working-directory: Unified_App/packaging/windows
         run: |
-          move Desktop_Interface\build_win\Labrador.aip .
-          move Desktop_Interface\build_win\driver .
-          rmdir /s /q Desktop_Interface
-          for /f "delims=" %%i in ('git rev-parse --short HEAD') do set GIT_HASH_SHORT=%%i
-          "C:\Program Files (x86)\Caphyon\Advanced Installer 16.7\bin\x86\AdvancedInstaller.com" /edit Labrador.aip /SetPackageName Labrador-%GIT_HASH_SHORT%-installer.exe
-          "C:\Program Files (x86)\Caphyon\Advanced Installer 16.7\bin\x86\AdvancedInstaller.com" /edit Labrador.aip /SetVersion %PACKAGE_VERSION%
-          "C:\Program Files (x86)\Caphyon\Advanced Installer 16.7\bin\x86\AdvancedInstaller.com" /rebuild Labrador.aip
+          $ver = "2.0.${{ github.run_number }}"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "/DMyAppVersion=$ver" "/DStagingDir=staging" "/DOutputDir=out" `
+            "labrador.iss"
+          Get-ChildItem out
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: asset-exe-installer
-          path: Labrador-SetupFiles/Labrador*.exe
+          name: asset-windows-installer
+          path: Unified_App/packaging/windows/out/Labrador-for-Windows.exe
           compression-level: 0
           if-no-files-found: error
