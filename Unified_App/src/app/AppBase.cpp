@@ -25,7 +25,6 @@
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
-#include "app/PartialRedraw.h"
 #endif
 
 #ifndef __ANDROID__
@@ -363,9 +362,7 @@ void AppBase::Run()
     double busy_ms = 0;    // what a frame costs this machine, smoothed
     const bool paced = m_smoke_frames == 0 && !m_qa_run && !SDL_getenv("LABRADOR_PERF_UNPACED");
     FrameCache cache;
-    PartialRedraw partial;
-    partial.window = m_window;
-    const bool use_partial = !partial.mode.empty() && partial.init();
+    cache.init(m_window, m_software_gl);
     const bool cached = paced && !SDL_getenv("LABRADOR_PERF_NOCACHE");
     while (!m_done)
     {
@@ -383,7 +380,7 @@ void AppBase::Run()
             ImGui_ImplSDL3_ProcessEvent(&event);
             settle_frames = 3;
             if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
-                cache.invalidate(), partial.invalidate(); // uncovered, resized, moved to another screen
+                cache.invalidate(); // uncovered, resized, moved to another screen
             if (event.type == SDL_EVENT_QUIT)
                 m_done = true;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
@@ -446,28 +443,27 @@ void AppBase::Run()
         // The theme's window colour, so that a layout which fills the window
         // needn't draw its background over the cleared one.
         const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-        // Not worth asking while a trace moves: every frame is different then.
-        const bool compare = cached && !m_capture_requested && !animating();
-        if (!compare)
-            cache.invalidate();
-        const bool changed = !compare
-            || cache.changed(ImGui::GetDrawData(), display_w, display_h, bg);
-        if (use_partial)
-            partial.draw(ImGui::GetDrawData(), display_w, display_h, bg);
-        else if (changed)
+        const char* smoke_dump = (m_smoke_frames > 0 && m_done) ? SDL_getenv("LABRADOR_FRAME_DUMP") : nullptr;
+#ifdef LABRADOR_QA
+        const char* qa_dump = QaConsumeFrameDump();
+#else
+        const char* qa_dump = nullptr;
+#endif
+        const bool need_readback = m_capture_requested || smoke_dump != nullptr || qa_dump != nullptr;
+        bool drew = false;
+        if (cached)
+            drew = cache.draw(ImGui::GetDrawData(), display_w, display_h, bg, need_readback);
+        else
         {
             glClearColor(bg.x, bg.y, bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            drew = true;
         }
-        if (m_smoke_frames > 0 && m_done)
-            if (const char* dump = SDL_getenv("LABRADOR_FRAME_DUMP"))
-                dumpFramebufferPpm(dump, display_w, display_h);
-#ifdef LABRADOR_QA
-        // Prediction-QA: a running test asked for this frame to be captured.
-        if (const char* cap = QaConsumeFrameDump())
-            dumpFramebufferPpm(cap, display_w, display_h);
-#endif
+        if (smoke_dump)
+            dumpFramebufferPpm(smoke_dump, display_w, display_h);
+        if (qa_dump)
+            dumpFramebufferPpm(qa_dump, display_w, display_h);
         if (m_capture_requested)
         {
             std::vector<unsigned char> rgba((size_t)display_w * display_h * 4);
@@ -487,8 +483,13 @@ void AppBase::Run()
         perf.lap(perf.f.draw);
         settle_frames--;
         busy_ms += 0.1 * ((SDL_GetTicksNS() - work_start_ns) / 1e6 - busy_ms);
-        if (changed)
-            SDL_GL_SwapWindow(m_window);
+        if (drew)
+        {
+            if (cached)
+                cache.present();
+            else
+                SDL_GL_SwapWindow(m_window);
+        }
         perf.lap(perf.f.swap);
         if (perf.end(ImGui::GetDrawData()->TotalVtxCount, ImGui::GetDrawData()->TotalIdxCount))
             m_done = true;
