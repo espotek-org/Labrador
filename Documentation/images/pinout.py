@@ -10,8 +10,12 @@ The pins are listed once, in PINS, with the unique short name the app and the
 documentation use for them. Positions are in mm, from the headers of
 PCB/Tinylab_proto1.kicad_pcb. The channel numbers are the app's, which are the
 other way round from the net names in that file (issue #364).
+
+The board is a real one: board-photo.jpg is the photo that used to be inside
+pinout.svg, straightened and scaled so that its pins fall on those positions.
 """
 
+import base64
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -82,6 +86,8 @@ PINS = [
 ]
 assert len({p.name for p in PINS}) == len(PINS), "every pin needs a name of its own"
 
+PHOTO = (68.99, 98.71, 108.99, 134.71)  # what board-photo.jpg covers: left, top, right, bottom
+PHOTO_OPACITY = 0.45  # faded, so that the lines and pins stand out on it
 BOARD = (69.49, 99.21, 106.27, 133.93)  # left, top, right, bottom edge
 SCALE = 12.0  # px per mm
 ROW = 26.0  # px between stacked labels
@@ -123,9 +129,6 @@ class Drawing:
         self.out.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" '
                         f'rx="{r}" fill="{fill}" stroke="{stroke}" stroke-width="{width}"/>')
 
-    def mm_rect(self, x, y, w, h, fill, **kw):
-        self.rect(self.x(x - w / 2), self.y(y - h / 2), self.x(x + w / 2), self.y(y + h / 2), fill, **kw)
-
     def text(self, x, y, s, size=FONT, anchor="start"):
         self.out.append(f'<text x="{x:.1f}" y="{y + size * 0.36:.1f}" font-size="{size}" text-anchor="{anchor}" '
                         f'fill="#111">{escape(s)}</text>')
@@ -145,27 +148,18 @@ class Drawing:
             self.text(x0 + w + 8, y, pin.text)
 
     def board(self):
-        self.rect(self.x(BOARD[0]), self.y(BOARD[1]), self.x(BOARD[2]), self.y(BOARD[3]), "#eef7f1",
-                  stroke="#222", width=2.5)
-        body = dict(fill="#dcdcdc")
-        self.mm_rect(87.7, 103.6, 6.6, 6.6, r=22, **body)  # inductor
-        self.mm_rect(93.57, 120.57, 10, 10, **body)  # microcontroller
-        self.mm_rect(81.53, 122.56, 3.9, 8.7, **body)  # op-amp
-        for cx, cy in ((78.40, 105.70), (97.35, 108.08), (103.19, 124.02)):  # capacitors
-            self.out.append(f'<circle cx="{self.x(cx):.1f}" cy="{self.y(cy):.1f}" r="{2.6 * SCALE:.1f}" '
-                            'fill="#ffffff" stroke="#9a9a9a" stroke-width="1.5"/>')
-        self.mm_rect(104.6, 103.70, 5.8, 7.6, "#c4c4c4", stroke="#222")
-        self.text(self.x(104.3), self.y(103.70), "USB", anchor="middle", size=14)
+        x0, y0, x1, y1 = self.x(PHOTO[0]), self.y(PHOTO[1]), self.x(PHOTO[2]), self.y(PHOTO[3])
+        photo = base64.b64encode((DOCS / "board-photo.jpg").read_bytes()).decode()
+        self.out.append(f'<image x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" '
+                        f'opacity="{PHOTO_OPACITY}" href="data:image/jpeg;base64,{photo}"/>')
 
     def dots(self):
-        shown = {p.name for p in self.pins}
         r = 0.55 * SCALE
-        for p in PINS:
+        for p in self.pins:
             if p.name == "USB":
                 continue
-            fill, stroke = (p.colour, "#111") if p.name in shown else ("#ffffff", "#9a9a9a")
             x, y = self.x(p.x), self.y(p.y)
-            self.rect(x - r, y - r, x + r, y + r, fill, stroke=stroke, width=1.8)
+            self.rect(x - r, y - r, x + r, y + r, p.colour, stroke="#111", width=1.8)
 
     def leaders(self):
         # Each side's labels are stacked so that no line crosses another label.

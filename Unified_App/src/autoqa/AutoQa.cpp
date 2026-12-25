@@ -109,8 +109,8 @@ struct Shot
     {
         if (pinout)
             return "The General help window in the middle of the app, with the pinout diagram unfolded in it: the "
-                   "whole board on white, all labels horizontal and readable, no two pins with the same short name, "
-                   "and no label cut off by the window's edge or crossed by another pin's line.";
+                   "whole board as a faded photo on white, each square on its pin, all labels horizontal and "
+                   "readable, no two pins with the same short name, and no label cut off by the window's edge or crossed by another pin's line.";
         const std::string theme = THEMES[theme_index()][1];
         const std::string id = THEMES[theme_index()][0];
         const std::string style = id.rfind("classic", 0) == 0 ? "plain bordered panels"
