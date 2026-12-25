@@ -29,6 +29,7 @@ class DesktopFrontend : public InstrumentFrontend
     void loadSettings(Settings& s) override;
     void saveSettings(Settings& s) override;
     void showSidePanelPage(int page) override;
+    void showPinoutDiagram(bool show) override { GeneralHelp.showPinout(show); }
 
   protected:
     void renderLayout(App& app) override;

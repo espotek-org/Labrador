@@ -43,6 +43,7 @@ class App : public AppBase
     void enableUsb();
     // Show a side-panel page in layouts that have one (desktop, tablet).
     void showSidePanelPage(int page);
+    void showPinoutDiagram(bool show);
     // End the run with this exit code.
     void finishAutoQa(int exit_code);
     // One line for --auto-qa's checks: layout, theme, text size, board state

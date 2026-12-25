@@ -219,13 +219,14 @@ frame or two and looks perfect even when every other frame is lost. For each sho
 size, side-panel page and window size through the app's own setters, waits at
 least 1.5 s and 10 frames (6 s for the first, while the board connects and
 starts streaming) until the window size is steady, then captures the frame as
-a PNG. The last five shots switch USB off.
+a PNG. The last seven shots switch USB off.
 
-37 shots: every theme on the desktop Scope page; every side-panel page in
+39 shots: every theme on the desktop Scope page; every side-panel page in
 Classic Dark and Phosphor Retro; text sizes 0.85, 1.2 and 1.45 on the Scope
 and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
-1280x720; mobile at 480x720, with compact once more straight after it; and five
-of those with USB off. Desktop runs at 1280x720.
+1280x720; mobile at 480x720, with compact once more straight after it; five
+of those with USB off; and the Help > Pinout Diagram window on a dark and a
+light theme. Desktop runs at 1280x720.
 
 **Phase 3 of 3, back on the worker thread: the firmware round trip.** It
 runs last because it is the step most likely to break the USB link (both
