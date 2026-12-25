@@ -80,6 +80,11 @@ constexpr double CROSSTALK_SINE = 0.03;
 // Channel gain (slope of DC readings vs set level): measured 0.968-1.03.
 constexpr double CHANNEL_GAIN = 0.06;
 
+// The network analyser's gain against the ratio of the two generators' swings: the two
+// inputs' own gains differ by up to 6 % (CHANNEL_GAIN's data), 0.5 dB, and as much again is
+// left for noise and for the other generator's DAC steps, which couple in above 10 kHz.
+constexpr double NETWORK_GAIN_DB = 1.0;
+
 // Stream: a healthy link loses nothing.
 constexpr double SAMPLE_RATE = 0.005; // delivered vs nominal
 constexpr double MAX_STALL_S = 0.25;  // bulk transfers land every 20-40 ms

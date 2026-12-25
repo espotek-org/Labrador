@@ -3,6 +3,7 @@
 #include "autoqa/Environment.h"
 #include "autoqa/Plot.h"
 #include "autoqa/Tolerances.h"
+#include "instruments/NetworkAnalyser.hpp"
 #include "platform/paths.h"
 
 #include "DeviceSession.h"
@@ -35,6 +36,7 @@ using Wave = SignalSpec::Wave;
 
 constexpr double SETTLE_S = 0.5;          // after configuring the generators and scope
 constexpr size_t CSV_KEEP_ROWS = 5000;    // rows saved per CSV artifact
+constexpr double NETWORK_SWEEP_TIMEOUT_S = 30; // two points take well under a second
 // A soak judges the running stream one window at a time. A level asks for a number of clean
 // windows; a window that is not clean is an interruption.
 constexpr double SOAK_WINDOW_S = 60;
@@ -808,6 +810,7 @@ class Suite
     void dcLevels(TestContext& ctx);
     void gain(TestContext& ctx, double g, double hz);
     void sweep(TestContext& ctx, double f);
+    void network(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
     void modeFast(TestContext& ctx, double hz);
     void tierModes(TestContext& ctx, ScopeRateTier tier);
@@ -1131,6 +1134,64 @@ void Suite::sweep(TestContext& ctx, double f)
         checkWave(ctx, "CH" + std::to_string(ch), c, ch,
                   num(f) + " Hz sine on SG" + std::to_string(ch) + ", CH" + std::to_string(ch),
                   f <= MAX_SHAPE_FREQUENCY_HZ, f >= SWEEP_SHOWS_LOST_FRAMES_FROM_HZ);
+    }
+}
+
+// The app's network analyser on a network of known gain. The loopback has no path from one
+// generator to both inputs, so the network's output is the other generator, already playing
+// the frequency the sweep ends on at half the stimulus's swing. The sweep has two points, the
+// first two octaves below: a second point measured on samples from before the tone changed
+// finds the first point's tone on the reference input and reads a wrong gain. The two
+// generators start at unrelated moments, so the phase between them is recorded, not judged.
+void Suite::network(TestContext& ctx, double f)
+{
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        const int other = 3 - ch;
+        const std::string label = "SG" + std::to_string(ch) + " as the stimulus: ";
+        NetworkAnalyser::Config cfg;
+        cfg.gen_channel = ch;
+        cfg.ch_input = ch;
+        cfg.ch_output = other;
+        cfg.f_start = f / 4;
+        cfg.f_stop = f;
+        cfg.points = 2;
+        const SignalSpec response = SignalSpec::periodic(Wave::Sine, f, cfg.gen_amplitude_v / 2, 0.5);
+        DeviceSession& s = session();
+        applyPsu(PSU_MIN_V);
+        const SignalOutput out = applySignal(other, response);
+        s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+
+        const FrameStats before = FrameStats::now();
+        NetworkAnalyser analyser;
+        const auto start = std::chrono::steady_clock::now();
+        const auto elapsed = [start] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        };
+        analyser.StartSweep(cfg);
+        while (!analyser.done())
+        {
+            analyser.Tick();
+            if (elapsed() > NETWORK_SWEEP_TIMEOUT_S)
+                ctx.fail(label + "the sweep did not finish in " + num(NETWORK_SWEEP_TIMEOUT_S) + " s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // the app ticks once a display frame
+        }
+        const double took = elapsed();
+        const FrameStats lost = FrameStats::now().since(before);
+        ctx.measure(label + "USB frames lost or corrupt during the sweep", "",
+                    static_cast<double>(lost.dropped + lost.bad_checksum), 0, std::nullopt, 0);
+
+        SignalOutput stimulus;
+        const int rc = librador_get_signal_gen_output(ch, &stimulus.frequency_hz, &stimulus.v_min, &stimulus.v_max);
+        if (rc != 0)
+            ctx.fail(label + "librador_get_signal_gen_output returned " + std::to_string(rc));
+        const double expected = 20 * std::log10((out.v_max - out.v_min) / (stimulus.v_max - stimulus.v_min));
+        ctx.measure(label + "gain at " + num(f) + " Hz", "dB", analyser.mag_dB().at(1), expected,
+                    expected - tol::NETWORK_GAIN_DB, expected + tol::NETWORK_GAIN_DB);
+        ctx.measure(label + "phase (not judged: the generators are not synchronised)", "rad",
+                    analyser.phase_rad().at(1));
+        ctx.measure(label + "sweep time (the button's estimate was " + num(analyser.EstimateSweepSeconds_UI(cfg)) + " s)",
+                    "s", took);
     }
 }
 
@@ -2148,6 +2209,12 @@ std::vector<HwTest> Suite::catalogue(Level level)
     {
         add("hw.sweep.f" + idNum(f) + "hz", "Frequency sweep: " + num(f) + " Hz sine on each generator in turn, frequency, levels and shape",
             both, [f](Suite& s, TestContext& c) { s.sweep(c, f); });
+    }
+    for (const double f : {113.0, ODD_HZ, BASE_HZ, 5477.0, 10477.0, 19433.0, 44527.0, 62500.0})
+    {
+        add("hw.network.f" + idNum(f) + "hz",
+            "Network analyser: the gain it reads at " + num(f) + " Hz, with the other generator as a network of known gain",
+            both, [f](Suite& s, TestContext& c) { s.network(c, f); });
     }
     add("hw.mode.scope1", "Scope mode scope1 (CH1 only, 375 kS/s at the default tier) with a 2237 Hz sine", sg1,
         [](Suite& s, TestContext& c) { s.modeScope1(c, BASE_HZ); });
