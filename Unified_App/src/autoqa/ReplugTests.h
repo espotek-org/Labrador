@@ -64,6 +64,7 @@ class ReplugTests
         double since = 0;
         double absent_at = -1;     // the app first said that there is no board
         double last_frame_at = -1; // USB frames last arrived before that
+        double ended_at = -1;      // the stream there was at the start ended (the app first stopped saying streaming)
         double streaming_since = -1; // the app says streaming, and frames have arrived every half second since
         double longest_gap_s = 0;  // between two frames the app drew
         std::string board;         // the status line's word for it now
@@ -79,6 +80,9 @@ class ReplugTests
 
     void setUp(TestContext& ctx, const Setup& setup);
     void waitStreaming(const std::string& when, double timeout_s);
+    // The same for a stream begun since the board lost its power, and still running a while after
+    // `power_back_at`.
+    void waitNewStream(double power_back_at);
     void judge(TestContext& ctx, const std::string& when, const Setup& setup);
     void recordReturn(TestContext& ctx, double power_back_at);
     // Asks the caller for the cut; returns its request number.
