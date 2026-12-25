@@ -5,9 +5,9 @@
 // window shows a status screen; then a screenshot tour drives the app's own
 // layout, theme, side-panel page and text-size setters with the board connected
 // and its generators looped back, and again with USB off; then the firmware round
-// trip runs on the worker; then report.json is written and the app exits, 0 only
+// trip runs on the worker, then the replug tests over the app's own session; then report.json is written and the app exits, 0 only
 // if every test passed. A run carries out a Plan: the options choose its tests and
-// how many times it repeats them, and each iteration goes through the three phases.
+// how many times it repeats them, and each iteration goes through the four phases.
 
 #include "app/AppBase.h"
 #include "autoqa/Environment.h"
@@ -29,6 +29,7 @@ namespace autoqa
 {
 struct Shot;
 class HardwareTests;
+class ReplugTests;
 
 // The screenshot tour's tests (group gui) in the tour's order. Needs no window.
 std::vector<TestSpec> screenshotTestSpecs();
@@ -65,6 +66,7 @@ class AutoQa
         Hardware,
         Shots,
         Firmware,
+        Replug,
         Done
     };
     enum class ShotStep
@@ -77,7 +79,7 @@ class AutoQa
     // The worker's status line for the window; while a test makes progress (a soak's
     // running counts) it also goes to progress.log at least every HEARTBEAT_S.
     void setStatus(const std::string& status);
-    // An iteration runs the three phases over its planned tests; a phase with none is skipped.
+    // An iteration runs the four phases over its planned tests; a phase with none is skipped.
     void startIteration(App& app);
     void startHardware(App& app);
     void finishHardware(App& app);
@@ -87,6 +89,8 @@ class AutoQa
     void startShots(App& app);
     void startFirmware(App& app);
     void finishFirmware(App& app);
+    void startReplug(App& app);
+    void finishReplug(App& app);
     void finishIteration(App& app);
     void shotFrame(App& app);
     const Shot& shotFor(const std::string& id) const;
@@ -109,6 +113,7 @@ class AutoQa
     double m_last_line_t = 0;
     Runner m_runner;
     std::unique_ptr<HardwareTests> m_hw;
+    std::unique_ptr<ReplugTests> m_replug;
     std::vector<Screenshot> m_screenshots;
 
     Phase m_phase = Phase::Start;
@@ -118,7 +123,7 @@ class AutoQa
 
     // The current iteration (1-based) and its planned tests, phase by phase.
     int m_iteration = 0;
-    std::vector<PlannedTest> m_iter_hw, m_iter_shots, m_iter_firmware;
+    std::vector<PlannedTest> m_iter_hw, m_iter_shots, m_iter_firmware, m_iter_replug;
 
     std::vector<Shot> m_shots; // the whole matrix, looked up by id
     size_t m_shot = 0;         // index into m_iter_shots

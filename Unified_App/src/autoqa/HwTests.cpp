@@ -71,6 +71,8 @@ constexpr double SWEEP_SHOWS_LOST_FRAMES_FROM_HZ = 100;
 // of undisturbed periods, which must be at least GAIN_MIN_STRETCH_S.
 constexpr double GAIN_WINDOW_S = 0.25;
 constexpr double GAIN_MIN_STRETCH_S = 0.04;
+// How much of the app's own stream a replug test judges at a time.
+constexpr double LIVE_WINDOW_S = 0.25;
 const Wave WAVES[] = {Wave::Sine, Wave::Square, Wave::Triangle, Wave::Sawtooth};
 // The waveform tests run at 2237 Hz and again at exactly 831 Hz (owner's requirement, a hard
 // constraint: every waveform test has an 831 Hz version). At the default rate tier the scope
@@ -354,6 +356,8 @@ class Suite
     void startIteration();
     // Runs these planned tests in order, on the calling thread.
     void run(const std::vector<PlannedTest>& planned);
+    void judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live);
+    void judgeLivePeak(TestContext& ctx, const std::string& when, double gain);
 
   private:
     // --- helpers ---------------------------------------------------------
@@ -425,8 +429,15 @@ class Suite
         c.out[0] = applySignal(1, sg1);
         c.out[1] = applySignal(2, sg2);
         s.configureScope(mode, gain, SETTLE_S);
-        c.window = s.acquire(seconds);
-        const double lsb = scopeLsbVolts(gain);
+        capture(ctx, name, c, seconds);
+        return c;
+    }
+
+    // Takes the capture `c` describes from the session librador has now.
+    void capture(TestContext& ctx, const std::string& name, Capture& c, double seconds)
+    {
+        c.window = DeviceSession::acquire(seconds);
+        const double lsb = scopeLsbVolts(c.gain);
         c.stats[0] = analyseChannel(c.window.ch1, c.window.sample_rate_hz, lsb);
         if (!c.window.ch2.empty())
             c.stats[1] = analyseChannel(c.window.ch2, c.window.sample_rate_hz, lsb);
@@ -442,7 +453,7 @@ class Suite
             writeSamplesCsv(out, ch1, ch2, c.window.sample_rate_hz, 0);
         }
         ctx.artifact(csv, "csv", name + ": first " + std::to_string(CSV_KEEP_ROWS) + " samples (SG1 " +
-                                     sg1.text() + ", SG2 " + sg2.text() + ", gain " + num(gain) + ")");
+                                     c.spec[0].text() + ", SG2 " + c.spec[1].text() + ", gain " + num(c.gain) + ")");
         // Every capture fails on a lost or corrupt frame, whatever else it checks: librador
         // fills a lost frame with a repeat, so the window no longer holds what the inputs saw.
         // A check that only looks at a swing or a level can still pass on such a window (the
@@ -451,7 +462,6 @@ class Suite
         ctx.measure(name + ": USB frames lost or corrupt in the window (of " +
                         std::to_string(f.ok + f.dropped + f.bad_checksum) + ")",
                     "", static_cast<double>(f.dropped + f.bad_checksum), 0, std::nullopt, 0);
-        return c;
     }
 
     void checkDacLevels(TestContext& ctx, const std::string& label, const SignalSpec& spec,
@@ -619,6 +629,7 @@ class Suite
         plot.add(expected);
         std::string file = label;
         std::replace(file.begin(), file.end(), ' ', '_');
+        file.erase(std::remove(file.begin(), file.end(), ':'), file.end()); // not allowed on Windows
         const std::string png = ctx.path("plots", file + ".png");
         plot.save(ctx.absolute(png));
         ctx.artifact(png, "png", label + ": captured waveform (blue), best fit (red) and expected (green dashed)");
@@ -2282,6 +2293,48 @@ void Suite::run(const std::vector<PlannedTest>& planned)
     m_session.reset();
 }
 
+void Suite::judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live)
+{
+    Capture c;
+    c.gain = live.gain;
+    const int channels = live.ch2 ? 2 : 1;
+    for (int ch = 1; ch <= channels; ch++)
+    {
+        c.spec[ch - 1] = live.sg[ch - 1];
+        // What librador last sent the generator, which is what the board should be playing.
+        SignalOutput& out = c.out[ch - 1];
+        const int rc = librador_get_signal_gen_output(ch, &out.frequency_hz, &out.v_min, &out.v_max);
+        if (rc != 0)
+            throw std::runtime_error("cannot read back SG" + std::to_string(ch) + "'s setting (code " +
+                                     std::to_string(rc) + ")");
+    }
+    capture(ctx, when, c, LIVE_WINDOW_S);
+    for (int ch = 1; ch <= channels; ch++)
+    {
+        const std::string label = when + ": CH" + std::to_string(ch);
+        checkDacLevels(ctx, when + ": SG" + std::to_string(ch), c.spec[ch - 1], c.out[ch - 1]);
+        checkWave(ctx, label, c, ch, label + ", SG" + std::to_string(ch) + " " + c.spec[ch - 1].text());
+    }
+}
+
+void Suite::judgeLivePeak(TestContext& ctx, const std::string& when, double gain)
+{
+    SignalOutput out;
+    const int rc = librador_get_signal_gen_output(1, &out.frequency_hz, &out.v_min, &out.v_max);
+    if (rc != 0)
+        throw std::runtime_error("cannot read back SG1's setting (code " + std::to_string(rc) + ")");
+    const SampleWindow w = DeviceSession::acquire(LIVE_WINDOW_S);
+    const double per_period = w.sample_rate_hz / out.frequency_hz;
+    std::vector<double> peaks;
+    for (size_t k = 0; (k + 1) * per_period <= static_cast<double>(w.ch1.size()); k++)
+        peaks.push_back(*std::max_element(w.ch1.begin() + static_cast<size_t>(k * per_period),
+                                          w.ch1.begin() + static_cast<size_t>((k + 1) * per_period)));
+    std::nth_element(peaks.begin(), peaks.begin() + peaks.size() / 2, peaks.end());
+    const double allowed = tol::level(out.v_max, gain);
+    ctx.measure(when + ": CH1 median peak of a wave that needs the raised supply", "V", peaks[peaks.size() / 2],
+                out.v_max, out.v_max - allowed, out.v_max + allowed);
+}
+
 std::vector<TestSpec> specsOfGroup(Level level, const std::string& group)
 {
     std::vector<TestSpec> specs;
@@ -2324,5 +2377,15 @@ void HardwareTests::startIteration()
 void HardwareTests::run(const std::vector<PlannedTest>& planned)
 {
     m_impl->suite.run(planned);
+}
+
+void HardwareTests::judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live)
+{
+    m_impl->suite.judgeLive(ctx, when, live);
+}
+
+void HardwareTests::judgeLivePeak(TestContext& ctx, const std::string& when, double gain)
+{
+    m_impl->suite.judgeLivePeak(ctx, when, gain);
 }
 } // namespace autoqa
