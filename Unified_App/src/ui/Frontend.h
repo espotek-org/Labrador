@@ -45,4 +45,8 @@ class Frontend
     // Open or close the Help > Pinout Diagram window, for layouts that have it;
     // the screenshot tour drives this too.
     virtual void showPinoutDiagram(bool show) {}
+
+    // Turn on the network analyser over its whole range, on the page showSidePanelPage
+    // shows it on, or put it back as the app starts; for the screenshot tour too.
+    virtual void showNetworkAnalyser(bool show) {}
 };

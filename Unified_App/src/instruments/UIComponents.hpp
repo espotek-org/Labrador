@@ -450,12 +450,14 @@ inline bool RangeSliderDoubleLog(const char* label,
 	// ---- helpers (local; no redefinitions) ----
 	auto clampd = [](double x, double a, double b) { return x < a ? a : (x > b ? b : x); };
 
-	auto snap125 = [](double x)->double {
+	// 1-2-5 steps, and the end of the range, which need not be one of them
+	auto snap125 = [v_max](double x)->double {
 		if (x <= 0) return x;
 		double e = std::floor(std::log10(x));
 		double m = x / std::pow(10.0, e);
 		double t = (m < 1.5) ? 1.0 : (m < 3.5 ? 2.0 : (m < 7.5 ? 5.0 : 10.0));
-		return t * std::pow(10.0, e);
+		const double step = t * std::pow(10.0, e);
+		return std::fabs(std::log(v_max / x)) < std::fabs(std::log(step / x)) ? v_max : step;
 	};
 
 	auto format_hz_si = [](char* buf, size_t n, double hz) {
@@ -652,8 +654,10 @@ inline bool RangeSliderDoubleLog(const char* label,
 	sz_hi = ImGui::CalcTextSize(lbl_hi);
 	const ImU32 col_text = ImGui::GetColorU32(ImGuiCol_Text);
 	const float text_baseline = bb.Min.y + labels_h; // top area is from bb.Min.y up to labels_h
-	dl->AddText(ImVec2(x_lo - sz_lo.x * 0.5f, text_baseline - sz_lo.y), col_text, lbl_lo);
-	dl->AddText(ImVec2(x_hi - sz_hi.x * 0.5f, text_baseline - sz_hi.y), col_text, lbl_hi);
+	// Centred on its grab, but never past the right padding, where the panel would cut it off
+	auto label_x = [&](float x, float w) { return ImMin(x - w * 0.5f, bb.Max.x + right_pad_px - w); };
+	dl->AddText(ImVec2(label_x(x_lo, sz_lo.x), text_baseline - sz_lo.y), col_text, lbl_lo);
+	dl->AddText(ImVec2(label_x(x_hi, sz_hi.x), text_baseline - sz_hi.y), col_text, lbl_hi);
 
 	// Optional: snap on release
 	static bool lo_was = false, hi_was = false;

@@ -194,7 +194,7 @@ chmod +x package_mac.sh
 - **Stimulus Generator**: Signal Generator that is the input for the network.
 - **Reference (Input) Channel**: Oscilloscope channel reading the network input.
 - **Reference (Output) Channel**: Oscilloscope channel reading the network output.
-- **Frequency Range**: Select range for frequency sweep.
+- **Frequency Range**: Select range for frequency sweep, from 1 Hz to 62.5 kHz.
 - **Advanced Options**:
   - **Vertical Units**: Scale used to display frequency response magntiude.
     - **dB**: Displays the frequency response magnitude using a logarithmic decibel scale (20 log10). Highlights relative gain and attenuation more clearly.
