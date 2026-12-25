@@ -1,5 +1,6 @@
 #include "AppBase.h"
 #include "app/PerfProbe.h"
+#include "app/FrameCache.h"
 
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_opengl3.h"
@@ -360,6 +361,8 @@ void AppBase::Run()
     int settle_frames = 3; // ImGui needs a few frames to finish reacting to input
     double busy_ms = 0;    // what a frame costs this machine, smoothed
     const bool paced = m_smoke_frames == 0 && !m_qa_run && !SDL_getenv("LABRADOR_PERF_UNPACED");
+    FrameCache cache;
+    const bool cached = paced && !SDL_getenv("LABRADOR_PERF_NOCACHE");
     while (!m_done)
     {
         const Uint64 frame_start_ns = SDL_GetTicksNS();
@@ -375,6 +378,8 @@ void AppBase::Run()
         {
             ImGui_ImplSDL3_ProcessEvent(&event);
             settle_frames = 3;
+            if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+                cache.invalidate(); // uncovered, resized, moved to another screen
             if (event.type == SDL_EVENT_QUIT)
                 m_done = true;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
@@ -437,9 +442,18 @@ void AppBase::Run()
         // The theme's window colour, so that a layout which fills the window
         // needn't draw its background over the cleared one.
         const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-        glClearColor(bg.x, bg.y, bg.z, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        // Not worth asking while a trace moves: every frame is different then.
+        const bool compare = cached && !m_capture_requested && !animating();
+        if (!compare)
+            cache.invalidate();
+        const bool changed = !compare
+            || cache.changed(ImGui::GetDrawData(), display_w, display_h, bg);
+        if (changed)
+        {
+            glClearColor(bg.x, bg.y, bg.z, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        }
         if (m_smoke_frames > 0 && m_done)
             if (const char* dump = SDL_getenv("LABRADOR_FRAME_DUMP"))
                 dumpFramebufferPpm(dump, display_w, display_h);
@@ -467,7 +481,8 @@ void AppBase::Run()
         perf.lap(perf.f.draw);
         settle_frames--;
         busy_ms += 0.1 * ((SDL_GetTicksNS() - work_start_ns) / 1e6 - busy_ms);
-        SDL_GL_SwapWindow(m_window);
+        if (changed)
+            SDL_GL_SwapWindow(m_window);
         perf.lap(perf.f.swap);
         if (perf.end(ImGui::GetDrawData()->TotalVtxCount, ImGui::GetDrawData()->TotalIdxCount))
             m_done = true;
