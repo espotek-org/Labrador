@@ -7,7 +7,7 @@ name: Build labrador-cli
 
 on:
   push:
-    branches: [unified-app]
+    branches: [master]
     paths:
       - 'Unified_App/cli/**'
       - 'Unified_App/librador/**'
@@ -15,7 +15,7 @@ on:
       - 'Unified_App/CMakeLists.txt'
       - '.github/workflows/labrador-cli.yml'
   pull_request:
-    branches: [unified-app]
+    branches: [master]
     paths:
       - 'Unified_App/cli/**'
       - 'Unified_App/librador/**'

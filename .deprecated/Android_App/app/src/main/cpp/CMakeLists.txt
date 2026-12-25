@@ -39,7 +39,7 @@ target_include_directories(labrador-imgui-android PRIVATE
         deps/imgui/backends
         deps/implot
         deps/librador
-        ../../../../../libdfuprog
+        ../../../../../../libdfuprog
         deps/librador/librador_deps/libusb
         ${SDL3_INCLUDE_DIR}
         # for SDL_android.h
@@ -59,7 +59,7 @@ target_compile_definitions(labrador-imgui-android PRIVATE
 add_library(libusb SHARED IMPORTED)
 set_target_properties(libusb PROPERTIES IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/deps/librador/librador_deps/libusb/android/${ANDROID_ABI}/libusb1.0.so)
 
-add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../../../../libdfuprog ${CMAKE_CURRENT_LIST_DIR}/../../../../../libdfuprog/build)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../../../../../libdfuprog ${CMAKE_CURRENT_LIST_DIR}/../../../../../../libdfuprog/build)
 
 # add lib dependencies
 target_link_libraries(labrador-imgui-android

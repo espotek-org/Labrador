@@ -144,18 +144,16 @@ jobs:
           cp -r assets/. "$STAGE/assets/"
           mkdir -p "$STAGE/assets/firmware"
           cp firmware/*.hex "$STAGE/assets/firmware/"
-          # USB driver packages (shared with the Qt build; hardware-generic).
+          # USB driver packages (the ones the Qt app installed; hardware-generic).
           # They ship as 7-Zip SFX wrappers around dpinst packages; unpack them
           # so the installer can run dpscat/dpinst itself, silently.
           SEVENZIP="/c/Program Files/7-Zip/7z.exe"
           for pkg in Driver_Install Bootloader_Install Gobindar_Install; do
-            "$SEVENZIP" x -y -o"$STAGE/driver/$pkg" "../Desktop_Interface/build_win/driver/$pkg.exe" >/dev/null
+            "$SEVENZIP" x -y -o"$STAGE/driver/$pkg" "packaging/windows/driver/$pkg.exe" >/dev/null
             test -f "$STAGE/driver/$pkg/dpinst64.exe"
             test -f "$STAGE/driver/$pkg/dpinst32.exe"
             test -f "$STAGE/driver/$pkg/dpscat.exe"
           done
-          # Installer icon next to the .iss (ISCC resolves SetupIconFile relatively).
-          cp ../Desktop_Interface/build_win/appicon.ico packaging/windows/appicon.ico
           ls -R "$STAGE" | head -60
 
       # The bootloader (03EB:2FE4) has to get this package, not Atmel's

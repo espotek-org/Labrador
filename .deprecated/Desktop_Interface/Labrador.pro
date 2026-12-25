@@ -33,7 +33,7 @@ equals(QCP_VER,"2"){
 }
 
 include(ui_elements.pri)
-!win32: include(../libdfuprog/libdfuprog.pri)
+!win32: include(../../libdfuprog/libdfuprog.pri)
 
 MOC_DIR = moc
 RCC_DIR = qrc

@@ -5,7 +5,7 @@
 # the branch as qa/<name> to start one.
 #
 # continuous.yml runs this workflow and then publishes its artifacts as the
-# unified-continuous release, so a QA release and a release are the same build.
+# continuous release, so a QA release and a release are the same build.
 name: QA Release
 
 permissions:

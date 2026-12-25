@@ -10,7 +10,7 @@ the same directory (`getting-started.md`, `tutorial.md`, `user-manual.md`,
 Scope: the **unified Labrador app** (`Unified_App/`, "Unified interface
 2.0") with firmware **0x0015 variant 3** (shown in-app as "firmware 21.3").
 Facts verified against source and a live board, 2026-07-10. The older Qt app
-(`Desktop_Interface/`) and old wiki pages differ in menu paths and shortcut
+(`.deprecated/Desktop_Interface/`) and old wiki pages differ in menu paths and shortcut
 bindings — do not mix them up.
 
 ## What the product is
@@ -289,11 +289,12 @@ app's `firmware/` resources).
   `src/app/` shell, `src/instruments/*.hpp` one widget per instrument,
   `src/ui/` desktop/tablet/mobile/compact frontends, `src/qa/QaSuite.cpp`
   test suite, `librador/` the **canonical** librador copy (other copies in
-  `Librador_API/` and inside `Desktop_Interface/` are legacy),
+  `.deprecated/` are legacy),
   `assets/help.md` in-app help, `assets/media/*-pinout.png` pinout art.
   Build: `cmake --preset macos -B build/macos && cmake --build build/macos`
   (presets live in `Unified_App/`; QA build adds `-DLABRADOR_QA=ON`).
-- `Desktop_Interface/` — legacy Qt app. `Android_App/` — legacy Android app.
+- `.deprecated/` — the retired Qt app (`Desktop_Interface/`), Android app
+  (`Android_App/`) and library (`Librador_API/`). Nothing current builds from it.
 - `AVR_Code/` — ATxmega firmware (+ `aio_test/` USB transport harnesses).
 - `PCB/` — KiCad hardware. `pinout.svg` — source of the pinout diagram.
 - `Documentation/` — these docs; images in `Documentation/images/`.

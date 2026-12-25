@@ -52,7 +52,7 @@
             echo "╚══════════════════════════════════════════════════════════════════╝"
             echo ""
             echo "To build and install locally:"
-            echo "  cd Desktop_Interface"
+            echo "  cd .deprecated/Desktop_Interface"
             echo "  qmake PREFIX=\$PWD/_install"
             echo "  make -j\$(nproc)"
             echo "  make install"
@@ -60,14 +60,14 @@
             echo "To run after installing:"
             echo "  ./_install/bin/labrador"
             echo ""
-            echo "Or use 'nix build' from repo root for a proper package."
+            echo "Or run nix build './.deprecated?submodules=1' from the repo root."
             echo ""
 
             # Help Qt find plugins
             export QT_PLUGIN_PATH="${pkgs.qt5.qtbase}/${pkgs.qt5.qtbase.qtPluginPrefix}"
 
             # Add local install to data dirs so Qt can find resources
-            export XDG_DATA_DIRS="$PWD/Desktop_Interface/_install/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            export XDG_DATA_DIRS="$PWD/.deprecated/Desktop_Interface/_install/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
           '';
         };
 
@@ -75,7 +75,7 @@
           pname = "labrador";
           version = "unstable-${self.shortRev or "dirty"}";
 
-          src = ./.;
+          src = ../.;
 
           nativeBuildInputs = with pkgs; [
             gnumake
@@ -95,7 +95,7 @@
 
           # Patch the .pro file to use system libraries and skip udev rules installation
           preConfigure = ''
-            cd Desktop_Interface
+            cd .deprecated/Desktop_Interface
           '';
 
           configurePhase = ''

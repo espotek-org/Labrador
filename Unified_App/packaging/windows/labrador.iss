@@ -13,8 +13,7 @@
 ;   ISCC.exe /DMyAppVersion=... /DStagingDir=... /DOutputDir=... labrador.iss
 ; The staging dir must contain: labrador64.exe, labrador32.exe,
 ; labrador-cli64.exe, labrador-cli32.exe, assets\, driver\<package>\
-; (unpacked dpinst packages).  appicon.ico must sit next to this script (the
-; workflow copies it in).
+; (unpacked dpinst packages)
 
 #ifndef MyAppVersion
   #define MyAppVersion "2.0.0"
@@ -26,7 +25,9 @@
   #define OutputDir "installer"
 #endif
 
-#define MyAppName "EspoTek Labrador Unified App (Beta)"
+#define MyAppName "EspoTek Labrador Unified App"
+; What installers called it until it left beta (see UsePreviousGroup).
+#define MyAppBetaName "EspoTek Labrador Unified App (Beta)"
 #define MyAppPublisher "EspoTek"
 #define MyAppURL "https://espotek.com"
 #define MyAppExeName "labrador.exe"
@@ -43,6 +44,9 @@ AppSupportURL={#MyAppURL}
 DefaultDirName={autopf}\EspoTek Labrador
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+; Upgrading a beta install moves its Start menu folder to the new name;
+; [InstallDelete] removes the old folder and desktop shortcut.
+UsePreviousGroup=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir={#OutputDir}
 OutputBaseFilename=Labrador-for-Windows
@@ -64,6 +68,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Earlier installers shipped the MinGW runtime + libusb as DLLs next to the
 ; exe; the exe is fully static now, so clear them out on upgrade.
 Type: files; Name: "{app}\*.dll"
+; The beta's shortcuts, which carried "(Beta)" in their names.
+Type: filesandordirs; Name: "{autoprograms}\{#MyAppBetaName}"
+Type: files; Name: "{autodesktop}\{#MyAppBetaName}.lnk"
 
 [Files]
 ; labrador-cli.exe is the headless CLI (console app), run from a terminal as

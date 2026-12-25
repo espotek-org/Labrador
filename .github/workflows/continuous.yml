@@ -1,11 +1,11 @@
 # Continuous release of the Unified_App (SDL3/ImGui): runs the QA release
 # (qa-release.yml, which builds and signs every platform and keeps the results
-# as artifacts), then publishes those artifacts to the unified app's OWN
-# rolling tag "unified-continuous".
+# as artifacts), then publishes those artifacts to the rolling tag
+# "continuous", the repository's latest release. Every push to master is
+# therefore a public release.
 #
-# It deliberately NEVER touches the Qt app's "continuous"/"stable" tags, and the
-# release job is gated on the unified-app branch ref so it can't collide with
-# the Qt pipeline (which releases from master).
+# The retired Qt app's last build is the separate "continuous-qt-legacy"
+# release, which nothing here touches.
 name: Continuous Release
 
 permissions:
@@ -15,11 +15,11 @@ permissions:
 on:
   push:
     branches:
-      - unified-app
+      - master
   workflow_dispatch:
 
 concurrency:
-  group: unified-continuous-${{ github.ref }}
+  group: continuous-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -31,11 +31,11 @@ jobs:
     permissions:
       contents: write
     needs: build
-    if: github.ref == 'refs/heads/unified-app'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: unified-continuous
+      TAG: continuous
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,13 +54,12 @@ jobs:
         run: |
           set -euxo pipefail
           NOTES=$(cat <<'EOF'
-          > **BETA** — this is a beta release of the new EspoTek Labrador unified
-          > app. It is still under active development; expect rough edges and
-          > please report issues.
+          The EspoTek Labrador app for Windows, macOS, Linux, Raspberry Pi and
+          Android, built from the latest `master`. The files below are replaced
+          on every change.
 
-          Rolling build of the EspoTek Labrador unified app (SDL3/ImGui), built
-          from the `unified-app` branch. This is a pre-release; the assets are
-          replaced on every push.
+          Looking for the older Qt app? Its last build is archived under
+          [continuous-qt-legacy](https://github.com/espotek-org/Labrador/releases/tag/continuous-qt-legacy).
 
           ## macOS
 
@@ -110,13 +109,12 @@ jobs:
           and examples.
           EOF
           )
-          # Recreate the release each run so stale assets never linger, mirroring
-          # the old uploadtool "continuous" behaviour, but on our own tag.
+          # Recreate the release each run so stale assets never linger.
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Labrador Unified App (Beta)" \
+            --title "Labrador Unified App" \
             --notes "$NOTES" \
-            --prerelease \
+            --latest \
             dist/*

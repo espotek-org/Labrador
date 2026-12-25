@@ -192,7 +192,7 @@ else()
         # icon (Explorer, taskbar, Start menu shortcuts) and version info.
         set_target_properties(labrador PROPERTIES WIN32_EXECUTABLE ON)
         enable_language(RC)
-        set(LABRADOR_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../Desktop_Interface/build_win/appicon.ico")
+        set(LABRADOR_ICON "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/appicon.ico")
         configure_file(packaging/windows/labrador.rc.in "${CMAKE_CURRENT_BINARY_DIR}/labrador.rc" @ONLY)
         target_sources(labrador PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/labrador.rc")
     endif()

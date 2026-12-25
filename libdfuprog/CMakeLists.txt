@@ -25,7 +25,7 @@ if(ANDROID)
     # Android build: libusb headers from the in-tree copy; the app links the
     # prebuilt libusb .so and drives dfuprog with an already-open device handle.
     target_include_directories(libdfuprog PRIVATE
-        ../Android_App/app/src/main/cpp/deps/librador/librador_deps/libusb
+        ../Unified_App/deps/libusb-android
     )
     target_compile_definitions(libdfuprog PRIVATE
         HAVE_CONFIG_H

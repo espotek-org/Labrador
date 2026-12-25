@@ -64,17 +64,17 @@ jobs:
           Check ($subsystem -eq 'WindowsGui') "GUI subsystem, no console window (subsystem = $subsystem)"
           Check ($null -ne $rsrc) "resource section present (icon + version info)"
           $vi = (Get-Item $exe).VersionInfo
-          Check ($vi.FileDescription -eq 'EspoTek Labrador Unified App (Beta)') "version resource: '$($vi.FileDescription)' v$($vi.FileVersion) by $($vi.CompanyName)"
+          Check ($vi.FileDescription -eq 'EspoTek Labrador Unified App') "version resource: '$($vi.FileDescription)' v$($vi.FileVersion) by $($vi.CompanyName)"
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
           Check (($null -ne $icon) -and ($icon.Width -gt 0)) "icon extracted from exe ($($icon.Width)x$($icon.Height))"
 
-          $group = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\EspoTek Labrador Unified App (Beta)"
-          Check (Test-Path "$group\EspoTek Labrador Unified App (Beta).lnk") "Start menu shortcut"
-          Check (Test-Path "$group\Uninstall EspoTek Labrador Unified App (Beta).lnk") "Start menu uninstall shortcut"
+          $group = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\EspoTek Labrador Unified App"
+          Check (Test-Path "$group\EspoTek Labrador Unified App.lnk") "Start menu shortcut"
+          Check (Test-Path "$group\Uninstall EspoTek Labrador Unified App.lnk") "Start menu uninstall shortcut"
           $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7F3B2C10-9E4D-4A6B-B1E2-4C7A9D0F5E31}_is1' -ErrorAction SilentlyContinue
           # Inno appends " version X.Y.Z" to the display name.
-          Check ($reg.DisplayName -like 'EspoTek Labrador Unified App (Beta)*') "Add/Remove Programs entry: '$($reg.DisplayName)'"
+          Check ($reg.DisplayName -like 'EspoTek Labrador Unified App version *') "Add/Remove Programs entry: '$($reg.DisplayName)'"
 
           $dll = "$env:windir\System32\libusb0.dll"
           Check ((Test-Path $dll) -and (Get-Item $dll).VersionInfo.FileVersion -like '1.2.6.0*') "firmware flasher's libusb0.dll in System32 ($(if (Test-Path $dll) { (Get-Item $dll).VersionInfo.FileVersion }))"
