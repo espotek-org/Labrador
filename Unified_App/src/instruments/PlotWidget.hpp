@@ -568,6 +568,8 @@ public:
 			// If none are visible, reset to default
 			if (osc_control->AutofitX)
 			{
+				OSC1Data->SetRawData();
+				OSC2Data->SetRawData();
 				double T_osc1 = OSC1Data->GetTimeBetweenTriggers();
 				double T_osc2 = OSC2Data->GetTimeBetweenTriggers();
 				double T = init_time_range_upper;
@@ -670,14 +672,16 @@ public:
 			// Plot Math Signal
 			// --- Math Signal ---
 			// choose a time base
+			const bool has_expression = !osc_control->MathControls1.Text.empty();
 			std::vector<double> time_math = (time_osc1.size() >= time_osc2.size()) ? time_osc1 : time_osc2;
-			if (time_math.empty()) {
+			if (time_math.empty() && has_expression) {
 				// create time vector based on current x-axis limits if both oscs are empty
 				// use number of points based on the scope's sample rate
 				double x_min = ImPlot::GetPlotLimits().X.Min;
 				double x_max = ImPlot::GetPlotLimits().X.Max;
 				const double sample_rate = librador_get_scope_sample_rate();
-				size_t num_points = static_cast<size_t>((x_max - x_min) * sample_rate);
+				// (no more than are worth drawing: a wide axis is millions of them)
+				size_t num_points = std::min<size_t>(static_cast<size_t>((x_max - x_min) * sample_rate), 16384);
 				time_math.resize(num_points);
 				for (size_t i = 0; i < num_points; i++) {
 					time_math[i] = x_min + (static_cast<double>(i) / static_cast<double>(num_points)) * (x_max - x_min);
@@ -1232,7 +1236,7 @@ public:
 		if (osc_control->SignalPropertiesToggle)
 		{
 			DrawSignalPropertiesPanel(
-				std::vector<OscData>{ *OSC1Data, *OSC2Data, *MathData },
+				std::vector<const OscData*>{ OSC1Data, OSC2Data, MathData },
 				std::vector<ImVec4>{
 				osc_control->OSC1Colour.Value,
 					osc_control->OSC2Colour.Value,
@@ -1241,9 +1245,6 @@ public:
 			);
 		}
 		ImGui::PopStyleColor();
-
-		OSC1Data->GetPeriod();
-
 	}
 	// ===== Helpers =====
 	static inline bool valid_num(double x) { return std::isfinite(x); }
@@ -1268,26 +1269,47 @@ public:
 	}
 
 	// ===== Panel =====
-	void DrawSignalPropertiesPanel(const std::vector<OscData>& signals_in,
+	// What the signal properties tables show.  Worked out a few times a second:
+	// nobody can read numbers that change with every frame, and the phases are
+	// the most expensive thing on the scope page.
+	static constexpr double kPropertiesPeriodS = 0.2;
+	struct SignalProperties { double T, vpp, vmax, vmin, vavg, vrms, phase; };
+	SignalProperties properties[3] = {};
+	Clock::time_point properties_at {};
+	void UpdateSignalProperties(const std::vector<const OscData*>& signals)
+	{
+		const auto now = Clock::now();
+		if (std::chrono::duration<double>(now - properties_at).count() < kPropertiesPeriodS)
+			return;
+		properties_at = now;
+		for (size_t i = 0; i < 3; i++)
+		{
+			const OscData& s = *signals[i];
+			SignalProperties& p = properties[i];
+			p.T = s.GetPeriod();
+			p.vmax = s.GetVmax();
+			p.vmin = s.GetVmin();
+			p.vpp = p.vmax - p.vmin;
+			p.vavg = s.GetVavg();
+			p.vrms = s.GetVrms();
+			p.phase = s.GetPhaseDeg(p.T);
+		}
+	}
+	void DrawSignalPropertiesPanel(const std::vector<const OscData*>& signals_in,
 		const std::vector<ImVec4>& colors_in)
 	{
-		ImGui::PushID(&signals_in);
+		ImGui::PushID("signal properties");
+		UpdateSignalProperties(signals_in);
 
 		// -------------------- 0) Build filtered rows (OSC1/OSC2 by toggles, MATH only if valid) --------------------
-		struct Row { const OscData* s; ImVec4 color; std::string name; };
+		struct Row { const SignalProperties* s; ImVec4 color; std::string name; };
 		std::vector<Row> rows; rows.reserve(3);
-
-		auto has_nonempty_signal = [](const OscData& s)->bool {
-			// Heuristic “has data” check; swap for s.HasSamples() if you have it.
-			return std::isfinite(s.GetVpp()) || std::isfinite(s.GetVrms()) ||
-				std::isfinite(s.GetVmax()) || std::isfinite(s.GetVmin());
-		};
 
 		// Expecting signals_in = { OSC1, OSC2, MATH } in this order
 		// Guard for size but handle gracefully
-		const OscData* s1 = (signals_in.size() > 0) ? &signals_in[0] : nullptr;
-		const OscData* s2 = (signals_in.size() > 1) ? &signals_in[1] : nullptr;
-		const OscData* sm = (signals_in.size() > 2) ? &signals_in[2] : nullptr;
+		const SignalProperties* s1 = &properties[0];
+		const SignalProperties* s2 = &properties[1];
+		const SignalProperties* sm = &properties[2];
 
 		ImVec4 c1 = (colors_in.size() > 0) ? colors_in[0] : ImGui::GetStyleColorVec4(ImGuiCol_Text);
 		ImVec4 c2 = (colors_in.size() > 1) ? colors_in[1] : ImGui::GetStyleColorVec4(ImGuiCol_Text);
@@ -1298,7 +1320,7 @@ public:
 		if (s2 && osc_control->DisplayCheckOSC2) rows.push_back(Row{ s2, c2, "OSC2" });
 
 		// Include MATH only if it has a valid/non-empty signal
-		if (sm && has_nonempty_signal(*sm))      rows.push_back(Row{ sm, cm, "MATH" });
+		if (std::isfinite(sm->vrms))      rows.push_back(Row{ sm, cm, "MATH" });
 
 		const int ROWS = (int)rows.size();
 		const ImGuiStyle& st = ImGui::GetStyle();
@@ -1377,22 +1399,22 @@ public:
 					}
 					else {
 						for (int r = 0; r < ROWS; ++r) {
-							const OscData& s = *rows[r].s;
+							const SignalProperties& s = *rows[r].s;
 							ImGui::TableNextRow();
 
 							ImGui::TableSetColumnIndex(C_CH);
 							ImGui::TextColored(rows[r].color, "%s", rows[r].name.c_str());
 
-							double T = s.GetPeriod();
+							double T = s.T;
 							double f = (std::isfinite(T) && T > 0.0) ? 1.0 / T : std::numeric_limits<double>::quiet_NaN();
 							ImGui::TableSetColumnIndex(C_T);   ValueCellOrDash(std::isfinite(T) ? (1000.0 * T) : T, "%.1f");
 							ImGui::TableSetColumnIndex(C_F);   ValueCellOrDash(f, "%.1f");
 
-							ImGui::TableSetColumnIndex(C_VPP);  ValueCellOrDash(s.GetVpp(), "%.2f");
-							ImGui::TableSetColumnIndex(C_VMAX); ValueCellOrDash(s.GetVmax(), "%.2f");
-							ImGui::TableSetColumnIndex(C_VMIN); ValueCellOrDash(s.GetVmin(), "%.2f");
-							ImGui::TableSetColumnIndex(C_VAVG); ValueCellOrDash(s.GetVavg(), "%.2f");
-							ImGui::TableSetColumnIndex(C_VRMS); ValueCellOrDash(s.GetVrms(), "%.2f");
+							ImGui::TableSetColumnIndex(C_VPP);  ValueCellOrDash(s.vpp, "%.2f");
+							ImGui::TableSetColumnIndex(C_VMAX); ValueCellOrDash(s.vmax, "%.2f");
+							ImGui::TableSetColumnIndex(C_VMIN); ValueCellOrDash(s.vmin, "%.2f");
+							ImGui::TableSetColumnIndex(C_VAVG); ValueCellOrDash(s.vavg, "%.2f");
+							ImGui::TableSetColumnIndex(C_VRMS); ValueCellOrDash(s.vrms, "%.2f");
 						}
 					}
 
@@ -1410,7 +1432,7 @@ public:
 			// FIX: correct NaN initialization syntax
 			std::vector<double> phi(ROWS, std::numeric_limits<double>::quiet_NaN());
 			for (int i = 0; i < ROWS; ++i)
-				phi[i] = rows[i].s->GetPhaseDeg();
+				phi[i] = rows[i].s->phase;
 
 			bool any_pair = false;
 			for (int i = 0; i < ROWS && !any_pair; ++i)
@@ -1607,19 +1629,13 @@ public:
 		// sets the data vector that will be plotted
 		OSC1Data->SetData();
 		OSC2Data->SetData();
-		// sets the data vector used for analysis (FFT, period, Vpp etc; quite large)
-		OSC1Data->SetRawData();
-		OSC2Data->SetRawData();
-		// sets another data vector used for analysis (contains a whole number of periods)
-		OSC1Data->SetPeriodicData();
-		OSC2Data->SetPeriodicData();
-		// applies FFT to the raw_data vector
-		OSC1Data->ApplyFFT();
-		OSC2Data->ApplyFFT();
 		// auto sets trigger level
-		if (state.trigger.auto_level)
+		if (state.trigger.auto_level && !(state.trigger.channel == 2 ? librador_get_paused(2) : librador_get_paused(1)))
 		{
 			OscData* trigger_data = state.trigger.channel == 2 ? OSC2Data : OSC1Data;
+			// The long record and the whole periods in it: only this reads them.
+			trigger_data->SetRawData();
+			trigger_data->SetPeriodicData();
 			state.trigger.level_v = trigger_data->GetAverage();
 		}
 	}

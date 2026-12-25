@@ -23,18 +23,11 @@ public:
 	OscData(int channel)
 	    : channel(channel)
 	{
-		data_ft_in = (double*)fftw_malloc(sizeof(double) * ft_size);
-		data_ft_out = (fftw_complex*)fftw_malloc(sizeof(fftw_complex) * ft_size);
-		data_ft_in_filtered = (double*)fftw_malloc(sizeof(double) * ft_size);
-		data_ft_out_filtered = (fftw_complex*)fftw_malloc(sizeof(fftw_complex) * ft_size);
-		plan = fftw_plan_dft_r2c_1d(ft_size, data_ft_in, data_ft_out,FFTW_ESTIMATE);
-		reverse_plan = fftw_plan_dft_c2r_1d(
-		    ft_size, data_ft_out_filtered, data_ft_in_filtered, FFTW_ESTIMATE);
-		data_ft_out_normalized.resize(ft_size);
 	}
-	void SetRawData() // sets the raw_data vector to be used for signal properties (to be changed soon)
+	// The newest 65,536 samples at the channel's full rate (of the paused record
+	// when paused).  Fetch it only when it is about to be read.
+	void SetRawData()
 	{
-		if (!paused)
 		{
 			FollowRateTier();
 
@@ -458,69 +451,6 @@ public:
 	std::vector<double>* GetSpectrumFreq_p() { return &spectrum_freq; }
 
 
-	void ApplyFFT() //unused will remove
-	{
-		std::copy(raw_data.begin(), raw_data.end(), data_ft_in);
-		fftw_execute(plan);
-		double freq_step = 1 / ft_time_window;
-		frequency_ft.resize(ft_size);
-		std::generate(frequency_ft.begin(), frequency_ft.end(),
-		    [n = 0, &freq_step]() mutable { return n++ * freq_step; });
-		// Normalize FFT
-		data_ft_out_normalized.resize(ft_size);
-		for (int i = 0; i < ft_size; i++)
-		{
-			data_ft_out_normalized[i].real(data_ft_out[i][0] / (ft_size));
-			data_ft_out_normalized[i].imag(data_ft_out[i][1] / (ft_size));
-		}
-	}
-	double GetDominantFrequency() // unused will remove
-	{
-		std::vector<double> ft_mag;
-		ApplyFFT();
-		for (int i = 0; i < ft_size; i++)
-		{
-			ft_mag.push_back(std::abs(data_ft_out_normalized[i]));
-		}
-		if (ft_mag.size() > 0)
-		{
-			ft_mag[0] = 0; // ignore the zero frequency (offset)
-			int freq_max_idx = std::max_element(ft_mag.begin(), ft_mag.end()) - ft_mag.begin();
-			return frequency_ft[freq_max_idx];
-		}
-		else
-		{
-			return 0;
-		}
-	}
-	double GetDCComponent() //unused will remove
-	{
-		return std::abs(data_ft_out_normalized[0]);
-	}
-	std::vector<double> GetFilteredData() // applies low pass filter, unused currently but kept just in case, unused will remove
-	{
-		double filter_cutoff = 50000; // hz
-		for (int i = 0; i < raw_data.size(); i++)
-		{
-			if ( i < raw_data.size()/16)
-			{
-				data_ft_out_filtered[i][0] = data_ft_out[i][0];
-				data_ft_out_filtered[i][1] = data_ft_out[i][1];
-			}
-			else
-			{
-				data_ft_out_filtered[i][0] = 0;
-				data_ft_out_filtered[i][1] = 0;
-			}
-		}
-		fftw_execute(reverse_plan);
-		std::vector<double> filtered_data(data_ft_in_filtered, data_ft_in_filtered + ft_size);
-		// scale by 1/N
-		double norm_factor = 1.0 / filtered_data.size();
-		std::transform(filtered_data.begin(), filtered_data.end(), filtered_data.begin(),
-		    [&norm_factor](auto& c) { return c * norm_factor; });
-		return filtered_data;
-	}
 	int GetChannel() const
 	{
 		return channel;
@@ -698,7 +628,8 @@ public:
 
 
 	// --------------------- Absolute phase at f ≈ 1/T (ref at window center) ---------------------
-	double GetPhaseDeg(double* freq_used_out = nullptr) const {
+	// T is GetPeriod()'s answer for the same samples.
+	double GetPhaseDeg(double T, double* freq_used_out = nullptr) const {
 		const size_t N = std::min(time.size(), data.size());
 		if (N < 8) {
 			if (freq_used_out) *freq_used_out = NaN();
@@ -708,7 +639,6 @@ public:
 			if (!(time[i] > time[i - 1])) { if (freq_used_out) *freq_used_out = NaN(); return NaN(); }
 
 		// Base frequency from period
-		const double T = GetPeriod();
 		if (!(valid(T) && T > 0.0)) { if (freq_used_out) *freq_used_out = NaN(); return NaN(); }
 		const double f0 = 1.0 / T;
 
@@ -720,26 +650,27 @@ public:
 		const double t0 = 0.5 * (time.front() + time.back());
 
 		// Hann window (weight)
-		auto hann_w = [N](size_t n)->double {
-			if (N < 2) return 1.0;
-			return 0.5 * (1.0 - std::cos(2.0 * M_PI * (double)n / (double)(N - 1)));
-		};
+		std::vector<double> windowed(N);
+		for (size_t n = 0; n < N; ++n)
+			windowed[n] = 0.5 * (1.0 - std::cos(2.0 * M_PI * (double)n / (double)(N - 1))) * (data[n] - mean);
 
 		// Small frequency refinement around f0 using a 3-point parabolic peak on |S(f)|:
 		// Evaluate S at f0-df, f0, f0+df
 		const double span = std::max(1e-12, time.back() - time.front());
 		const double df = 1.0 / span;  // ~frequency bin of the aperture
 		auto proj = [&](double f)->std::pair<double, double> {
-			long double Re = 0.0L, Im = 0.0L;
+			// The samples are evenly spaced, so e^{-iwt} turns by the same angle
+			// from each to the next (centre-referenced).
+			const double step = -2.0 * M_PI * f * span / (double)(N - 1);
+			const std::complex<double> turn(std::cos(step), std::sin(step));
+			const double first = -2.0 * M_PI * f * (time.front() - t0);
+			std::complex<double> rot(std::cos(first), std::sin(first)), sum(0.0, 0.0);
 			for (size_t n = 0; n < N; ++n) {
-				const double x = data[n] - mean;
-				const double w = hann_w(n);
-				const double ang = 2.0 * M_PI * f * (time[n] - t0);  // center-referenced
-				const double c = std::cos(ang), s = std::sin(ang);
-				Re += (long double)(w * x) * (long double)c;
-				Im -= (long double)(w * x) * (long double)s; // e^{-iωt}
+				sum += windowed[n] * rot;
+				rot = std::complex<double>(rot.real() * turn.real() - rot.imag() * turn.imag(),
+					rot.real() * turn.imag() + rot.imag() * turn.real());
 			}
-			return { (double)Re, (double)Im };
+			return { sum.real(), sum.imag() };
 		};
 		auto mag2 = [](double Re, double Im) { return Re * Re + Im * Im; };
 
@@ -802,15 +733,6 @@ private:
 	std::vector<double> raw_data = {};
 	std::vector<double> raw_time = {}; // time associated with raw_data
 	int ft_size = 16384*4; // 2^15
-	double* data_ft_in; // raw_data copied to double array
-	fftw_complex* data_ft_out; // fft is output into this complex number array
-	std::vector<std::complex<double>> data_ft_out_normalized = {}; // std vector which we copy data_ft_out to, normalized, uses std::complex instead of fftw_complex which gives us handy functions
-	std::vector<double> time_ft = {}; // currently unused as is the time vector for the resampling
-	std::vector<double> frequency_ft = {};
-	fftw_plan plan;
-	fftw_complex* data_ft_out_filtered;
-	double* data_ft_in_filtered;
-	fftw_plan reverse_plan;
 	double ft_sample_rate = max_sample_rate; // sets max frequency detection; follows the rate tier (FollowRateTier)
 	double ft_time_window = ft_size / ft_sample_rate; // sets frequency detection resolution (and min frequency detection)
 	double raw_time_step = 1 / ft_sample_rate;
@@ -840,37 +762,6 @@ private:
 			}
 		}
 		return 1;
-	}
-	// fast fourier transform works best (fastest) when have the same length vector every time, and even better if it is a power of 2
-	// we create a function to resample to a constant size for use with the fft
-	// specifically, this function works by taking linear interpolations between samples to obtain a piecewise continuous function
-	// we can then just pluck values from this with the new sample rate
-	void ResampleForFT() // currently unused as is quite inefficient, i set sizes manually to ideal for frequency analysis
-	{
-		if (data.size() > 1 && time.size()>1)
-		{
-			double step;
-			step = raw_data.size() / double(ft_size);
-			time_ft = {};
-			frequency_ft = {};
-			for (int i = 0; i < ft_size; i++)
-			{
-				double raw_idx = i * step;
-				int raw_idx_left = int(std::floor(raw_idx));
-				int raw_idx_right = int(std::ceil(raw_idx));
-				if (raw_idx_right >= raw_data.size())
-				{
-					raw_idx_right = raw_data.size() - 1;
-				}
-				double data_slope = raw_data[raw_idx_right] - raw_data[raw_idx_left];
-				double time_slope = raw_time[raw_idx_right] - raw_time[raw_idx_left];
-				// set interpolated value
-				data_ft_in[i] = raw_data[raw_idx_left] + data_slope * (raw_idx - raw_idx_left);
-				time_ft.push_back(raw_time[raw_idx_left] + time_slope * (raw_idx - raw_idx_left));
-				double delta_time = raw_time_step * step;
-				frequency_ft.push_back(i / (ft_size * delta_time));
-			}
-		}
 	}
 	double GetComplexMagnitude(fftw_complex ft_sample) // for fftw_complex
 	{

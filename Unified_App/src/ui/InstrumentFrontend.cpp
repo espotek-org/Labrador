@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -88,6 +89,28 @@ void InstrumentFrontend::startUp(App& app)
 
     init_constants();
     loadHelpFile();
+
+    // Measurement only: LABRADOR_PERF_SCENE picks what is on, e.g. "m4,uart".
+    if (const char* scene = std::getenv("LABRADOR_PERF_SCENE"))
+    {
+        std::stringstream items(scene);
+        std::string it;
+        while (std::getline(items, it, ','))
+        {
+            if (it.size() == 2 && it[0] == 'm') state.input = static_cast<InputMode>(it[1] - '0');
+            else if (it == "uart") for (auto& u : state.decode.uart) { u.on = true; u.baud_idx = 5; }
+            else if (it == "i2c") state.decode.i2c = true;
+            else if (it == "math") OSCWidget.MathControls1.Text = "osc1+osc2";
+            else if (it == "measure") state.scope.signal_properties = true;
+            else if (it == "xy") state.scope.xy = true;
+            else if (it == "eye") state.scope.eye = true;
+            else if (it == "auto") state.trigger.auto_level = true;
+            else if (it == "paused") state.setPaused(true);
+            else if (it == "spectrum") analysisToolsWidget.ToolsOn = true;
+            else if (it.rfind("span=", 0) == 0) PlotWidgetObj.PendingXSpan = atof(it.c_str() + 5);
+            else throw std::runtime_error("LABRADOR_PERF_SCENE: " + it);
+        }
+    }
 }
 
 void InstrumentFrontend::update(App& app)

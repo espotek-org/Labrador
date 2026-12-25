@@ -71,6 +71,10 @@ class AppBase
     virtual void StartUp() = 0;
     virtual void Update() = 0;  // one ImGui frame
     virtual void ShutDown() = 0;
+    // Whether the picture changes by itself. When it doesn't, frames are drawn
+    // for input and otherwise ten times a second (the device poll and the
+    // status line need no more).
+    virtual bool animating() const { return true; }
 
     void RequestQuit() { m_done = true; }
 
@@ -82,7 +86,7 @@ class AppBase
 
     SDL_Window* m_window = nullptr;
     SDL_GLContext m_gl_context = nullptr;
-    ImVec4 m_clear_color = ImVec4(0.1058f, 0.1137f, 0.1255f, 1.0f);
+    bool m_software_gl = false;
     float m_main_scale = 1.0f;
 
     // Usable content rectangle inside the window: on Android this excludes the

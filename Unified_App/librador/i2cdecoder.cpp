@@ -40,6 +40,20 @@ void i2cDecoder::run()
 
     while (serialDistance(sda) > SERIAL_DELAY * sda->m_samples_per_second * 8)
 	{
+		// Eight bits at once while neither line moves: an unchanged level is
+		// no edge, and only edges do anything (runStateMachine).
+		if (serialPtr_bit % 8 == 0
+			&& (sda->get(serialPtr_bit / 8) & 0xff) == (currentSdaValue ? 0xff : 0)
+			&& (scl->get(serialPtr_bit / 8) & 0xff) == (currentSclValue ? 0xff : 0)
+			&& serialDistance(sda) > SERIAL_DELAY * sda->m_samples_per_second * 8 + 8)
+		{
+			previousSdaValue = currentSdaValue;
+			previousSclValue = currentSclValue;
+			serialPtr_bit += 8;
+			if (serialPtr_bit >= (sda->m_bufferLen * 8))
+				serialPtr_bit -= (sda->m_bufferLen * 8);
+			continue;
+		}
 		updateBitValues();
 		runStateMachine();
 		serialPtr_bit ++;

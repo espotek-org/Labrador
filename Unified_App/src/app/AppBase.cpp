@@ -1,4 +1,5 @@
 #include "AppBase.h"
+#include "app/PerfProbe.h"
 
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_opengl3.h"
@@ -156,10 +157,35 @@ AppBase::AppBase(const char* title)
         throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
 
     m_gl_context = SDL_GL_CreateContext(m_window);
+#if !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3) && !defined(__APPLE__)
     if (m_gl_context == nullptr)
-        throw std::runtime_error(std::string("SDL_GL_CreateContext: ") + SDL_GetError());
+    {
+        // Graphics from before about 2010 stop at OpenGL 2.1
+        glsl_version = "#version 120";
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+        m_gl_context = SDL_GL_CreateContext(m_window);
+    }
+#endif
+    if (m_gl_context == nullptr)
+    {
+        const std::string error = SDL_GetError();
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title,
+            ("This computer's graphics driver can't show the app: it needs OpenGL 2.1 or later. "
+             "Installing the graphics card maker's own driver usually fixes this.\n\n(" + error + ")").c_str(),
+            nullptr);
+        throw std::runtime_error("SDL_GL_CreateContext: " + error);
+    }
 
     SDL_GL_MakeCurrent(m_window, m_gl_context);
+    {
+        // Drawn by the CPU: Mesa's software renderers, Windows' own, Apple's.
+        const GLubyte* renderer = glGetString(GL_RENDERER);
+        const std::string name = renderer ? reinterpret_cast<const char*>(renderer) : "";
+        for (const char* software : { "llvmpipe", "softpipe", "GDI Generic", "Software" })
+            m_software_gl |= name.find(software) != std::string::npos;
+    }
     SDL_GL_SetSwapInterval(1);
 #ifdef __ANDROID__
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -315,6 +341,7 @@ static void dumpFramebufferPpm(const char* path, int w, int h)
 
 void AppBase::Run()
 {
+    PerfProbe perf;
     StartUp();
 
 #ifdef LABRADOR_QA
@@ -325,15 +352,27 @@ void AppBase::Run()
         SDL_GL_SetSwapInterval(0);  // don't block on vsync for an invisible CI window
 
     int frames_rendered = 0;
+    // Frame pacing. The interval is a floor under vsync, which many drivers
+    // ignore for a hidden window, and which software OpenGL often lacks.
+    constexpr double kFrameMs = 1000.0 / 65, kSlowFrameMs = 1000.0 / 31;
+    int settle_frames = 3; // ImGui needs a few frames to finish reacting to input
+    double busy_ms = 0;    // what a frame costs this machine, smoothed
+    const bool paced = m_smoke_frames == 0 && !m_qa_run && !SDL_getenv("LABRADOR_PERF_UNPACED");
     while (!m_done)
     {
+        const Uint64 frame_start_ns = SDL_GetTicksNS();
+        if (paced && !animating() && settle_frames <= 0 && !ImGui::IsAnyMouseDown())
+            SDL_WaitEventTimeout(nullptr, 100);
+        const Uint64 work_start_ns = SDL_GetTicksNS();
         if (m_smoke_frames > 0 && frames_rendered++ >= m_smoke_frames)
             m_done = true;
 
+        perf.begin();
         SDL_Event event;
         while (SDL_PollEvent(&event))
         {
             ImGui_ImplSDL3_ProcessEvent(&event);
+            settle_frames = 3;
             if (event.type == SDL_EVENT_QUIT)
                 m_done = true;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
@@ -347,6 +386,7 @@ void AppBase::Run()
             continue;
         }
 
+        perf.lap(perf.f.events);
         // Resolve the frame's font before NewFrame so the whole frame uses
         // one font: VT323 for the "Retro" CRT themes, Rajdhani otherwise.
         // CurrentTheme() reflects the theme applied at the end of the
@@ -388,11 +428,14 @@ void AppBase::Run()
 #endif
 
         ImGui::Render();
+        perf.lap(perf.f.update);
         int display_w, display_h;
         SDL_GetWindowSizeInPixels(m_window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
-        glClearColor(m_clear_color.x * m_clear_color.w, m_clear_color.y * m_clear_color.w,
-            m_clear_color.z * m_clear_color.w, m_clear_color.w);
+        // The theme's window colour, so that a layout which fills the window
+        // needn't draw its background over the cleared one.
+        const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+        glClearColor(bg.x, bg.y, bg.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (m_smoke_frames > 0 && m_done)
@@ -419,7 +462,21 @@ void AppBase::Run()
             m_capture_requested = false;
             m_capture_ready = true;
         }
+        perf.lap(perf.f.draw);
+        settle_frames--;
+        busy_ms += 0.1 * ((SDL_GetTicksNS() - work_start_ns) / 1e6 - busy_ms);
         SDL_GL_SwapWindow(m_window);
+        perf.lap(perf.f.swap);
+        if (perf.end(ImGui::GetDrawData()->TotalVtxCount, ImGui::GetDrawData()->TotalIdxCount))
+            m_done = true;
+        if (paced)
+        {
+            // Half the frames where drawing them all would take over half a core
+            const double floor_ms = m_software_gl || busy_ms > 0.5 * kFrameMs ? kSlowFrameMs : kFrameMs;
+            const double spent_ms = (SDL_GetTicksNS() - frame_start_ns) / 1e6;
+            if (spent_ms < floor_ms)
+                SDL_DelayNS((Uint64)((floor_ms - spent_ms) * 1e6));
+        }
 
 #ifdef LABRADOR_QA
         QaPostSwap();
@@ -435,6 +492,7 @@ void AppBase::Run()
     QaShutdown();
 #endif
 
+    perf.write();
     ShutDown();
 }
 

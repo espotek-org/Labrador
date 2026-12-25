@@ -993,6 +993,29 @@ void usbCallHandler::queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned
     ingest_cv.notify_one();
 }
 
+// A whole transfer's packets, under one lock and with one wake-up of the
+// ingest thread: waking it for each of iso6's seven packets a millisecond
+// cost more than working through them.
+void usbCallHandler::queue_iso_transfer(uint8_t kind, uint8_t ep_index, struct libusb_transfer *transfer){
+    const bool transfer_ok = transfer->status == LIBUSB_TRANSFER_COMPLETED;
+    std::vector<IngestItem> items((size_t)transfer->num_iso_packets);
+    for(int i = 0; i < transfer->num_iso_packets; i++){
+        const unsigned char *packet = libusb_get_iso_packet_buffer_simple(transfer, i);
+        const bool ok = transfer_ok && transfer->iso_packet_desc[i].status == LIBUSB_TRANSFER_COMPLETED;
+        items[i].kind = kind;
+        items[i].ep_index = ep_index;
+        items[i].bytes.assign(packet, packet + (ok ? transfer->iso_packet_desc[i].actual_length : 0));
+    }
+    {
+        std::lock_guard<std::mutex> lock(ingest_mutex);
+        for(IngestItem &item : items){
+            if(ingest_queue.size() > 70000) ingest_queue.pop_front();
+            ingest_queue.push_back(std::move(item));
+        }
+    }
+    ingest_cv.notify_one();
+}
+
 // Windows: the USB threads run ahead of normal-priority work.  A Windows 11
 // guest busy with its own background work (100% CPU and thousands of disk
 // transfers a second for minutes after an install) held the ingest thread up
@@ -1176,38 +1199,17 @@ void usbCallHandler::hold_for_resync(struct libusb_transfer *transfer){
 // pairing would compare checksums against the wrong frames.
 void LIBUSB_CALL isoCallback(struct libusb_transfer * transfer){
     usbCallHandler *usb_driver = (usbCallHandler *)transfer->user_data;
-    const bool transfer_ok = transfer->status == LIBUSB_TRANSFER_COMPLETED;
-    // Which data endpoint is this?
-    int ep_index = 0;
     if(usb_driver->active_transport == LABRADOR_TRANSPORT_ISO6){
-        ep_index = transfer->endpoint - AIO_EP_ISO6_FIRST;
-    }
-    for(int i=0;i<transfer->num_iso_packets;i++){
-        unsigned char *packetPointer = libusb_get_iso_packet_buffer_simple(transfer, i);
-        int actual = transfer->iso_packet_desc[i].actual_length;
-        if(!transfer_ok || transfer->iso_packet_desc[i].status != LIBUSB_TRANSFER_COMPLETED){
-            actual = 0;
-        }
-        if(usb_driver->active_transport == LABRADOR_TRANSPORT_ISO6){
-            usb_driver->queue_ingest(2, (uint8_t)ep_index, packetPointer, actual);
-        } else {
-            usb_driver->queue_ingest(1, 0, packetPointer, actual);
-        }
+        usb_driver->queue_iso_transfer(2, (uint8_t)(transfer->endpoint - AIO_EP_ISO6_FIRST), transfer);
+    } else {
+        usb_driver->queue_iso_transfer(1, 0, transfer);
     }
     usb_driver->rearm_or_retire(transfer);
 }
 
 void LIBUSB_CALL metaIsoCallback(struct libusb_transfer * transfer){
     usbCallHandler *usb_driver = (usbCallHandler *)transfer->user_data;
-    const bool transfer_ok = transfer->status == LIBUSB_TRANSFER_COMPLETED;
-    for(int i=0;i<transfer->num_iso_packets;i++){
-        unsigned char *packetPointer = libusb_get_iso_packet_buffer_simple(transfer, i);
-        int actual = transfer->iso_packet_desc[i].actual_length;
-        if(!transfer_ok || transfer->iso_packet_desc[i].status != LIBUSB_TRANSFER_COMPLETED){
-            actual = 0;
-        }
-        usb_driver->queue_ingest(3, 0, packetPointer, actual);
-    }
+    usb_driver->queue_iso_transfer(3, 0, transfer);
     usb_driver->rearm_or_retire(transfer);
 }
 

@@ -238,7 +238,8 @@ void DesktopFrontend::renderLayout(App& app)
         | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse
         | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_MenuBar
         | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar
-        | ImGuiWindowFlags_NoScrollWithMouse;
+        | ImGuiWindowFlags_NoScrollWithMouse
+        | ImGuiWindowFlags_NoBackground; // the frame was cleared to its colour
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("Main Window", NULL, main_flags);
@@ -1068,8 +1069,16 @@ void DesktopFrontend::renderStatusBar(App& app)
     else if (app.isConnected())
     {
         dot = green;
-        snprintf(left_buf, sizeof left_buf, "Connected — firmware %s",
-            DeviceFirmwareText().c_str());
+        if (const int lost_ms = app.recentlyLostMs())
+        {
+            dot = orange;
+            warn = true;
+            snprintf(left_buf, sizeof left_buf,
+                "%d ms of data lost in the last few seconds", lost_ms);
+        }
+        else
+            snprintf(left_buf, sizeof left_buf, "Connected — firmware %s",
+                DeviceFirmwareText().c_str());
     }
     else if (app.boardNeedsFirmware())
     {

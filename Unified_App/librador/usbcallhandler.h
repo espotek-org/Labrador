@@ -478,6 +478,7 @@ private:
     bool ingest_busy = false;               // a batch is being worked through (under ingest_mutex)
     std::condition_variable ingest_idle_cv; // the queue is empty and no batch is being worked through
     void ingest_thread_function();
+    void queue_iso_transfer(uint8_t kind, uint8_t ep_index, struct libusb_transfer *transfer);
     void queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned char *data, int length);
 
     // The gain a frame's samples were taken at.  Firmware 0x0010 tags each
