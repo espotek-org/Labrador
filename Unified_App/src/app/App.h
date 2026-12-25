@@ -70,6 +70,9 @@ class App : public AppBase
     bool isRecovering() const { return m_recovering; }
     bool safetyMode() const { return safety_mode; }
     bool uninitialisedMode() const { return uninitialised_mode; }
+    // Data the running stream lost (a frame is 1 ms), shown until ten seconds
+    // have passed without another loss.
+    int recentlyLostMs() const { return m_lost_ms; }
     bool bootloaderSeen() const { return m_bootloader_seen; }
     // A board is plugged in on firmware other than the bundled one. librador
     // holds it so that the firmware dialog can update it, and the instruments
@@ -189,6 +192,9 @@ class App : public AppBase
     uint64_t m_stream_total_last = 0;
     double m_stream_check_t = -1.0;
     double m_stream_stall_s = 0.0;
+    uint64_t m_lost_total_last = 0;
+    int m_lost_ms = 0;
+    double m_lost_at = 0.0;
     // Wall-clock timestamp of the previous Update, for the wedge debounce
     // accumulators (capped per frame so a debugger pause can't jump them).
     double m_uninit_last_wall_s = -1.0;

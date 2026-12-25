@@ -280,7 +280,7 @@ void replace_all(
 void MultiplyButtonColour(ImU32* ButtonColour, float multiplier);
 std::string NumToString(double num,int precision);
 int MetricFormatter(double value, char* buff, int size, void* data);
-std::vector<double> EvalUserExpression(std::string user_text, std::vector<double> osc1, std::vector<double> osc2, std::vector<double> time, ParseStatus& parse_status);
+std::vector<double> EvalUserExpression(const std::string& user_text, const std::vector<double>& osc1, const std::vector<double>& osc2, const std::vector<double>& time, ParseStatus& parse_status);
 bool SliderFloatPercent(const char* label, float* v01,
 	const char* fmt = "%.0f%%",
 	ImGuiSliderFlags flags = 0);

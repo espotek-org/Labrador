@@ -1,4 +1,5 @@
 #include "util.h"
+#include <memory>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
@@ -504,62 +505,63 @@ int MetricFormatter(double value, char* buff, int size, void* data) {
 	}
 	return snprintf(buff, size, "%g %s%s", value / v[6], p[6], unit);
 }
-std::vector<double> EvalUserExpression(std::string user_text, std::vector<double> osc1, std::vector<double> osc2, std::vector<double> time, ParseStatus& parse_status)
+namespace
+{
+// The user's expression, compiled. Making a parser and compiling cost far more
+// than working the expression out, so both are kept until the text or the
+// number of samples changes.
+struct MathEngine
+{
+	std::string text;
+	std::vector<double> osc1, osc2, time, result; // what the expression is bound to
+	exprtk::parser<double> parser;
+	std::unique_ptr<exprtk::symbol_table<double>> symbols;
+	std::unique_ptr<exprtk::expression<double>> expression;
+	bool compiled = false;
+
+	void compile(const std::string& user_text, size_t n1, size_t n2, size_t n)
+	{
+		text = user_text;
+		expression.reset();
+		symbols = std::make_unique<exprtk::symbol_table<double>>();
+		expression = std::make_unique<exprtk::expression<double>>();
+		osc1.assign(n1, 0.0);
+		osc2.assign(n2, 0.0);
+		time.assign(n, 0.0);
+		result.assign(n, 0.0);
+		symbols->add_vector("osc1", osc1);
+		symbols->add_vector("osc2", osc2);
+		symbols->add_vector("t", time);
+		symbols->add_vector("result", result);
+		symbols->add_constants();
+		expression->register_symbol_table(*symbols);
+		compiled = parser.compile("result := (" + user_text + ");", *expression);
+	}
+};
+}
+
+std::vector<double> EvalUserExpression(const std::string& user_text, const std::vector<double>& osc1, const std::vector<double>& osc2, const std::vector<double>& time, ParseStatus& parse_status)
 {
 	parse_status.success = false;
-
-	// --------------------------------------------------------------------
-	// If either osc is empty, replace it with a zero vector sized to "time"
-	// --------------------------------------------------------------------
-	std::size_t T = time.size();
-
-	if (T == 0) {
-		// If there is literally no time vector, nothing can be evaluated.
-		parse_status.success = false;
+	if (time.empty() || user_text.empty())
 		return {};
-	}
 
-	if (osc1.empty())
-		osc1.assign(T, 0.0);
-
-	if (osc2.empty())
-		osc2.assign(T, 0.0);
-
-	// Output vector size always matches time
-	std::vector<double> result(T, 0.0);
-
-	// --------------------------------------------------------------------
-	// Build symbol table and expression
-	// --------------------------------------------------------------------
-	exprtk::symbol_table<double> sym;
-	sym.add_vector("osc1", osc1);
-	sym.add_vector("osc2", osc2);
-	sym.add_vector("t", time);
-	sym.add_vector("result", result);
-	sym.add_constants();
-
-	std::string src = "result := (" + user_text + ");";
-
-	exprtk::expression<double> expr;
-	expr.register_symbol_table(sym);
-	exprtk::parser<double> parser;
-
-	// --------------------------------------------------------------------
-	// Compile
-	// --------------------------------------------------------------------
-	if (!parser.compile(src, expr))
-	{
-		parse_status.success = false;
-		return result;
-	}
-
-	// --------------------------------------------------------------------
-	// Evaluate
-	// --------------------------------------------------------------------
-	expr.value(); // fills "result"
-
+	static MathEngine m;
+	// A channel without samples counts as zeros all along the time axis
+	const size_t n1 = osc1.empty() ? time.size() : osc1.size();
+	const size_t n2 = osc2.empty() ? time.size() : osc2.size();
+	if (!m.expression || m.text != user_text || m.osc1.size() != n1 || m.osc2.size() != n2 || m.time.size() != time.size())
+		m.compile(user_text, n1, n2, time.size());
+	if (!m.compiled)
+		return {};
+	if (osc1.empty()) std::fill(m.osc1.begin(), m.osc1.end(), 0.0);
+	else std::copy(osc1.begin(), osc1.end(), m.osc1.begin());
+	if (osc2.empty()) std::fill(m.osc2.begin(), m.osc2.end(), 0.0);
+	else std::copy(osc2.begin(), osc2.end(), m.osc2.begin());
+	std::copy(time.begin(), time.end(), m.time.begin());
+	m.expression->value(); // fills "result"
 	parse_status.success = true;
-	return result;
+	return m.result;
 }
 
 // Drop-in helper: shows a 0..1 value as "0%..100%" and writes back scaled.
