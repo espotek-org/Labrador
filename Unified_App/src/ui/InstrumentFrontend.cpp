@@ -43,13 +43,11 @@ InstrumentFrontend::InstrumentFrontend(App& app)
 {
 }
 
-void InstrumentFrontend::startUp(App& app)
+void InstrumentFrontend::reloadTextures()
 {
-    (void)app;
-
     // Load pinout images (from memory — works from the Android APK too)
-    unsigned int psu_tmp_texture = 0, sg_tmp_texture = 0, osc_tmp_texture = 0,
-                 glob_tmp_texture = 0;
+    intptr_t psu_tmp_texture = 0, sg_tmp_texture = 0, osc_tmp_texture = 0,
+             glob_tmp_texture = 0;
     int w, h, gw, gh;
     std::vector<unsigned char> psu_png = loadAsset("media/psu-pinout.png");
     std::vector<unsigned char> sg_png = loadAsset("media/sg-pinout.png");
@@ -66,11 +64,17 @@ void InstrumentFrontend::startUp(App& app)
     if (!psu_ret || !sg_ret || !osc_ret || !glob_ret)
         throw std::runtime_error("Failed to load pinout textures");
 
-    PSUWidget.setPinoutImg((intptr_t)psu_tmp_texture, w, h);
-    SG1Widget.setPinoutImg((intptr_t)sg_tmp_texture, w, h);
-    SG2Widget.setPinoutImg((intptr_t)sg_tmp_texture, w, h);
-    OSCWidget.setPinoutImg((intptr_t)osc_tmp_texture, w, h);
-    GeneralHelp.setPinoutImg((intptr_t)glob_tmp_texture, gw, gh);
+    PSUWidget.setPinoutImg(psu_tmp_texture, w, h);
+    SG1Widget.setPinoutImg(sg_tmp_texture, w, h);
+    SG2Widget.setPinoutImg(sg_tmp_texture, w, h);
+    OSCWidget.setPinoutImg(osc_tmp_texture, w, h);
+    GeneralHelp.setPinoutImg(glob_tmp_texture, gw, gh);
+}
+
+void InstrumentFrontend::startUp(App& app)
+{
+    (void)app;
+    reloadTextures();
 
     // Set pointers in widgets to objects owned by this frontend
     PlotWidgetObj.SetNetworkAnalyser(&na, &na_cfg);

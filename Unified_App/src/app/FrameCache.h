@@ -1,6 +1,8 @@
 #pragma once
 // Skips identical frames everywhere, and redraws only the changed rectangle
 // where the graphics stack can keep unchanged pixels across presents:
+//   - Windows (D3D11): FLIP_SEQUENTIAL (age=2) + Present1 dirty rect, or
+//     DXGI 1.1 SEQUENTIAL (BufferCount=1, age=1) on plain Windows 7
 //   - EGL (Wayland, X11-EGL, Android, Pi): EGL_EXT_buffer_age / EGL_KHR_buffer_age
 //   - GLX hardware GPU (X11): GLX_EXT_buffer_age
 //   - GLX software GL (X11 DRISW): GLX_MESA_copy_sub_buffer (full swap on resize/expose)
@@ -8,12 +10,16 @@
 //   - Software GL without buffer_age or copy_sub_buffer: whole-frame skip only
 
 #include "imgui.h"
-#include "imgui_impl_opengl3.h"
 #include <SDL3/SDL.h>
+#ifdef _WIN32
+#include "imgui_impl_dx11.h"
+#else
+#include "imgui_impl_opengl3.h"
 #if defined(IMGUI_IMPL_OPENGL_ES2) || defined(IMGUI_IMPL_OPENGL_ES3)
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -30,7 +36,7 @@ class FrameCache
 
     ~FrameCache()
     {
-#if !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3)
+#if !defined(_WIN32) && !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3)
         if (m_fbo && m_gl_del_fbo) m_gl_del_fbo(1, &m_fbo);
         if (m_fbo_tex) glDeleteTextures(1, &m_fbo_tex);
 #endif
@@ -204,6 +210,27 @@ class FrameCache
         if (m_history.size() > 8) m_history.pop_back();
     }
 
+#ifdef _WIN32
+    // 1-quad opaque clear for `dirty` (works on every D3D11 feature level + WARP).
+    static ImDrawList makeClearQuad(const RectPx& dirty, const ImVec2& o, const ImVec2& s, const ImVec4& bg)
+    {
+        ImDrawList dl(nullptr);
+        ImDrawCmd cmd;
+        cmd.ClipRect = { pxToDisp(dirty.x0, o.x, s.x), pxToDisp(dirty.y0, o.y, s.y),
+                         pxToDisp(dirty.x1, o.x, s.x), pxToDisp(dirty.y1, o.y, s.y) };
+        cmd.TexRef = ImGui::GetIO().Fonts->TexRef;
+        cmd.ElemCount = 6;
+        dl.CmdBuffer.push_back(cmd);
+        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+        const ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(bg.x, bg.y, bg.z, 1.0f));
+        dl.VtxBuffer.push_back({ { cmd.ClipRect.x, cmd.ClipRect.y }, uv, col });
+        dl.VtxBuffer.push_back({ { cmd.ClipRect.z, cmd.ClipRect.y }, uv, col });
+        dl.VtxBuffer.push_back({ { cmd.ClipRect.z, cmd.ClipRect.w }, uv, col });
+        dl.VtxBuffer.push_back({ { cmd.ClipRect.x, cmd.ClipRect.w }, uv, col });
+        for (ImDrawIdx k : { 0, 1, 2, 0, 2, 3 }) dl.IdxBuffer.push_back(k);
+        return dl;
+    }
+#else
     enum class GlBackend { FullOnly, EglAge, GlxAge, GlxCopySub, FboBlit };
 
     void initGL(SDL_Window* window, bool software_gl)
@@ -326,6 +353,7 @@ class FrameCache
         if (m_gl_backend != GlBackend::FullOnly)
             commitPresent(p.frame_dirty);
     }
+#endif
 
   private:
     struct CmdState { Uint64 hash = 0; RectPx area {}; };
@@ -436,6 +464,7 @@ class FrameCache
         }
     }
 
+#ifndef _WIN32
     static int queryGlAge(void* ctx)
     {
         auto* self = static_cast<FrameCache*>(ctx);
@@ -486,6 +515,7 @@ class FrameCache
     void* m_x11_dpy = nullptr; unsigned long m_x11_win = 0;
     void (*m_glx_query)(void*, unsigned long, int, unsigned int*) = nullptr;
     void (*m_glx_copy_sub)(void*, unsigned long, int, int, int, int) = nullptr;
+#endif
 
     bool m_valid = false;
     int m_w = 0, m_h = 0;

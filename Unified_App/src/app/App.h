@@ -54,6 +54,7 @@ class App : public AppBase
     void StartUp() override;
     void Update() override;
     void ShutDown() override;
+    void onGraphicsReset() override;
 
   public:
     // Layouts: desktop = the Monash arrangement (DesktopFrontend), mobile =

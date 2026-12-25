@@ -33,6 +33,20 @@ struct AppHooks
     static void requestFirmwareFlash() { g_app->m_firmware_mismatch = true; }
 };
 
+void App::onGraphicsReset()
+{
+    m_gobindar_texture = 0;
+    std::vector<unsigned char> gob_png = loadAsset("media/gobindar-diagram.png");
+    intptr_t gob_tmp_texture = 0;
+    if (!LoadTextureFromMemory(gob_png.data(), gob_png.size(), &gob_tmp_texture,
+            &m_gobindar_img_w, &m_gobindar_img_h))
+        throw std::runtime_error("Failed to reload gobindar diagram texture");
+    m_gobindar_texture = gob_tmp_texture;
+    for (Frontend* f : { m_desktop_frontend.get(), m_lowres_frontend.get(),
+             m_android_frontend.get(), m_tablet_frontend.get() })
+        if (f) f->reloadTextures();
+}
+
 void App::StartUp()
 {
     g_app = this;
@@ -62,10 +76,10 @@ void App::StartUp()
     // Gobindar-recovery wiring diagram (the recovery flow lives in App). The
     // instrument pinout textures load in InstrumentFrontend::startUp instead.
     std::vector<unsigned char> gob_png = loadAsset("media/gobindar-diagram.png");
-    unsigned int gob_tmp_texture = 0;
+    intptr_t gob_tmp_texture = 0;
     if (LoadTextureFromMemory(gob_png.data(), gob_png.size(), &gob_tmp_texture,
             &m_gobindar_img_w, &m_gobindar_img_h))
-        m_gobindar_texture = (intptr_t)gob_tmp_texture;
+        m_gobindar_texture = gob_tmp_texture;
 
 #ifndef __ANDROID__
     if (m_auto_qa)

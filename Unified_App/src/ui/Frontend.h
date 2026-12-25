@@ -41,4 +41,7 @@ class Frontend
     // Show side-panel page `page` (0 Scope ... 6 Analysis), for layouts that have
     // a side panel; --auto-qa's screenshot tour drives this.
     virtual void showSidePanelPage(int page) {}
+
+    // Re-upload any GPU textures after a graphics device reset (D3D11 TDR).
+    virtual void reloadTextures() {}
 };

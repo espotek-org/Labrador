@@ -6,6 +6,15 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+struct ID3D11Device;
+struct ID3D11DeviceContext;
+struct IDXGISwapChain;
+struct IDXGISwapChain1;
+struct ID3D11RenderTargetView;
+class FrameCache;
+#endif
+
 // Owns SDL init, the window, the GL context, ImGui/ImPlot contexts, fonts and
 // the main loop. Derived from the Monash LabraScope AppBase (SDL2) rewritten
 // for SDL3 + ImGui 1.92, following the patterns proven in Brent's Android app.
@@ -71,6 +80,8 @@ class AppBase
     virtual void StartUp() = 0;
     virtual void Update() = 0;  // one ImGui frame
     virtual void ShutDown() = 0;
+    // Called after a graphics device reset (D3D11 TDR) to re-upload textures.
+    virtual void onGraphicsReset() {}
     // Whether the picture changes by itself. When it doesn't, frames are drawn
     // for input and otherwise ten times a second (the device poll and the
     // status line need no more).
@@ -85,7 +96,18 @@ class AppBase
     float m_font_scale = 1.0f;
 
     SDL_Window* m_window = nullptr;
+#ifdef _WIN32
+    ID3D11Device* m_d3d_device = nullptr;
+    ID3D11DeviceContext* m_d3d_context = nullptr;
+    IDXGISwapChain* m_swap_chain = nullptr;
+    IDXGISwapChain1* m_swap_chain1 = nullptr; // non-null for FLIP_SEQUENTIAL + Present1
+    ID3D11RenderTargetView* m_rtv = nullptr;
+    int m_dx_w = 0;
+    int m_dx_h = 0;
+    unsigned int m_swap_interval = 1;
+#else
     SDL_GLContext m_gl_context = nullptr;
+#endif
     bool m_software_gl = false;
     float m_main_scale = 1.0f;
 
@@ -103,6 +125,14 @@ class AppBase
 
   private:
     void loadFonts();
+#ifdef _WIN32
+    void initD3D11(bool show_dialog);
+    void shutdownD3D11();
+    void recreateD3D11(FrameCache& cache, const char* trigger, long hr);
+    bool resizeD3D11(int w, int h, FrameCache& cache);
+    void readbackD3D11(int w, int h, std::vector<unsigned char>& rgb);
+#endif
+    std::string m_title;
     bool m_done = false;
     int m_smoke_frames = 0;
     bool m_qa_run = false;
