@@ -446,6 +446,9 @@ private:
     int meta_misses = 0;
     uint64_t aligned_from_frame = 0;             // first frame assembled after the last realignment
     bool iso6_realign_wanted = false;
+    bool iso6_restart_asked = false;             // and not done yet; see ask_for_iso6_restart()
+    void ask_for_iso6_restart(const char *why);
+    void iso6_restarted();
     bool iso1_realign_wanted = false;
     // A meta describes frame (meta index + meta_lag); -1 nominally, and
     // whatever realign_iso6() or realign_iso1() finds when the streams started
@@ -624,7 +627,6 @@ private:
     void handle_bulk_bytes(unsigned char *data, int length);
     void note_seq(uint16_t seq, uint8_t marker);
     void reset_frame_state();
-    void reset_alignment_state();
 
     o1buffer *internal_o1_buffer_CHA;
     o1buffer *internal_o1_buffer_CHB;
@@ -636,7 +638,8 @@ private:
     // ingest thread, the rest on the event thread.
     std::atomic<bool> iso6_resync_wanted{false};
     int iso6_resync_held = 0;
-    void hold_for_resync();
+    std::chrono::steady_clock::time_point iso6_metas_stopped; // the last meta transfer held
+    void hold_for_resync(struct libusb_transfer *transfer);
 
 
     std::atomic<bool> iso_thread_shutdown_requested = false;

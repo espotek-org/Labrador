@@ -269,14 +269,6 @@ void usbCallHandler::note_seq(uint16_t seq, uint8_t marker){
 void usbCallHandler::reset_frame_state(){
     acquisition.reset();
     seq_started = false;
-    reset_alignment_state();
-    // Until a frame says otherwise, the gain is the one last set.
-    stream_gain_code = (gainMask >> 2) & 0x07;
-}
-
-// Everything reset_frame_state() resets but the sequence tracking, so the
-// frames a restart of the transfers misses still count as dropped.
-void usbCallHandler::reset_alignment_state(){
     // The frame counter restarts, so frames still waiting for their gain go
     // now, with what is known of it.
     flush_iso_frames(true);
@@ -301,8 +293,19 @@ void usbCallHandler::reset_alignment_state(){
     aligned_from_frame = 0;
     iso6_realign_wanted = false;
     iso1_realign_wanted = false;
+    iso6_restart_asked = false;
     iso6_wide_after = 0;
     meta_lag = -1;
+    // Until a frame says otherwise, the gain is the one last set.
+    stream_gain_code = (gainMask >> 2) & 0x07;
+}
+
+// The transfers were restarted (hold_for_resync): what follows is a new
+// stream.  The metas still waiting for their frames never get them.
+void usbCallHandler::iso6_restarted(){
+    frames_unvalidated += pending_meta.size();
+    reset_frame_state();
+    stream_start_frames_to_drop = STREAM_START_DROP_FRAMES;
 }
 
 void usbCallHandler::reset_frame_stats(){
@@ -368,21 +371,22 @@ void usbCallHandler::handle_iso6_packet(int ep_index, unsigned char *data, int l
     }
     iso6_queues[ep_index].emplace_back(data, data + length);
     // An endpoint whose queue passes ISO6_QUEUE_LIMIT is further ahead of
-    // another than every queued transfer explains: that one stalled.  Drop
-    // the oldest frame from every endpoint, so they stay in step; an
-    // endpoint with nothing queued drops its slice of that frame on
-    // arrival.  (Dropping only the long queue's packet put that endpoint a
-    // frame further out of step each time.)
+    // another than every queued transfer explains.  The one behind does not
+    // catch up: it delivers a packet a frame like the others, so no frame
+    // would be whole again.
     if(iso6_queues[ep_index].size() > ISO6_QUEUE_LIMIT){
-        for(int k = 0; k < AIO_EP_ISO6_COUNT; k++){
-            if(iso6_queues[k].empty()){
-                iso6_skip[k]++;
-            } else {
-                iso6_queues[k].pop_front();
-                iso6_dropped_packet(k);
-            }
-        }
+        ask_for_iso6_restart("an endpoint has fallen out of reach of the others");
     }
+}
+
+// On the ingest thread: asks the event thread for a restart (hold_for_resync),
+// once until it has happened, since packets from before it are still coming
+// through here for a moment after the event thread has done it.
+void usbCallHandler::ask_for_iso6_restart(const char *why){
+    if(iso6_restart_asked) return;
+    iso6_restart_asked = true;
+    LIBRADOR_LOG(LOG_DEBUG, "iso6: %s; restarting the transfers together\n", why);
+    iso6_resync_wanted = true;
 }
 
 // A packet left an endpoint's queue without being assembled.  On endpoint 0
@@ -805,10 +809,8 @@ void usbCallHandler::realign_iso6(){
                 // transfers starts them together again, and it is also what a
                 // search that gave up comes to: a new stream's alignment is
                 // within the start-order search's reach.
-                LIBRADOR_LOG(LOG_DEBUG, gave_up
-                    ? "iso6: the slices' checksums are too alike for the wide search; restarting the transfers together\n"
-                    : "iso6: no alignment within reach; restarting the transfers together\n");
-                iso6_resync_wanted = true;
+                ask_for_iso6_restart(gave_up ? "the slices' checksums are too alike for the wide search"
+                                             : "no alignment within reach");
             }
         }
     }
@@ -968,7 +970,7 @@ void usbCallHandler::queue_ingest(uint8_t kind, uint8_t ep_index, const unsigned
         case 2: handle_iso6_packet(ep_index, (unsigned char *)data, length);
                 drain_iso6_queues(); return;
         case 3: handle_meta_packet((unsigned char *)data, length); return;
-        case 4: reset_alignment_state(); return;
+        case 4: iso6_restarted(); return;
         }
         return;
     }
@@ -1052,7 +1054,7 @@ void usbCallHandler::ingest_thread_function(){
                 handle_meta_packet(item.bytes.data(), (int)item.bytes.size());
                 break;
             case 4:
-                reset_alignment_state();
+                iso6_restarted();
                 break;
             }
             if(iso6_realign_wanted){
@@ -1072,8 +1074,13 @@ void usbCallHandler::ingest_thread_function(){
 
 void usbCallHandler::rearm_or_retire(struct libusb_transfer *transfer){
     std::lock_guard<std::mutex> lock(transfer_mutex);
+    if(iso6_resync_wanted && transfer->status == LIBUSB_TRANSFER_NO_DEVICE){
+        // The board has gone, so there is nothing to restart, and its alt
+        // setting must not be touched (see stop_streaming()).
+        iso_thread_shutdown_requested = true;
+    }
     if(!iso_thread_shutdown_requested && iso6_resync_wanted){
-        hold_for_resync();
+        hold_for_resync(transfer);
     } else if(!iso_thread_shutdown_requested){
         int error = libusb_submit_transfer(transfer);
         if(error){
@@ -1108,10 +1115,22 @@ void usbCallHandler::note_if_stream_ended(){
 // Restarting iso6's transfers together: each one is held as it comes back
 // instead of resubmitted, and once every one is back (about half a second,
 // as each covers frames already scheduled) the ingest thread is told to
-// start the alignment afresh, after every packet already queued, and they
-// are all submitted again in the order a new stream submits them, so the
-// endpoints start within a frame or two of each other as they do at a
-// stream's start.
+// start afresh, after every packet already queued, the streaming alt setting
+// is deselected and selected again, and they are all submitted again in the
+// order a new stream submits them, so the endpoints start within a frame or
+// two of each other as they do at a stream's start.
+//
+// Selecting the alt setting again is what makes it a new stream for
+// everything between here and the board.  Resubmitting the transfers alone
+// leaves the endpoints running, and whatever has put them out of step can be
+// kept there: a VM's redirected USB device queues each endpoint's packets by
+// itself, and after its emulated controller skipped two seconds the queues
+// held different numbers of them.  Measured in a Windows 10 VM (QEMU,
+// usb-redir), four restarts in a row left the endpoints within two frames of
+// where they found them, 13 apart in an order realign_iso6() doesn't search,
+// and one release's QA restarted 69 times without recovering.  The board
+// keeps its mode, gain and generators across it, and numbers its frames from
+// 0 again.
 //
 // A held transfer stays counted as armed.  The stream counts as ended when
 // iso_thread_shutdown_remaining_transfers reaches zero, and these callbacks
@@ -1123,21 +1142,29 @@ void usbCallHandler::note_if_stream_ended(){
 // transfers that were still in flight (an access violation on 32-bit
 // Windows 10).  If the stream is torn down while transfers are held,
 // rearm_or_retire() retires them.
-void usbCallHandler::hold_for_resync(){
+void usbCallHandler::hold_for_resync(struct libusb_transfer *transfer){
+    if(transfer->endpoint == meta_pipeID) iso6_metas_stopped = std::chrono::steady_clock::now();
     if(++iso6_resync_held < total_inflight_transfers()) return;
     iso6_resync_held = 0;
     iso6_resync_wanted = false;
     queue_ingest(4, 0, nullptr, 0);
     int submitted = 0;
-    const int error = submit_iso_transfers(&submitted);
+    int error = libusb_set_interface_alt_setting(handle, claimed_iface, 0);
+    if(!error) error = libusb_set_interface_alt_setting(handle, claimed_iface, rate_tier + 1);
+    if(!error) error = submit_iso_transfers(&submitted);
     iso_thread_shutdown_remaining_transfers = submitted;
     if(error){
-        LIBRADOR_LOG(LOG_WARNING, "iso6: restarting the transfers failed after %d of %d; stopping the stream\n",
-            submitted, total_inflight_transfers());
+        LIBRADOR_LOG(LOG_WARNING, "iso6: restarting the transfers failed after %d of %d (%s); stopping the stream\n",
+            submitted, total_inflight_transfers(), libusb_error_name(error));
         iso_thread_shutdown_requested = true;
         return;
     }
-    LIBRADOR_LOG(LOG_DEBUG, "iso6: restarted all %d transfers together\n", submitted);
+    // The board's new numbering can't show the frames that passed since the
+    // last meta, one a millisecond, so they are counted here.  An endpoint two
+    // seconds behind keeps the others waiting that long.
+    const auto missed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - iso6_metas_stopped).count();
+    frames_dropped += (uint64_t)missed;
+    LIBRADOR_LOG(LOG_DEBUG, "iso6: restarted all %d transfers together, %lld ms after the last meta\n", submitted, (long long)missed);
 }
 
 // A transfer that fails (status other than COMPLETED) still
