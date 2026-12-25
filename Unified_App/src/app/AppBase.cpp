@@ -25,6 +25,7 @@
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#include "app/PartialRedraw.h"
 #endif
 
 #ifndef __ANDROID__
@@ -362,6 +363,9 @@ void AppBase::Run()
     double busy_ms = 0;    // what a frame costs this machine, smoothed
     const bool paced = m_smoke_frames == 0 && !m_qa_run && !SDL_getenv("LABRADOR_PERF_UNPACED");
     FrameCache cache;
+    PartialRedraw partial;
+    partial.window = m_window;
+    const bool use_partial = !partial.mode.empty() && partial.init();
     const bool cached = paced && !SDL_getenv("LABRADOR_PERF_NOCACHE");
     while (!m_done)
     {
@@ -379,7 +383,7 @@ void AppBase::Run()
             ImGui_ImplSDL3_ProcessEvent(&event);
             settle_frames = 3;
             if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
-                cache.invalidate(); // uncovered, resized, moved to another screen
+                cache.invalidate(), partial.invalidate(); // uncovered, resized, moved to another screen
             if (event.type == SDL_EVENT_QUIT)
                 m_done = true;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
@@ -448,7 +452,9 @@ void AppBase::Run()
             cache.invalidate();
         const bool changed = !compare
             || cache.changed(ImGui::GetDrawData(), display_w, display_h, bg);
-        if (changed)
+        if (use_partial)
+            partial.draw(ImGui::GetDrawData(), display_w, display_h, bg);
+        else if (changed)
         {
             glClearColor(bg.x, bg.y, bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
