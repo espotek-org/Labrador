@@ -1208,7 +1208,11 @@ static bool udc_reqvend(void){
 			tiny_dma_delayed_rebuild();
 			return 1;
 		case 0xa3: //PSU voltage control
-			TC_PSU.CCA = 0;
+			//Labrador: only the target changes, and the loop (TC_PSU_OVF,
+			//tiny_timer.c) walks the duty cycle to it from where it is.
+			//Each request used to zero the duty first, so the output fell
+			//to its 4.5 V minimum and took about 11 ms to climb back, even
+			//for the voltage it already had.
 			PSU_target = udd_g_ctrlreq.req.wValue;
 			return 1;
 		case 0xa4: //Triple mode
