@@ -196,7 +196,9 @@ public:
             case State::Probe: {
                 probe_sent_ = Clock::now();
                 if (!play_(PROBE_HZ, cfg_.gen_amplitude_v)) { fail_sweep_(); return; }
-                window_start_ = tone_count_;
+                // From a little before the tone, so that the window starts in the silence even
+                // when samples arrive at once.
+                window_start_ = tone_count_ - (uint64_t)std::llround(PROBE_LEAD_S * rate_);
                 window_size_ = (int)std::lround(PROBE_WAIT_S * rate_);
                 state_ = State::WaitProbe;
             } continue;
@@ -320,6 +322,7 @@ private:
     static constexpr double PROBE_HZ = 1000;
     // Longer than samples take to arrive: librador keeps about half a second of transfers queued.
     static constexpr double PROBE_WAIT_S = 0.5;
+    static constexpr double PROBE_LEAD_S = 0.01;   // the silence kept in front of the probe
     static constexpr double PROBE_BLOCK_S = 0.001; // a period of the probe: how finely its start is found
     static constexpr double MARGIN_S = 0.005;      // for that, and for the two clocks drifting apart
 
@@ -367,12 +370,12 @@ private:
     }
 
     // ===== hardware/flow helpers =====
-    // Plays a sine and notes the frequency it really has and how many samples had arrived.
+    // Plays a sine and notes how many samples had arrived before it and the frequency it really has.
     bool play_(double f, double amplitude_v) {
         double v_min, v_max;
-        return librador_send_sin_wave(cfg_.gen_channel, f, amplitude_v, cfg_.gen_offset_v) == 0 &&
-            librador_get_signal_gen_output(cfg_.gen_channel, &tone_hz_, &v_min, &v_max) == 0 &&
-            librador_get_analog_sample_count(cfg_.ch_input, &tone_count_) == 0;
+        return librador_get_analog_sample_count(cfg_.ch_input, &tone_count_) == 0 &&
+            librador_send_sin_wave(cfg_.gen_channel, f, amplitude_v, cfg_.gen_offset_v) == 0 &&
+            librador_get_signal_gen_output(cfg_.gen_channel, &tone_hz_, &v_min, &v_max) == 0;
     }
     // Whether the window's samples are in the buffers. A stream that started again counts from
     // sample 0, so its timing is measured again.
@@ -407,7 +410,7 @@ private:
         int start = 0;
         while (level(start) < full / 2) start += block;
         probe_start_ = window_start_ + start;
-        delay_s_ = start / rate_;
+        delay_s_ = start / rate_ - PROBE_LEAD_S;
         return true;
     }
     // Nothing to measure (no samples, or no stimulus on the reference input): gaps from here on.

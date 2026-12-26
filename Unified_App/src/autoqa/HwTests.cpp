@@ -36,7 +36,8 @@ using Wave = SignalSpec::Wave;
 
 constexpr double SETTLE_S = 0.5;          // after configuring the generators and scope
 constexpr size_t CSV_KEEP_ROWS = 5000;    // rows saved per CSV artifact
-constexpr double NETWORK_SWEEP_TIMEOUT_S = 30; // two points take well under a second
+constexpr double NETWORK_SWEEP_TIMEOUT_S = 30; // two points take about a second and a half
+constexpr double NETWORK_FIT_S = 0.02;         // of samples after a sweep, and four periods more
 // A soak judges the running stream one window at a time. A level asks for a number of clean
 // windows; a window that is not clean is an interruption.
 constexpr double SOAK_WINDOW_S = 60;
@@ -1141,8 +1142,13 @@ void Suite::sweep(TestContext& ctx, double f)
 // generator to both inputs, so the network's output is the other generator, already playing
 // the frequency the sweep ends on at half the stimulus's swing. The sweep has two points, the
 // first two octaves below: a second point measured on samples from before the tone changed
-// finds the first point's tone on the reference input and reads a wrong gain. The two
-// generators start at unrelated moments, so the phase between them is recorded, not judged.
+// finds the first point's tone on the reference input and reads a wrong gain.
+// Both generators play on after the sweep, so the point is judged against sines fitted to the
+// samples that follow it: the same signals, crosstalk included, by other arithmetic. That holds
+// at every frequency, and for the phase, which depends on when the generators started. The
+// ratio of the swings is judged too, up to MAX_SHAPE_FREQUENCY_HZ: above that the crosstalk
+// between the channels, which grows with frequency (at 44527 Hz CH2 reads 18 % of SG1 alone and
+// CH1 5 % of SG2 alone), moves the gain by more than the limit.
 // The firmware sets its DMA up again when a generator's buffer changes length (udc.c, 0xa1 and
 // 0xa2), which can tear the frame in progress. The analyser measures well after that, so the
 // sweep may lose one frame for each such change and no other.
@@ -1194,10 +1200,32 @@ void Suite::network(TestContext& ctx, double f)
         if (rc != 0)
             ctx.fail(label + "librador_get_signal_gen_output returned " + std::to_string(rc));
         const double expected = 20 * std::log10((out.v_max - out.v_min) / (stimulus.v_max - stimulus.v_min));
-        ctx.measure(label + "gain at " + num(f) + " Hz", "dB", analyser.mag_dB().at(1), expected,
-                    expected - tol::NETWORK_GAIN_DB, expected + tol::NETWORK_GAIN_DB);
-        ctx.measure(label + "phase (not judged: the generators are not synchronised)", "rad",
-                    analyser.phase_rad().at(1));
+        const double gain = analyser.mag_dB().at(1);
+        const double phase = analyser.phase_rad().at(1);
+        if (f <= MAX_SHAPE_FREQUENCY_HZ)
+            ctx.measure(label + "gain at " + num(f) + " Hz, against the generators' swings", "dB", gain, expected,
+                        expected - tol::NETWORK_GAIN_DB, expected + tol::NETWORK_GAIN_DB);
+        else
+            ctx.measure(label + "gain at " + num(f) + " Hz (the generators' swings alone would give " + num(expected) +
+                            " dB)", "dB", gain);
+
+        const SampleWindow w = s.acquire(NETWORK_FIT_S + 4 / f);
+        ctx.measure(label + "USB frames lost or corrupt in the samples after the sweep", "",
+                    static_cast<double>(w.frames.dropped + w.frames.bad_checksum), 0, std::nullopt, 0);
+        // Time 0 at the window's middle, where the fitted phase is surest.
+        const auto fit = [&](const std::vector<double>& y) {
+            return fitWave(Wave::Sine, stimulus.frequency_hz, 0.001, y, w.sample_rate_hz,
+                           static_cast<double>(y.size() / 2));
+        };
+        const WaveFit reference = fit(ch == 1 ? w.ch1 : w.ch2);
+        const WaveFit output = fit(ch == 1 ? w.ch2 : w.ch1);
+        const double fitted_gain = 20 * std::log10(output.vpp() / reference.vpp());
+        const double fitted_phase = std::remainder(2 * M_PI * (output.phase - reference.phase), 2 * M_PI);
+        ctx.measure(label + "gain against the sines fitted to the samples after the sweep", "dB", gain, fitted_gain,
+                    fitted_gain - tol::NETWORK_FIT_GAIN_DB, fitted_gain + tol::NETWORK_FIT_GAIN_DB);
+        ctx.measure(label + "phase", "rad", phase);
+        ctx.measure(label + "phase less that of the fitted sines", "rad", std::remainder(phase - fitted_phase, 2 * M_PI),
+                    0, -tol::NETWORK_FIT_PHASE_RAD, tol::NETWORK_FIT_PHASE_RAD);
         ctx.measure(label + "sweep time (the button's estimate was " + num(analyser.EstimateSweepSeconds_UI(cfg)) + " s)",
                     "s", took);
         ctx.measure(label + "samples' way to the buffers, as the sweep timed it", "s", analyser.stream_delay_s());
