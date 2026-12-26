@@ -214,6 +214,20 @@ void DesktopFrontend::showSidePanelPage(int page)
     m_sidebar_visible = true;
 }
 
+void DesktopFrontend::showNetworkAnalyser(bool show)
+{
+    analysisToolsWidget.ToolsOn = show;
+    analysisToolsWidget.RequestedTab = show ? 1 : 0;
+    analysisToolsWidget.network = NetworkState();
+    if (show)
+    {
+        analysisToolsWidget.network.f_start = 1;
+        analysisToolsWidget.network.f_stop = NetworkAnalyser::MAX_HZ;
+        na_cfg.f_start = 1; // the plot takes its axis from here as it opens
+        na_cfg.f_stop = NetworkAnalyser::MAX_HZ;
+    }
+}
+
 // ---- Shortcuts (desktop-only; the shared set lives in handleShortcuts) ------
 
 void DesktopFrontend::handleDesktopShortcuts()

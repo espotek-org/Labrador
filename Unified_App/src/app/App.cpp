@@ -938,6 +938,12 @@ void App::showPinoutDiagram(bool show)
         m_active_frontend->showPinoutDiagram(show);
 }
 
+void App::showNetworkAnalyser(bool show)
+{
+    if (m_active_frontend)
+        m_active_frontend->showNetworkAnalyser(show);
+}
+
 void App::finishAutoQa(int exit_code)
 {
     m_exit_code = exit_code;

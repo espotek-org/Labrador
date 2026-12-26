@@ -83,6 +83,7 @@ struct Shot
     float font_scale;
     bool board;
     bool pinout = false; // Help > Pinout Diagram open over the layout
+    bool network = false; // the network analyser on, over its whole range
 
     std::string id() const
     {
@@ -90,8 +91,8 @@ struct Shot
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::string page_part = panel ? std::string(".") + PAGES[page] : std::string();
         std::transform(page_part.begin(), page_part.end(), page_part.begin(), ::tolower);
-        std::snprintf(text, sizeof text, "gui.%s_%dx%d.%s%s%s.text%d.%s", layout_name, width, height,
-                      THEMES[theme][0], page_part.c_str(), pinout ? ".pinout" : "",
+        std::snprintf(text, sizeof text, "gui.%s_%dx%d.%s%s%s%s.text%d.%s", layout_name, width, height,
+                      THEMES[theme][0], page_part.c_str(), pinout ? ".pinout" : "", network ? ".network" : "",
                       static_cast<int>(std::lround(font_scale * 100)), board ? "board" : "noboard");
         return text;
     }
@@ -100,9 +101,9 @@ struct Shot
     {
         char text[240];
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
-        std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s%s, text size %g, %s", layout_name,
+        std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s%s%s, text size %g, %s", layout_name,
                       width, height, THEMES[theme][1], panel ? ", " : "", panel ? (std::string(PAGES[page]) + " page").c_str() : "",
-                      pinout ? ", Pinout Diagram window open" : "", font_scale, board ? "board connected, generators looped back" : "USB disabled (no board)");
+                      pinout ? ", Pinout Diagram window open" : "", network ? ", network analyser on" : "", font_scale, board ? "board connected, generators looped back" : "USB disabled (no board)");
         return text;
     }
 
@@ -112,6 +113,11 @@ struct Shot
             return "The General help window in the middle of the app, with the pinout diagram unfolded in it: the "
                    "whole board as a faded photo on white, each square on its pin, all labels horizontal and "
                    "readable, no two pins with the same short name, and no label cut off by the window's edge or crossed by another pin's line.";
+        if (network)
+            return "The desktop layout with the side panel's Analysis page on its Network Analyser tab: the Frequency "
+                   "Range slider spans its whole track, labelled 1 Hz and 62.5 kHz with neither label cut off or "
+                   "overlapping, and the empty magnitude plot under the scope runs from 1 Hz to 62.5 kHz. No label is "
+                   "cut off and no widget overlaps another.";
         const std::string theme = THEMES[theme_index()][1];
         const std::string id = THEMES[theme_index()][0];
         const std::string style = id.rfind("classic", 0) == 0 ? "plain bordered panels"
@@ -185,6 +191,9 @@ static std::vector<Shot> shotMatrix()
     // Help > Pinout Diagram, on a dark and a light theme
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false, true});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 1, 0, 1.0f, false, true});
+    // the network analyser over its whole range, at normal and at the largest text
+    for (const float s : {1.0f, 1.45f})
+        shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 6, s, false, false, true});
     return shots;
 }
 
@@ -625,6 +634,7 @@ void AutoQa::shotFrame(App& app)
         app.setWindowSize(shot.width, shot.height);
         app.showSidePanelPage(shot.page);
         app.showPinoutDiagram(shot.pinout);
+        app.showNetworkAnalyser(shot.network);
         m_step = ShotStep::Settle;
         m_step_start = nowSeconds();
         m_step_frames = 0;
@@ -637,6 +647,7 @@ void AutoQa::shotFrame(App& app)
         // from the first frame after the layout switch.
         app.showSidePanelPage(shot.page);
         app.showPinoutDiagram(shot.pinout);
+        app.showNetworkAnalyser(shot.network);
         m_step_frames++;
         int w, h;
         app.windowPixelSize(&w, &h);

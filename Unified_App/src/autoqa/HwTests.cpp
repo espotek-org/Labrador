@@ -3,6 +3,7 @@
 #include "autoqa/Environment.h"
 #include "autoqa/Plot.h"
 #include "autoqa/Tolerances.h"
+#include "instruments/NetworkAnalyser.hpp"
 #include "platform/paths.h"
 #include "state/Board.h"
 
@@ -37,6 +38,8 @@ using Wave = SignalSpec::Wave;
 
 constexpr double SETTLE_S = 0.5;          // after configuring the generators and scope
 constexpr size_t CSV_KEEP_ROWS = 5000;    // rows saved per CSV artifact
+constexpr double NETWORK_SWEEP_TIMEOUT_S = 30; // two points take about a second and a half
+constexpr double NETWORK_FIT_S = 0.02;         // of samples after a sweep, and four periods more
 // A soak judges the running stream one window at a time. A level asks for a number of clean
 // windows; a window that is not clean is an interruption.
 constexpr double SOAK_WINDOW_S = 60;
@@ -831,6 +834,7 @@ class Suite
     void supply(TestContext& ctx, SupplyUse use);
     void gain(TestContext& ctx, double g, double hz);
     void sweep(TestContext& ctx, double f);
+    void network(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
     void modeFast(TestContext& ctx, double hz);
     void tierModes(TestContext& ctx, ScopeRateTier tier);
@@ -1306,6 +1310,100 @@ void Suite::sweep(TestContext& ctx, double f)
         checkWave(ctx, "CH" + std::to_string(ch), c, ch,
                   num(f) + " Hz sine on SG" + std::to_string(ch) + ", CH" + std::to_string(ch),
                   f <= MAX_SHAPE_FREQUENCY_HZ, f >= SWEEP_SHOWS_LOST_FRAMES_FROM_HZ);
+    }
+}
+
+// The app's network analyser on a network of known gain. The loopback has no path from one
+// generator to both inputs, so the network's output is the other generator, already playing
+// the frequency the sweep ends on at half the stimulus's swing. The sweep has two points, the
+// first two octaves below: a second point measured on samples from before the tone changed
+// finds the first point's tone on the reference input and reads a wrong gain.
+// Both generators play on after the sweep, so the point is judged against sines fitted to the
+// samples that follow it: the same signals, crosstalk included, by other arithmetic. That holds
+// at every frequency, and for the phase, which depends on when the generators started. The
+// ratio of the swings is judged too, up to MAX_SHAPE_FREQUENCY_HZ: above that the crosstalk
+// between the channels, which grows with frequency (at 44527 Hz CH2 reads 18 % of SG1 alone and
+// CH1 5 % of SG2 alone), moves the gain by more than the limit.
+// The firmware sets its DMA up again when a generator's buffer changes length (udc.c, 0xa1 and
+// 0xa2), which can tear the frame in progress. The analyser measures well after that, so the
+// sweep may lose one frame for each such change and no other.
+void Suite::network(TestContext& ctx, double f)
+{
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        const int other = 3 - ch;
+        const std::string label = "SG" + std::to_string(ch) + " as the stimulus: ";
+        NetworkAnalyser::Config cfg;
+        cfg.gen_channel = ch;
+        cfg.ch_input = ch;
+        cfg.ch_output = other;
+        cfg.f_start = f / 4;
+        cfg.f_stop = f;
+        cfg.points = 2;
+        const SignalSpec response = SignalSpec::periodic(Wave::Sine, f, cfg.gen_amplitude_v / 2, 0.5);
+        DeviceSession& s = session();
+        applyPsu(PSU_MIN_V);
+        const SignalOutput out = applySignal(other, response);
+        applySignal(ch, SignalSpec::periodic(Wave::Sine, 1000, 1, 0.5)); // the 512 samples the sweep starts with
+        s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+
+        const auto buffer_length = [](double hz) { return 2 * (static_cast<int>(std::min(1e6 / hz, 512.0)) / 2); };
+        const int length_changes = (buffer_length(cfg.f_start) != 512) +
+                                   (buffer_length(cfg.f_stop) != buffer_length(cfg.f_start));
+        const FrameStats before = FrameStats::now();
+        NetworkAnalyser analyser;
+        const auto start = std::chrono::steady_clock::now();
+        const auto elapsed = [start] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        };
+        analyser.StartSweep(cfg);
+        while (!analyser.done())
+        {
+            analyser.Tick();
+            if (elapsed() > NETWORK_SWEEP_TIMEOUT_S)
+                ctx.fail(label + "the sweep did not finish in " + num(NETWORK_SWEEP_TIMEOUT_S) + " s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // the app ticks once a display frame
+        }
+        const double took = elapsed();
+        const FrameStats lost = FrameStats::now().since(before);
+        ctx.measure(label + "USB frames lost or corrupt during the sweep (the generator's buffer changed length " +
+                        std::to_string(length_changes) + " times)", "",
+                    static_cast<double>(lost.dropped + lost.bad_checksum), 0, std::nullopt, length_changes);
+
+        SignalOutput stimulus;
+        const int rc = librador_get_signal_gen_output(ch, &stimulus.frequency_hz, &stimulus.v_min, &stimulus.v_max);
+        if (rc != 0)
+            ctx.fail(label + "librador_get_signal_gen_output returned " + std::to_string(rc));
+        const double expected = 20 * std::log10((out.v_max - out.v_min) / (stimulus.v_max - stimulus.v_min));
+        const double gain = analyser.mag_dB().at(1);
+        const double phase = analyser.phase_rad().at(1);
+        if (f <= MAX_SHAPE_FREQUENCY_HZ)
+            ctx.measure(label + "gain at " + num(f) + " Hz, against the generators' swings", "dB", gain, expected,
+                        expected - tol::NETWORK_GAIN_DB, expected + tol::NETWORK_GAIN_DB);
+        else
+            ctx.measure(label + "gain at " + num(f) + " Hz (the generators' swings alone would give " + num(expected) +
+                            " dB)", "dB", gain);
+
+        const SampleWindow w = s.acquire(NETWORK_FIT_S + 4 / f);
+        ctx.measure(label + "USB frames lost or corrupt in the samples after the sweep", "",
+                    static_cast<double>(w.frames.dropped + w.frames.bad_checksum), 0, std::nullopt, 0);
+        // Time 0 at the window's middle, where the fitted phase is surest.
+        const auto fit = [&](const std::vector<double>& y) {
+            return fitWave(Wave::Sine, stimulus.frequency_hz, 0.001, y, w.sample_rate_hz,
+                           static_cast<double>(y.size() / 2));
+        };
+        const WaveFit reference = fit(ch == 1 ? w.ch1 : w.ch2);
+        const WaveFit output = fit(ch == 1 ? w.ch2 : w.ch1);
+        const double fitted_gain = 20 * std::log10(output.vpp() / reference.vpp());
+        const double fitted_phase = std::remainder(2 * M_PI * (output.phase - reference.phase), 2 * M_PI);
+        ctx.measure(label + "gain against the sines fitted to the samples after the sweep", "dB", gain, fitted_gain,
+                    fitted_gain - tol::NETWORK_FIT_GAIN_DB, fitted_gain + tol::NETWORK_FIT_GAIN_DB);
+        ctx.measure(label + "phase", "rad", phase);
+        ctx.measure(label + "phase less that of the fitted sines", "rad", std::remainder(phase - fitted_phase, 2 * M_PI),
+                    0, -tol::NETWORK_FIT_PHASE_RAD, tol::NETWORK_FIT_PHASE_RAD);
+        ctx.measure(label + "sweep time (the button's estimate was " + num(analyser.EstimateSweepSeconds_UI(cfg)) + " s)",
+                    "s", took);
+        ctx.measure(label + "samples' way to the buffers, as the sweep timed it", "s", analyser.stream_delay_s());
     }
 }
 
@@ -2335,6 +2433,12 @@ std::vector<HwTest> Suite::catalogue(Level level)
     {
         add("hw.sweep.f" + idNum(f) + "hz", "Frequency sweep: " + num(f) + " Hz sine on each generator in turn, frequency, levels and shape",
             both, [f](Suite& s, TestContext& c) { s.sweep(c, f); });
+    }
+    for (const double f : {113.0, ODD_HZ, BASE_HZ, 5477.0, 10477.0, 19433.0, 44527.0, 62500.0})
+    {
+        add("hw.network.f" + idNum(f) + "hz",
+            "Network analyser: the gain it reads at " + num(f) + " Hz, with the other generator as a network of known gain",
+            both, [f](Suite& s, TestContext& c) { s.network(c, f); });
     }
     add("hw.mode.scope1", "Scope mode scope1 (CH1 only, 375 kS/s at the default tier) with a 2237 Hz sine", sg1,
         [](Suite& s, TestContext& c) { s.modeScope1(c, BASE_HZ); });

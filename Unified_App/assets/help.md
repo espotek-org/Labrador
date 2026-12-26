@@ -188,13 +188,13 @@ chmod +x package_mac.sh
 
 #### Network Analyser
 
-- **Acquire**: Commence frequency sweep.
+- **Acquire**: Commence frequency sweep. It starts with a second of silence and a test tone, to time the board's samples. If the reference channel does not see the tone, the plot stays empty: check that the stimulus generator is wired to it.
 - **Auto Fit**: Automatically set the plot scale to best show the data.
 - **Phase**: Display the phase plot.
 - **Stimulus Generator**: Signal Generator that is the input for the network.
 - **Reference (Input) Channel**: Oscilloscope channel reading the network input.
 - **Reference (Output) Channel**: Oscilloscope channel reading the network output.
-- **Frequency Range**: Select range for frequency sweep.
+- **Frequency Range**: Select range for frequency sweep, from 1 Hz to 62.5 kHz. The two channels pick up some of each other's signal, more of it the higher the frequency (on one board at 44.5 kHz, OSC2 read 18% of SG1 and OSC1 read 5% of SG2), so an output much weaker than the input reads too high there. SG2 as the stimulus with OSC2 as the reference picks up the least.
 - **Advanced Options**:
   - **Vertical Units**: Scale used to display frequency response magntiude.
     - **dB**: Displays the frequency response magnitude using a logarithmic decibel scale (20 log10). Highlights relative gain and attenuation more clearly.
