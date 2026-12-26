@@ -6,6 +6,8 @@
 //#include <stdio.h>
 #include <cstring>
 #include <algorithm>
+#include <fstream>
+#include <string>
 
 #include <math.h>
 #include "logging_internal.h"
@@ -1374,9 +1376,40 @@ void usbCallHandler::initiateFirmwareFlash()
     ctx = nullptr;
 }
 
+// The USB controller of a Chromebook's Linux environment is emulated by
+// crosvm, the virtual machine ChromeOS runs Linux in, which gives it the PCI
+// identity of a Fresco Logic FL1400 (an early USB 3.0 card; what librador does
+// differently here is harmless on a real one).  ChromeOS has two kinds of
+// Linux environment, and this is the same in both, unlike
+// /dev/.cros_milestone.
+bool usb_is_crosvm(){
+#if defined(__linux__) && !defined(__ANDROID__)
+    static const bool crosvm = []{
+        // A controller that is not a PCI device (a Raspberry Pi's, for one)
+        // has no such files, and the strings stay empty.
+        std::string vendor, device;
+        std::ifstream("/sys/bus/usb/devices/usb1/../vendor") >> vendor;
+        std::ifstream("/sys/bus/usb/devices/usb1/../device") >> device;
+        return vendor == "0x1b73" && device == "0x1400";
+    }();
+    return crosvm;
+#else
+    return false;
+#endif
+}
+
 //Initialise libusb
 int usbCallHandler::init_libusb(){
-    if(ctx){
+    // libusb lists the devices there are when its context is made and then
+    // goes by the kernel's events.  None reach the container a Chromebook
+    // keeps its Linux programs in, so there a board shared after that is never
+    // listed, nor is the bootloader a firmware update waits for.  While no
+    // board is open, every look for one therefore starts from a new context.
+    const bool look_again = ctx && !handle && usb_is_crosvm();
+    if(look_again){
+        libusb_exit(ctx);
+        ctx = nullptr;
+    } else if(ctx){
         // Called every device poll on desktop — stay quiet when already up
         return 1;
     } else LIBRADOR_LOG(LOG_DEBUG, "libusb context is null\n");
@@ -1404,7 +1437,7 @@ int usbCallHandler::init_libusb(){
         LIBRADOR_LOG(LOG_WARNING, "libusb_init FAILED\n");
         return -1;
     } else {
-        LIBRADOR_LOG(LOG_DEBUG, "Libusb context initialised\n");
+        if(!look_again) LIBRADOR_LOG(LOG_DEBUG, "Libusb context initialised\n");
         return 0;
     }
 }
@@ -1485,12 +1518,22 @@ int usbCallHandler::resolve_transport(){
         // is validated on-device.
         t = LABRADOR_TRANSPORT_ISO1;
 #else
-        // Windows (64- and 32-bit) and Linux/Pi: iso6.  Cross-endpoint
-        // arrival order stopped mattering when frames became per-endpoint
-        // queues assembled in lockstep and validated against the meta
-        // stream's seq+checksum (the ordering problem that once forced the
-        // Qt app onto libusbK.dll on Windows).
-        t = LABRADOR_TRANSPORT_ISO6;
+        // A Chromebook: bulk.  crosvm hands every iso packet to the guest as
+        // an event of its own, 7000 a second for iso6, and when the guest
+        // falls behind and its event ring fills, crosvm stops the whole USB
+        // controller until the Linux environment is restarted (ChromeOS 144
+        // within seconds, ChromeOS 162 once the CPU was busy; 2026-12-26).
+        // Some versions carry no iso at all.
+        if(usb_is_crosvm()){
+            t = LABRADOR_TRANSPORT_BULK;
+        } else {
+            // Windows (64- and 32-bit) and Linux/Pi: iso6.  Cross-endpoint
+            // arrival order stopped mattering when frames became per-endpoint
+            // queues assembled in lockstep and validated against the meta
+            // stream's seq+checksum (the ordering problem that once forced the
+            // Qt app onto libusbK.dll on Windows).
+            t = LABRADOR_TRANSPORT_ISO6;
+        }
 #endif
     }
 #if defined(__APPLE__) && !defined(LIBRADOR_MACOS_ALLOW_ISO)
@@ -3237,9 +3280,12 @@ int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     // also covers the moment between the device being listed and udev letting
     // this user open it (desktop_bootloader_openable); a bootloader that is
     // listed but never becomes openable still goes on to the erase, which
-    // then reports that it could not reach it.
+    // then reports that it could not reach it.  A Chromebook asks its user
+    // before Linux gets the bootloader, a device it has not seen before, so
+    // there the wait is for a person: two minutes.
+    const int appear_attempts = usb_is_crosvm() ? 1200 : 200;
     bool bootloader = false;
-    for(int attempt = 0; attempt < 200; attempt++){
+    for(int attempt = 0; attempt < appear_attempts; attempt++){
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(desktop_device_present(&bootloader) && bootloader && desktop_bootloader_openable())
             break;
@@ -3288,7 +3334,7 @@ int usbCallHandler::desktop_flash_firmware(const char* hex_path){
     // VM's USB passthrough the re-enumeration took longer than the 5 s this
     // used to allow, and the connect below then read the bootloader's answer
     // to the version request ("0xfe5b variant 91") and failed the update.
-    for(int attempt = 0; attempt < 200; attempt++){
+    for(int attempt = 0; attempt < appear_attempts; attempt++){
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(!desktop_device_present(&bootloader))
             continue;

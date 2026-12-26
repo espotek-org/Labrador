@@ -536,6 +536,9 @@ void App::drawFirmwarePopup()
                 "Flashing firmware %hu.%hhu\xe2\x80\xa6 this takes a few seconds.",
                 constants::DESIRED_FW_VERSION, constants::DESIRED_FW_VARIANT);
             ImGui::TextColored(ImVec4(1, 0, 0, 1), "Do not unplug the board.");
+            if (librador_on_chromebook())
+                ImGui::TextWrapped("When ChromeOS asks about a new USB device, choose "
+                                   "\"Connect to Linux\". The update waits for it.");
         }
         else if (m_flash_finished)
         {

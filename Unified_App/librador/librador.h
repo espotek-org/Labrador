@@ -26,8 +26,8 @@ JNIEXPORT void JNICALL Java_com_EspoTek_Labrador_MainActivity_nativeInitiateFirm
 #endif // PLATFORM_ANDROID
 
 // transport_type: one of the LABRADOR_TRANSPORT_* values (usbcallhandler.h).
-// AUTO resolves at connect time to the platform default: macOS bulk, 64-bit
-// Windows iso6, 32-bit Windows / Linux (all) / Android iso1.  On macOS the
+// AUTO resolves at connect time to the platform default: macOS and Linux on a
+// Chromebook bulk, Windows and other Linux iso6, Android iso1.  On macOS the
 // iso transports are coerced to bulk unless built with
 // LIBRADOR_MACOS_ALLOW_ISO: opening a full-speed iso pipe kernel-panics
 // macOS Tahoe (IOUSBHostFamily NULL-dereference in getEndpointMult).
@@ -257,6 +257,9 @@ LIBRADORSHARED_EXPORT char * librador_get_i2c_string();
 LIBRADORSHARED_EXPORT int librador_init_libusb();
 LIBRADORSHARED_EXPORT bool librador_iso_thread_is_active();
 LIBRADORSHARED_EXPORT bool librador_is_connected();
+// Whether this is the Linux environment of a Chromebook.  ChromeOS asks its user
+// before Linux gets a USB device it has not seen, a board's bootloader included.
+LIBRADORSHARED_EXPORT bool librador_on_chromebook();
 
 // Jump to bootloader in preparation for a flash (fires the platform's
 // connect/disconnect machinery; Android continues via USB attach events).
