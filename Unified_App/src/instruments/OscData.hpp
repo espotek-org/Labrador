@@ -56,8 +56,30 @@ public:
 	}
 	// Sets the data vector for plotting, this is exactly what is plotted: the
 	// samples librador_update_view put on the time axis, live or paused.
+	void SetSimMode(bool on) { sim_mode = on; }
 	void SetData()
 	{
+		if (sim_mode)
+		{
+			// Deterministic moving 2-ch test signal for LABRADOR_PERF_SCENE=sim
+			// (10k points/ch => ~80k vertices across CH1+CH2, exercising 16-bit
+			// ImDrawIdx VtxOffset splitting and partial redraw without a board).
+			constexpr size_t N = 10000;
+			const double t0 = time_min, dt = (time_max > time_min) ? (time_max - time_min) / (double)(N - 1) : 1e-6;
+			const double phase = (sim_frame++) * 0.17;
+			time.resize(N);
+			data.resize(N);
+			for (size_t i = 0; i < N; i++)
+			{
+				const double u = (double)i / (double)(N - 1);
+				time[i] = t0 + (double)i * dt;
+				const double a = 2.0 * 3.14159265358979323846 * (4.0 * u) + phase;
+				data[i] = (channel == 1) ? (1.5 + 1.1 * std::sin(a))
+				                         : (std::sin(a * 1.5) >= 0.0 ? 2.4 : 0.6);
+			}
+			time_step = dt;
+			return;
+		}
 		const double sample_rate_hz = CalculateSampleRate();
 		if (time_window <= 0
 		    || librador_get_view_analog(channel, time_min, time_max, sample_rate_hz, &time, &data) != 0)
@@ -793,6 +815,8 @@ private:
 		double p_w = (v * v) / std::max(R_ohm, eps);           // P = V^2 / R
 		return 10.0 * std::log10(std::max(p_w, eps) / 1e-3); // re 1 mW
 	}
+	bool sim_mode = false;
+	unsigned int sim_frame = 0;
 };
 
 

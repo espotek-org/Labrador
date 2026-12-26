@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -189,6 +190,12 @@ bool App::rateBetaPopupPending() const
 bool App::animating() const
 {
     if (qaRun() || smokeRun() || m_auto_qa != nullptr || m_flashing || m_recovering)
+        return true;
+    static const bool sim_scene = [] {
+        const char* s = SDL_getenv("LABRADOR_PERF_SCENE");
+        return s && std::strstr(s, "sim") != nullptr;
+    }();
+    if (sim_scene && m_state && !m_state->paused())
         return true;
     return connected && m_state && !m_state->paused();
 }

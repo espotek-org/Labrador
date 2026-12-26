@@ -104,6 +104,8 @@ class AppBase
     ID3D11RenderTargetView* m_rtv = nullptr;
     int m_dx_w = 0;
     int m_dx_h = 0;
+    int m_dx_max_dim = 16384;
+    unsigned int m_dx_fl = 0;
     unsigned int m_swap_interval = 1;
 #else
     SDL_GLContext m_gl_context = nullptr;

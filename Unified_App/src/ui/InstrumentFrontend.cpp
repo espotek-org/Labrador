@@ -105,6 +105,7 @@ void InstrumentFrontend::startUp(App& app)
             else if (it == "uart") for (auto& u : state.decode.uart) { u.on = true; u.baud_idx = 5; }
             else if (it == "i2c") state.decode.i2c = true;
             else if (it == "math") OSCWidget.MathControls1.Text = "osc1+osc2";
+            else if (it == "sim") { OSC1Data.SetSimMode(true); OSC2Data.SetSimMode(true); }
             else if (it == "measure") state.scope.signal_properties = true;
             else if (it == "xy") state.scope.xy = true;
             else if (it == "eye") state.scope.eye = true;

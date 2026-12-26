@@ -49,9 +49,13 @@
 // DirectX
 #include <stdio.h>
 #include <d3d11.h>
+#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
+#include "app/imgui_dx11_shaders.h"
+#else
 #include <d3dcompiler.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "d3dcompiler") // Automatically link with d3dcompiler.lib as we are using D3DCompile() below.
+#endif
 #endif
 
 // Clang/GCC warnings with -Weverything
@@ -146,11 +150,16 @@ static void ImGui_ImplDX11_SetupRenderState(const ImDrawData* draw_data, ID3D11D
     device_ctx->VSSetShader(bd->pVertexShader, nullptr, 0);
     device_ctx->VSSetConstantBuffers(0, 1, &bd->pVertexConstantBuffer);
     device_ctx->PSSetShader(bd->pPixelShader, nullptr, 0);
+    const D3D_FEATURE_LEVEL fl = bd->pd3dDevice->GetFeatureLevel();
     device_ctx->PSSetSamplers(0, 1, &bd->pTexSamplerLinear);
-    device_ctx->GSSetShader(nullptr, nullptr, 0);
-    device_ctx->HSSetShader(nullptr, nullptr, 0); // In theory we should backup and restore this as well.. very infrequently used..
-    device_ctx->DSSetShader(nullptr, nullptr, 0); // In theory we should backup and restore this as well.. very infrequently used..
-    device_ctx->CSSetShader(nullptr, nullptr, 0); // In theory we should backup and restore this as well.. very infrequently used..
+    if (fl >= D3D_FEATURE_LEVEL_10_0)
+        device_ctx->GSSetShader(nullptr, nullptr, 0);
+    if (fl >= D3D_FEATURE_LEVEL_11_0)
+    {
+        device_ctx->HSSetShader(nullptr, nullptr, 0);
+        device_ctx->DSSetShader(nullptr, nullptr, 0);
+        device_ctx->CSSetShader(nullptr, nullptr, 0);
+    }
 
     // Setup render state
     const float blend_factor[4] = { 0.f, 0.f, 0.f, 0.f };
@@ -258,8 +267,12 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
     old.PSInstancesCount = old.VSInstancesCount = old.GSInstancesCount = 256;
     device->PSGetShader(&old.PS, old.PSInstances, &old.PSInstancesCount);
     device->VSGetShader(&old.VS, old.VSInstances, &old.VSInstancesCount);
+    const D3D_FEATURE_LEVEL fl = bd->pd3dDevice->GetFeatureLevel();
     device->VSGetConstantBuffers(0, 1, &old.VSConstantBuffer);
-    device->GSGetShader(&old.GS, old.GSInstances, &old.GSInstancesCount);
+    if (fl >= D3D_FEATURE_LEVEL_10_0)
+        device->GSGetShader(&old.GS, old.GSInstances, &old.GSInstancesCount);
+    else
+        old.GSInstancesCount = 0;
 
     device->IAGetPrimitiveTopology(&old.PrimitiveTopology);
     device->IAGetIndexBuffer(&old.IndexBuffer, &old.IndexBufferFormat, &old.IndexBufferOffset);
@@ -311,10 +324,16 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
                 const D3D11_RECT r = { (LONG)clip_min.x, (LONG)clip_min.y, (LONG)clip_max.x, (LONG)clip_max.y };
                 device->RSSetScissorRects(1, &r);
 
-                // Bind texture, Draw
+                // Bind texture, Draw (chunk at D3D_FL9_1_IA_PRIMITIVE_MAX_COUNT = 65535 triangles on FL 9_1)
                 ID3D11ShaderResourceView* texture_srv = (ID3D11ShaderResourceView*)pcmd->GetTexID();
                 device->PSSetShaderResources(0, 1, &texture_srv);
-                device->DrawIndexed(pcmd->ElemCount, pcmd->IdxOffset + global_idx_offset, pcmd->VtxOffset + global_vtx_offset);
+                const unsigned int max_idx = (fl == D3D_FEATURE_LEVEL_9_1) ? (65535u * 3u) : 0xFFFFFFFFu;
+                for (unsigned int done = 0; done < pcmd->ElemCount; )
+                {
+                    const unsigned int chunk = (pcmd->ElemCount - done > max_idx) ? max_idx : (pcmd->ElemCount - done);
+                    device->DrawIndexed(chunk, pcmd->IdxOffset + global_idx_offset + done, pcmd->VtxOffset + global_vtx_offset);
+                    done += chunk;
+                }
             }
         }
         global_idx_offset += draw_list->IdxBuffer.Size;
@@ -334,7 +353,10 @@ void ImGui_ImplDX11_RenderDrawData(ImDrawData* draw_data)
     for (UINT i = 0; i < old.PSInstancesCount; i++) if (old.PSInstances[i]) old.PSInstances[i]->Release();
     device->VSSetShader(old.VS, old.VSInstances, old.VSInstancesCount); if (old.VS) old.VS->Release();
     device->VSSetConstantBuffers(0, 1, &old.VSConstantBuffer); if (old.VSConstantBuffer) old.VSConstantBuffer->Release();
-    device->GSSetShader(old.GS, old.GSInstances, old.GSInstancesCount); if (old.GS) old.GS->Release();
+    if (fl >= D3D_FEATURE_LEVEL_10_0)
+    {
+        device->GSSetShader(old.GS, old.GSInstances, old.GSInstancesCount); if (old.GS) old.GS->Release();
+    }
     for (UINT i = 0; i < old.VSInstancesCount; i++) if (old.VSInstances[i]) old.VSInstances[i]->Release();
     device->IASetPrimitiveTopology(old.PrimitiveTopology);
     device->IASetIndexBuffer(old.IndexBuffer, old.IndexBufferFormat, old.IndexBufferOffset); if (old.IndexBuffer) old.IndexBuffer->Release();
@@ -386,8 +408,15 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         subResource.pSysMem = pixels;
         subResource.SysMemPitch = desc.Width * 4;
         subResource.SysMemSlicePitch = 0;
-        bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &backend_tex->pTexture);
-        IM_ASSERT(backend_tex->pTexture != nullptr && "Backend failed to create texture!");
+        HRESULT tex_hr = bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &backend_tex->pTexture);
+        IM_ASSERT(SUCCEEDED(tex_hr) && backend_tex->pTexture != nullptr && "Backend failed to create texture!");
+        if (FAILED(tex_hr) || !backend_tex->pTexture)
+        {
+            fprintf(stderr, "ImGui_ImplDX11_UpdateTexture: CreateTexture2D(%ux%u) failed (0x%08lX)\n",
+                desc.Width, desc.Height, (unsigned long)tex_hr);
+            IM_DELETE(backend_tex);
+            return;
+        }
 
         // Create texture view
         D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
@@ -396,8 +425,16 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvDesc.Texture2D.MipLevels = desc.MipLevels;
         srvDesc.Texture2D.MostDetailedMip = 0;
-        bd->pd3dDevice->CreateShaderResourceView(backend_tex->pTexture, &srvDesc, &backend_tex->pTextureView);
-        IM_ASSERT(backend_tex->pTextureView != nullptr && "Backend failed to create texture!");
+        HRESULT srv_hr = bd->pd3dDevice->CreateShaderResourceView(backend_tex->pTexture, &srvDesc, &backend_tex->pTextureView);
+        IM_ASSERT(SUCCEEDED(srv_hr) && backend_tex->pTextureView != nullptr && "Backend failed to create texture!");
+        if (FAILED(srv_hr) || !backend_tex->pTextureView)
+        {
+            fprintf(stderr, "ImGui_ImplDX11_UpdateTexture: CreateShaderResourceView failed (0x%08lX)\n",
+                (unsigned long)srv_hr);
+            backend_tex->pTexture->Release();
+            IM_DELETE(backend_tex);
+            return;
+        }
 
         // Store identifiers
         tex->SetTexID((ImTextureID)(intptr_t)backend_tex->pTextureView);
@@ -436,6 +473,12 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
 
     // Create the vertex shader
     {
+        const void* vs_code = nullptr;
+        size_t vs_size = 0;
+#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
+        vs_code = g_imgui_dx11_vs_blob;
+        vs_size = sizeof(g_imgui_dx11_vs_blob);
+#else
         static const char* vertexShader =
             "cbuffer vertexBuffer : register(b0) \
             {\
@@ -464,12 +507,17 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
               return output;\
             }";
 
-        ID3DBlob* vertexShaderBlob;
+        ID3DBlob* vertexShaderBlob = nullptr;
         if (FAILED(D3DCompile(vertexShader, strlen(vertexShader), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &vertexShaderBlob, nullptr)))
             return false; // NB: Pass ID3DBlob* pErrorBlob to D3DCompile() to get error showing in (const char*)pErrorBlob->GetBufferPointer(). Make sure to Release() the blob!
-        if (bd->pd3dDevice->CreateVertexShader(vertexShaderBlob->GetBufferPointer(), vertexShaderBlob->GetBufferSize(), nullptr, &bd->pVertexShader) != S_OK)
+        vs_code = vertexShaderBlob->GetBufferPointer();
+        vs_size = vertexShaderBlob->GetBufferSize();
+#endif
+        if (bd->pd3dDevice->CreateVertexShader(vs_code, vs_size, nullptr, &bd->pVertexShader) != S_OK)
         {
+#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
             vertexShaderBlob->Release();
+#endif
             return false;
         }
 
@@ -480,12 +528,16 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,   0, (UINT)offsetof(ImDrawVert, uv),  D3D11_INPUT_PER_VERTEX_DATA, 0 },
             { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)offsetof(ImDrawVert, col), D3D11_INPUT_PER_VERTEX_DATA, 0 },
         };
-        if (bd->pd3dDevice->CreateInputLayout(local_layout, 3, vertexShaderBlob->GetBufferPointer(), vertexShaderBlob->GetBufferSize(), &bd->pInputLayout) != S_OK)
+        if (bd->pd3dDevice->CreateInputLayout(local_layout, 3, vs_code, vs_size, &bd->pInputLayout) != S_OK)
         {
+#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
             vertexShaderBlob->Release();
+#endif
             return false;
         }
+#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
         vertexShaderBlob->Release();
+#endif
 
         // Create the constant buffer
         {
@@ -495,12 +547,17 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
             desc.MiscFlags = 0;
-            bd->pd3dDevice->CreateBuffer(&desc, nullptr, &bd->pVertexConstantBuffer);
+            if (FAILED(bd->pd3dDevice->CreateBuffer(&desc, nullptr, &bd->pVertexConstantBuffer)))
+                return false;
         }
     }
 
     // Create the pixel shader
     {
+#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
+        if (bd->pd3dDevice->CreatePixelShader(g_imgui_dx11_ps_blob, sizeof(g_imgui_dx11_ps_blob), nullptr, &bd->pPixelShader) != S_OK)
+            return false;
+#else
         static const char* pixelShader =
             "struct PS_INPUT\
             {\
@@ -517,7 +574,7 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             return out_col; \
             }";
 
-        ID3DBlob* pixelShaderBlob;
+        ID3DBlob* pixelShaderBlob = nullptr;
         if (FAILED(D3DCompile(pixelShader, strlen(pixelShader), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &pixelShaderBlob, nullptr)))
             return false; // NB: Pass ID3DBlob* pErrorBlob to D3DCompile() to get error showing in (const char*)pErrorBlob->GetBufferPointer(). Make sure to Release() the blob!
         if (bd->pd3dDevice->CreatePixelShader(pixelShaderBlob->GetBufferPointer(), pixelShaderBlob->GetBufferSize(), nullptr, &bd->pPixelShader) != S_OK)
@@ -526,6 +583,7 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             return false;
         }
         pixelShaderBlob->Release();
+#endif
     }
 
     // Create the blending setup
@@ -541,7 +599,8 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
         desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
         desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        bd->pd3dDevice->CreateBlendState(&desc, &bd->pBlendState);
+        if (FAILED(bd->pd3dDevice->CreateBlendState(&desc, &bd->pBlendState)))
+            return false;
     }
 
     // Create the rasterizer state
@@ -552,7 +611,8 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         desc.CullMode = D3D11_CULL_NONE;
         desc.ScissorEnable = true;
         desc.DepthClipEnable = true;
-        bd->pd3dDevice->CreateRasterizerState(&desc, &bd->pRasterizerState);
+        if (FAILED(bd->pd3dDevice->CreateRasterizerState(&desc, &bd->pRasterizerState)))
+            return false;
     }
 
     // Create depth-stencil State
@@ -566,11 +626,12 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         desc.FrontFace.StencilFailOp = desc.FrontFace.StencilDepthFailOp = desc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
         desc.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
         desc.BackFace = desc.FrontFace;
-        bd->pd3dDevice->CreateDepthStencilState(&desc, &bd->pDepthStencilState);
+        if (FAILED(bd->pd3dDevice->CreateDepthStencilState(&desc, &bd->pDepthStencilState)))
+            return false;
     }
 
-    // Create texture sampler
-    // (Bilinear sampling is required by default. Set 'io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines' or 'style.AntiAliasedLinesUseTex = false' to allow point/nearest sampling)
+    // Create texture sampler (MaxLOD = FLT_MAX required on Feature Level 9_1/9_2;
+    // textures have MipLevels = 1 so FLT_MAX behaves identically on every level).
     {
         D3D11_SAMPLER_DESC desc;
         ZeroMemory(&desc, sizeof(desc));
@@ -579,12 +640,15 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
         desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         desc.MipLODBias = 0.f;
-        desc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+        desc.MaxAnisotropy = 1;
+        desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
         desc.MinLOD = 0.f;
-        desc.MaxLOD = 0.f;
-        bd->pd3dDevice->CreateSamplerState(&desc, &bd->pTexSamplerLinear);
+        desc.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(bd->pd3dDevice->CreateSamplerState(&desc, &bd->pTexSamplerLinear)))
+            return false;
         desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
-        bd->pd3dDevice->CreateSamplerState(&desc, &bd->pTexSamplerNearest);
+        if (FAILED(bd->pd3dDevice->CreateSamplerState(&desc, &bd->pTexSamplerNearest)))
+            return false;
     }
 
     return true;
@@ -628,7 +692,12 @@ bool    ImGui_ImplDX11_Init(ID3D11Device* device, ID3D11DeviceContext* device_co
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;   // We can honor ImGuiPlatformIO::Textures[] requests during render.
 
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
-    platform_io.Renderer_TextureMaxWidth = platform_io.Renderer_TextureMaxHeight = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    const D3D_FEATURE_LEVEL fl = device->GetFeatureLevel();
+    int max_tex = D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    if (fl >= D3D_FEATURE_LEVEL_11_0)      max_tex = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    else if (fl >= D3D_FEATURE_LEVEL_10_0) max_tex = D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    else if (fl >= D3D_FEATURE_LEVEL_9_3)  max_tex = D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    platform_io.Renderer_TextureMaxWidth = platform_io.Renderer_TextureMaxHeight = max_tex;
 
     // Get factory from device
     IDXGIDevice* pDXGIDevice = nullptr;

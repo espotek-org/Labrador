@@ -227,7 +227,8 @@ class FrameCache
         dl.VtxBuffer.push_back({ { cmd.ClipRect.z, cmd.ClipRect.y }, uv, col });
         dl.VtxBuffer.push_back({ { cmd.ClipRect.z, cmd.ClipRect.w }, uv, col });
         dl.VtxBuffer.push_back({ { cmd.ClipRect.x, cmd.ClipRect.w }, uv, col });
-        for (ImDrawIdx k : { 0, 1, 2, 0, 2, 3 }) dl.IdxBuffer.push_back(k);
+        static constexpr ImDrawIdx clear_idx[6] = { 0, 1, 2, 0, 2, 3 };
+        for (ImDrawIdx k : clear_idx) dl.IdxBuffer.push_back(k);
         return dl;
     }
 #else

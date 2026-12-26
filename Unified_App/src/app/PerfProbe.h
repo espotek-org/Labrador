@@ -17,6 +17,7 @@ struct PerfProbe
     const char* path = SDL_getenv("LABRADOR_PERF_LOG");
     void logTo(const std::string& file) { auto_qa_path = file; path = auto_qa_path.c_str(); seconds = 1e9; }
     double seconds = SDL_getenv("LABRADOR_PERF_SECONDS") ? atof(SDL_getenv("LABRADOR_PERF_SECONDS")) : 10;
+    int max_frames = SDL_getenv("LABRADOR_PERF_FRAMES") ? atoi(SDL_getenv("LABRADOR_PERF_FRAMES")) : 0;
     Clock::time_point t0 = Clock::now(), last = t0;
     std::vector<Frame> frames;
     Frame f {};
@@ -26,7 +27,7 @@ struct PerfProbe
     {
         if (!path) return false;
         f.vtx = vtx; f.idx = idx; frames.push_back(f);
-        return f.start > seconds * 1000;
+        return max_frames > 0 ? (int)frames.size() >= max_frames : f.start > seconds * 1000;
     }
     void write()
     {

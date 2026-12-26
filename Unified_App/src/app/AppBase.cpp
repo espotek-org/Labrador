@@ -50,6 +50,39 @@ static std::string formatHr(const char* what, HRESULT hr)
     return buf;
 }
 
+static const char* featureLevelName(D3D_FEATURE_LEVEL fl)
+{
+    switch (fl)
+    {
+    case D3D_FEATURE_LEVEL_11_0: return "11_0";
+    case D3D_FEATURE_LEVEL_10_1: return "10_1";
+    case D3D_FEATURE_LEVEL_10_0: return "10_0";
+    case D3D_FEATURE_LEVEL_9_3:  return "9_3";
+    case D3D_FEATURE_LEVEL_9_2:  return "9_2";
+    case D3D_FEATURE_LEVEL_9_1:  return "9_1";
+    default:                     return "other";
+    }
+}
+
+static int featureLevelMaxTexDim(D3D_FEATURE_LEVEL fl)
+{
+    if (fl >= D3D_FEATURE_LEVEL_11_0) return D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; // 16384
+    if (fl >= D3D_FEATURE_LEVEL_10_0) return D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION; // 8192
+    if (fl >= D3D_FEATURE_LEVEL_9_3)  return D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION; // 4096
+    return D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION; // 2048 (9_1 and 9_2)
+}
+
+static bool parseFeatureLevel(const char* s, D3D_FEATURE_LEVEL* out)
+{
+    if (std::strcmp(s, "11_0") == 0) { *out = D3D_FEATURE_LEVEL_11_0; return true; }
+    if (std::strcmp(s, "10_1") == 0) { *out = D3D_FEATURE_LEVEL_10_1; return true; }
+    if (std::strcmp(s, "10_0") == 0) { *out = D3D_FEATURE_LEVEL_10_0; return true; }
+    if (std::strcmp(s, "9_3") == 0)  { *out = D3D_FEATURE_LEVEL_9_3;  return true; }
+    if (std::strcmp(s, "9_2") == 0)  { *out = D3D_FEATURE_LEVEL_9_2;  return true; }
+    if (std::strcmp(s, "9_1") == 0)  { *out = D3D_FEATURE_LEVEL_9_1;  return true; }
+    return false;
+}
+
 [[noreturn]] static void d3dFail(const char* what, HRESULT hr)
 {
     const std::string msg = formatHr(what, hr);
@@ -413,28 +446,44 @@ void AppBase::initD3D11(bool show_dialog)
     if (!hwnd)
         failInit("SDL_PROP_WINDOW_WIN32_HWND_POINTER is null");
 
-    // imgui_impl_dx11 compiles vs_4_0 / ps_4_0, which require feature level >= 10_0.
-    // Hardware older than DX10 falls back to WARP (FL 10_1 on Win7, FL 11_0 on Win8+).
-    const D3D_FEATURE_LEVEL levels[] = {
-        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
+    // Feature level list: omit 11_1 because plain Windows 7 without KB2670838
+    // rejects any list containing D3D_FEATURE_LEVEL_11_1 with E_INVALIDARG.
+    // Precompiled vs_4_0_level_9_1 / ps_4_0_level_9_1 shaders run on every level
+    // from 11_0 down to 9_1.
+    const D3D_FEATURE_LEVEL all_levels[] = {
+        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0,
+        D3D_FEATURE_LEVEL_9_3, D3D_FEATURE_LEVEL_9_2, D3D_FEATURE_LEVEL_9_1
     };
+    D3D_FEATURE_LEVEL forced_fl = D3D_FEATURE_LEVEL_11_0;
+    const D3D_FEATURE_LEVEL* levels = all_levels;
+    UINT level_count = (UINT)(sizeof(all_levels) / sizeof(all_levels[0]));
+    if (const char* fl_env = SDL_getenv("LABRADOR_PERF_FL"))
+    {
+        if (!parseFeatureLevel(fl_env, &forced_fl))
+            failInit(std::string("LABRADOR_PERF_FL: unknown feature level '") + fl_env + "'");
+        levels = &forced_fl;
+        level_count = 1;
+    }
+    D3D_FEATURE_LEVEL achieved = D3D_FEATURE_LEVEL_9_1;
     m_software_gl = false;
     HRESULT hr = E_FAIL;
     if (!SDL_getenv("LABRADOR_PERF_WARP"))
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-            levels, (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
-            &m_d3d_device, nullptr, &m_d3d_context);
+            levels, level_count, D3D11_SDK_VERSION,
+            &m_d3d_device, &achieved, &m_d3d_context);
     if (FAILED(hr))
     {
         if (!SDL_getenv("LABRADOR_PERF_WARP"))
             fprintf(stderr, "D3D11 hardware device unavailable (0x%08lX); falling back to WARP\n", (unsigned long)hr);
         m_software_gl = true;
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-            levels, (UINT)(sizeof(levels) / sizeof(levels[0])), D3D11_SDK_VERSION,
-            &m_d3d_device, nullptr, &m_d3d_context);
+            levels, level_count, D3D11_SDK_VERSION,
+            &m_d3d_device, &achieved, &m_d3d_context);
     }
     if (FAILED(hr))
         failInit(formatHr("D3D11CreateDevice (hardware and WARP)", hr));
+    m_dx_fl = (unsigned int)achieved;
+    m_dx_max_dim = featureLevelMaxTexDim(achieved);
 
     IDXGIDevice1* dxgi_dev = nullptr;
     IDXGIAdapter* adapter = nullptr;
@@ -447,14 +496,16 @@ void AppBase::initD3D11(bool show_dialog)
         failInit(formatHr("DXGI adapter query", hr));
     }
 
-    SDL_GetWindowSizeInPixels(m_window, &m_dx_w, &m_dx_h);
-    m_dx_w = std::max(m_dx_w, 1);
-    m_dx_h = std::max(m_dx_h, 1);
+    int win_px_w = 1, win_px_h = 1;
+    SDL_GetWindowSizeInPixels(m_window, &win_px_w, &win_px_h);
+    m_dx_w = std::clamp(win_px_w, 1, m_dx_max_dim);
+    m_dx_h = std::clamp(win_px_h, 1, m_dx_max_dim);
 
     // Prefer DXGI 1.2 FLIP_SEQUENTIAL (age=2 + Present1 dirty rects): inbox on
     // Windows 8/8.1/10/11 and Windows 7 SP1 with Platform Update (KB2670838).
     // On plain Windows 7 without KB2670838, GetParent(IDXGIFactory2) returns
     // E_NOINTERFACE; fall back to DXGI 1.1 SEQUENTIAL (BufferCount=1, age=1).
+    // B8G8R8A8_UNORM is guaranteed for display scan-out starting at FL 9_1.
     IDXGIFactory2* factory2 = nullptr;
     hr = adapter->GetParent(kIID_IDXGIFactory2, (void**)&factory2);
     if (SUCCEEDED(hr) && factory2)
@@ -462,7 +513,7 @@ void AppBase::initD3D11(bool show_dialog)
         DXGI_SWAP_CHAIN_DESC1 sc_desc = {};
         sc_desc.Width = (UINT)m_dx_w;
         sc_desc.Height = (UINT)m_dx_h;
-        sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sc_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         sc_desc.SampleDesc.Count = 1;
         sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         sc_desc.BufferCount = 2;
@@ -489,7 +540,7 @@ void AppBase::initD3D11(bool show_dialog)
             DXGI_SWAP_CHAIN_DESC sc_desc = {};
             sc_desc.BufferDesc.Width = (UINT)m_dx_w;
             sc_desc.BufferDesc.Height = (UINT)m_dx_h;
-            sc_desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sc_desc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             sc_desc.SampleDesc.Count = 1;
             sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
             sc_desc.BufferCount = 1;
@@ -516,6 +567,13 @@ void AppBase::initD3D11(bool show_dialog)
     }
     if (FAILED(hr))
         failInit(formatHr("CreateRenderTargetView", hr));
+
+    fprintf(stderr, "D3D11: driver=%s feature_level=%s swap_chain=%s max_tex=%d\n",
+        m_software_gl ? "WARP" : "HARDWARE",
+        featureLevelName(achieved),
+        m_swap_chain1 ? "FLIP_SEQUENTIAL(age=2)" : "SEQUENTIAL(age=1)",
+        m_dx_max_dim);
+    fflush(stderr);
 
     SetTextureD3D11Device(m_d3d_device);
 }
@@ -595,8 +653,14 @@ void AppBase::readbackD3D11(int w, int h, std::vector<unsigned char>& rgb)
     for (int y = 0; y < h; y++)
     {
         const unsigned char* row = static_cast<const unsigned char*>(map.pData) + (size_t)y * map.RowPitch;
+        unsigned char* dst = &rgb[(size_t)y * w * 3];
         for (int x = 0; x < w; x++)
-            std::memcpy(&rgb[((size_t)y * w + x) * 3], &row[x * 4], 3);
+        {
+            // Swap chain back buffer is B8G8R8A8_UNORM.
+            dst[x * 3 + 0] = row[x * 4 + 2];
+            dst[x * 3 + 1] = row[x * 4 + 1];
+            dst[x * 3 + 2] = row[x * 4 + 0];
+        }
     }
     m_d3d_context->Unmap(staging, 0);
     staging->Release();
@@ -756,6 +820,8 @@ void AppBase::Run()
         // needn't draw its background over the cleared one.
         const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
         const char* smoke_dump = (m_smoke_frames > 0 && m_done) ? SDL_getenv("LABRADOR_FRAME_DUMP") : nullptr;
+        const char* perf_dump = (perf.path && perf.max_frames > 0 && (int)perf.frames.size() + 1 == perf.max_frames)
+            ? SDL_getenv("LABRADOR_FRAME_DUMP") : nullptr;
 #ifdef LABRADOR_QA
         const char* qa_dump = QaConsumeFrameDump();
 #else
@@ -764,16 +830,26 @@ void AppBase::Run()
         const bool need_readback = m_capture_requested || smoke_dump != nullptr || qa_dump != nullptr;
         bool drew = false;
 #ifdef _WIN32
-        if ((display_w != m_dx_w || display_h != m_dx_h)
-            && !resizeD3D11(display_w, display_h, cache))
+        // Back buffers are Texture2D resources, so clamp to the feature level's
+        // max 2D texture dimension (2048 on 9_1/9_2, 4096 on 9_3). DXGI_SCALING_STRETCH
+        // scales the clamped buffer to fill the window while DisplaySize keeps input exact.
+        const int target_w = std::clamp(display_w, 1, m_dx_max_dim);
+        const int target_h = std::clamp(display_h, 1, m_dx_max_dim);
+        if ((target_w != m_dx_w || target_h != m_dx_h)
+            && !resizeD3D11(target_w, target_h, cache))
             continue;
-        FrameCache::Plan dx_plan { FrameCache::Action::Full, { 0, 0, display_w, display_h }, { 0, 0, display_w, display_h } };
+        ImDrawData* dd = ImGui::GetDrawData();
+        if ((target_w != display_w || target_h != display_h)
+            && dd->DisplaySize.x > 0.0f && dd->DisplaySize.y > 0.0f)
+            dd->FramebufferScale = ImVec2((float)target_w / dd->DisplaySize.x,
+                                          (float)target_h / dd->DisplaySize.y);
+        FrameCache::Plan dx_plan { FrameCache::Action::Full, { 0, 0, target_w, target_h }, { 0, 0, target_w, target_h } };
         if (cached)
         {
             auto dxAge = [](void* ctx) -> int {
                 return static_cast<AppBase*>(ctx)->m_swap_chain1 ? 2 : 1;
             };
-            dx_plan = cache.plan(ImGui::GetDrawData(), display_w, display_h, bg, need_readback, true, dxAge, this);
+            dx_plan = cache.plan(dd, target_w, target_h, bg, need_readback, true, dxAge, this);
         }
         if (dx_plan.action != FrameCache::Action::Skip)
         {
@@ -782,17 +858,18 @@ void AppBase::Run()
             {
                 const float clear_col[4] = { bg.x, bg.y, bg.z, 1.0f };
                 m_d3d_context->ClearRenderTargetView(m_rtv, clear_col);
-                ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                ImGui_ImplDX11_RenderDrawData(dd);
             }
             else
             {
-                ImDrawData* dd = ImGui::GetDrawData();
                 ImDrawList clear_list = FrameCache::makeClearQuad(dx_plan.draw_dirty, dd->DisplayPos, dd->FramebufferScale, bg);
-                cache.renderFiltered(dd, display_h, dx_plan.draw_dirty, false, &clear_list, ImGui_ImplDX11_RenderDrawData);
+                cache.renderFiltered(dd, target_h, dx_plan.draw_dirty, false, &clear_list, ImGui_ImplDX11_RenderDrawData);
             }
             drew = true;
         }
 #else
+        const int target_w = display_w;
+        const int target_h = display_h;
         glViewport(0, 0, display_w, display_h);
         FrameCache::Plan gl_plan;
         if (cached)
@@ -808,27 +885,28 @@ void AppBase::Run()
             drew = true;
         }
 #endif
-        if (need_readback)
+        if (need_readback || perf_dump != nullptr)
         {
-            std::vector<unsigned char> rgb((size_t)display_w * display_h * 3);
+            std::vector<unsigned char> rgb((size_t)target_w * target_h * 3);
 #ifdef _WIN32
-            readbackD3D11(display_w, display_h, rgb);
+            readbackD3D11(target_w, target_h, rgb);
 #else
-            std::vector<unsigned char> rgba((size_t)display_w * display_h * 4);
+            std::vector<unsigned char> rgba((size_t)target_w * target_h * 4);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, display_w, display_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-            for (int y = 0; y < display_h; y++) // GL rows are bottom-up
-                for (int x = 0; x < display_w; x++)
-                    std::memcpy(&rgb[((size_t)y * display_w + x) * 3],
-                        &rgba[((size_t)(display_h - 1 - y) * display_w + x) * 4], 3);
+            glReadPixels(0, 0, target_w, target_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            for (int y = 0; y < target_h; y++) // GL rows are bottom-up
+                for (int x = 0; x < target_w; x++)
+                    std::memcpy(&rgb[((size_t)y * target_w + x) * 3],
+                        &rgba[((size_t)(target_h - 1 - y) * target_w + x) * 4], 3);
 #endif
-            if (smoke_dump) writeRgbPpm(smoke_dump, display_w, display_h, rgb);
-            if (qa_dump) writeRgbPpm(qa_dump, display_w, display_h, rgb);
+            if (smoke_dump) writeRgbPpm(smoke_dump, target_w, target_h, rgb);
+            if (perf_dump) writeRgbPpm(perf_dump, target_w, target_h, rgb);
+            if (qa_dump) writeRgbPpm(qa_dump, target_w, target_h, rgb);
             if (m_capture_requested)
             {
                 m_capture_rgb.swap(rgb);
-                m_capture_w = display_w;
-                m_capture_h = display_h;
+                m_capture_w = target_w;
+                m_capture_h = target_h;
                 m_capture_requested = false;
                 m_capture_ready = true;
             }
