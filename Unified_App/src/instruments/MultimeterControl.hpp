@@ -11,7 +11,7 @@
 #include <vector>
 
 /// <summary>Multimeter widget — V / I / R / C measurements over device mode 7
-/// (12-bit sampling of the DUT+/DUT- pins). Active only while the Inputs
+/// (12-bit sampling of OSC1-DC against OSC2-DC). Active only while the Inputs
 /// widget has the device in Multimeter mode. The ADC-code → volts conversion
 /// happens inside librador (o1buffer::sampleConvert with
 /// twelve_bit_multimeter, plus the MULTIMETER_INVERT sign fix at ingest), so
@@ -147,28 +147,32 @@ public:
 			if (rsource_idx == 0)
 			{
 				ImGui::TextColored(constants::GRAY_TEXT,
-				    "Signal Gen CH2 is driven at 3.0 V DC.\n"
-				    "Wire: CH2 - series R - unknown R - GND,\n"
-				    "probe the middle junction with DUT+.");
+				    "Signal Generator 2 is driven at 3.0 V DC.\n"
+				    "Wire: SG2-DC - series R - unknown R - GND,\n"
+				    "OSC1-DC to the middle junction,\n"
+				    "OSC2-DC to GND.");
 			}
 			else
 			{
-				// The PSU widget re-sends its own voltage periodically, so the
-				// supply cannot be commandeered from here (Qt forces its PSU
+				// The supply's voltage is the user's setting, which Board sends,
+				// so it is not commandeered from here (Qt forces its PSU
 				// slider to 5 V instead — mainwindow.cpp rSourceIndexChanged)
 				ImGui::TextColored(constants::GRAY_TEXT,
 				    "Set the Power Supply widget to 5.0 V.\n"
-				    "Wire: PSU - series R - unknown R - GND,\n"
-				    "probe the middle junction with DUT+.");
+				    "Wire: PSU+ - series R - unknown R - GND,\n"
+				    "OSC1-DC to the middle junction,\n"
+				    "OSC2-DC to GND.");
 			}
 		}
 
 		if (meter_mode == MeterMode::C)
 		{
 			ImGui::TextColored(constants::GRAY_TEXT,
-			    "Signal Gen CH2 drives a 4 Hz square wave (0 - 3 V).\n"
-			    "Wire: CH2 - series R - capacitor - GND,\n"
-			    "probe the middle junction with DUT+.");
+			    "Signal Generator 2 drives a 4 Hz square\n"
+			    "wave (0 - 3 V).\n"
+			    "Wire: SG2-DC - series R - capacitor - GND,\n"
+			    "OSC1-DC to the middle junction,\n"
+			    "OSC2-DC to GND.");
 		}
 
 		// Pause freezes the mode-7 buffer (readings hold their last value)
@@ -384,7 +388,7 @@ private:
 
 	/// <summary>
 	/// One iteration of the Qt resistance estimator (isodriver.cpp
-	/// multimeterStats, R branch). DUT+ probes the junction of the series
+	/// multimeterStats, R branch). OSC1-DC probes the junction of the series
 	/// (reference) resistor and the unknown resistance:
 	///   Vin - [series R] - x - [unknown R] - GND
 	/// with the frontend's R3+R4 divider loading the node (the ch2_ref
@@ -434,8 +438,8 @@ private:
 
 	/// <summary>
 	/// RC time-constant capacitance measurement (isodriver.cpp multimeterStats
-	/// C branch + isoBuffer::capSample). CH2 squares between 0 and 3 V; the
-	/// scan finds where DUT+ sits below 0.8 V (x0), where it charges back
+	/// C branch + isoBuffer::capSample). SG2 squares between 0 and 3 V; the
+	/// scan finds where OSC1-DC sits below 0.8 V (x0), where it charges back
 	/// above 0.8 V (x1), then above 2.5 V (x2):
 	///   C = -dt / (R * ln((vcc - 2.5) / (vcc - 0.8))),  dt = (x2 - x1) / rate
 	/// A failed scan keeps the previous reading (Qt returns early too).
@@ -536,7 +540,7 @@ private:
 	    = { "Mean", "Mean", "Resistance", "Capacitance" };
 	static constexpr const char* stat_names[4] = { "Max", "Min", "Mean", "RMS" };
 	static constexpr const char* rsource_labels[2]
-	    = { "Signal Gen CH2", "Power Supply" };
+	    = { "SG2-DC", "PSU+" };
 	// [mode][RangeAuto / RangeSmall / RangeBig]
 	static constexpr const char* range_labels[4][3] = {
 		{ "Auto", "mV", "V" },

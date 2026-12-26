@@ -1,4 +1,5 @@
 #include "AppBase.h"
+#include "app/FrameCache.h"
 
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_opengl3.h"
@@ -156,10 +157,35 @@ AppBase::AppBase(const char* title)
         throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
 
     m_gl_context = SDL_GL_CreateContext(m_window);
+#if !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3) && !defined(__APPLE__)
     if (m_gl_context == nullptr)
-        throw std::runtime_error(std::string("SDL_GL_CreateContext: ") + SDL_GetError());
+    {
+        // Graphics from before about 2010 stop at OpenGL 2.1
+        glsl_version = "#version 120";
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+        m_gl_context = SDL_GL_CreateContext(m_window);
+    }
+#endif
+    if (m_gl_context == nullptr)
+    {
+        const std::string error = SDL_GetError();
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title,
+            ("This computer's graphics driver can't show the app: it needs OpenGL 2.1 or later. "
+             "Installing the graphics card maker's own driver usually fixes this.\n\n(" + error + ")").c_str(),
+            nullptr);
+        throw std::runtime_error("SDL_GL_CreateContext: " + error);
+    }
 
     SDL_GL_MakeCurrent(m_window, m_gl_context);
+    {
+        // Drawn by the CPU: Mesa's software renderers, Windows' own, Apple's.
+        const GLubyte* renderer = glGetString(GL_RENDERER);
+        const std::string name = renderer ? reinterpret_cast<const char*>(renderer) : "";
+        for (const char* software : { "llvmpipe", "softpipe", "GDI Generic", "Software" })
+            m_software_gl |= name.find(software) != std::string::npos;
+    }
     SDL_GL_SetSwapInterval(1);
 #ifdef __ANDROID__
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -183,6 +209,9 @@ AppBase::AppBase(const char* title)
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
+    // Ctrl + wheel zooms time (implot.cpp's UpdateInput); by default ImPlot ignores the
+    // mouse while Ctrl is held, for dragging plots, which the app doesn't do.
+    ImPlot::GetInputMap().OverrideMod = ImGuiMod_None;
 
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -313,6 +342,22 @@ static void dumpFramebufferPpm(const char* path, int w, int h)
     fclose(f);
 }
 
+// Waits until deadline_ns, or until a click, a key, the wheel or the window
+// wants a frame, so that the pacing never holds a click up. Mouse motion alone
+// doesn't end the wait: a fast mouse sends a thousand of them a second.
+static void waitForFrame(Uint64 deadline_ns, std::vector<SDL_Event>& pending)
+{
+    for (Uint64 now = SDL_GetTicksNS(); now < deadline_ns; now = SDL_GetTicksNS())
+    {
+        SDL_Event event;
+        if (!SDL_WaitEventTimeout(&event, (Sint32)((deadline_ns - now + 999999) / 1000000)))
+            return;
+        pending.push_back(event);
+        if (event.type != SDL_EVENT_MOUSE_MOTION)
+            return;
+    }
+}
+
 void AppBase::Run()
 {
     StartUp();
@@ -325,21 +370,43 @@ void AppBase::Run()
         SDL_GL_SetSwapInterval(0);  // don't block on vsync for an invisible CI window
 
     int frames_rendered = 0;
+    // Frame pacing. The interval is a floor under vsync, which many drivers
+    // ignore for a hidden window, and which drawing by the CPU often lacks.
+    // --qa and --smoke runs draw every frame, as fast as they can.
+    constexpr double kFrameMs = 1000.0 / 65, kSlowFrameMs = 1000.0 / 31;
+    const bool paced = m_smoke_frames == 0 && !m_qa_run;
+    int settle_frames = 3; // ImGui needs a few frames to finish reacting to input
+    double busy_ms = 0;    // what a frame costs this computer, smoothed
+    std::vector<SDL_Event> pending;
+    FrameCache cache;
+    cache.initGL(m_window, m_software_gl);
     while (!m_done)
     {
+        const auto resting = [&] { return !animating() && settle_frames <= 0 && !ImGui::IsAnyMouseDown(); };
+        if (paced && pending.empty() && resting())
+            SDL_WaitEventTimeout(nullptr, 100);
+        const Uint64 work_start_ns = SDL_GetTicksNS();
         if (m_smoke_frames > 0 && frames_rendered++ >= m_smoke_frames)
             m_done = true;
 
-        SDL_Event event;
-        while (SDL_PollEvent(&event))
-        {
+        const auto handle = [&](const SDL_Event& event) {
             ImGui_ImplSDL3_ProcessEvent(&event);
+            settle_frames = 3;
+            if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
+                cache.invalidate(); // uncovered, resized, moved to another screen
             if (event.type == SDL_EVENT_QUIT)
                 m_done = true;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
                 && event.window.windowID == SDL_GetWindowID(m_window))
                 m_done = true;
-        }
+        };
+        // Each before the next is fetched: SDL then frees the text that came
+        // with it. (Of those pending, only the last can have any.)
+        for (const SDL_Event& event : pending)
+            handle(event);
+        pending.clear();
+        for (SDL_Event event; SDL_PollEvent(&event);)
+            handle(event);
 
         if (SDL_GetWindowFlags(m_window) & SDL_WINDOW_MINIMIZED)
         {
@@ -391,10 +458,12 @@ void AppBase::Run()
         int display_w, display_h;
         SDL_GetWindowSizeInPixels(m_window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
-        glClearColor(m_clear_color.x * m_clear_color.w, m_clear_color.y * m_clear_color.w,
-            m_clear_color.z * m_clear_color.w, m_clear_color.w);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        // The theme's window colour, so that a layout which fills the window
+        // needn't draw its background over the cleared one.
+        const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+        // A frame that is read back below is drawn whole, whatever changed.
+        const FrameCache::Plan plan = cache.drawGL(ImGui::GetDrawData(), display_w, display_h, bg,
+            !paced || m_capture_requested);
         if (m_smoke_frames > 0 && m_done)
             if (const char* dump = SDL_getenv("LABRADOR_FRAME_DUMP"))
                 dumpFramebufferPpm(dump, display_w, display_h);
@@ -419,7 +488,15 @@ void AppBase::Run()
             m_capture_requested = false;
             m_capture_ready = true;
         }
-        SDL_GL_SwapWindow(m_window);
+        settle_frames--;
+        busy_ms += 0.1 * ((SDL_GetTicksNS() - work_start_ns) / 1e6 - busy_ms);
+        cache.presentGL(plan);
+        if (paced && !resting())
+        {
+            // Half the frames where drawing them all would take over half a core
+            const double frame_ms = m_software_gl || busy_ms > 0.5 * kFrameMs ? kSlowFrameMs : kFrameMs;
+            waitForFrame(work_start_ns + (Uint64)(frame_ms * 1e6), pending);
+        }
 
 #ifdef LABRADOR_QA
         QaPostSwap();

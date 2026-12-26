@@ -1,5 +1,6 @@
 #pragma once
 #include "imgui.h"
+#include <algorithm>
 #include <string>
 #include <sstream>
 #include "util.h"
@@ -199,9 +200,14 @@ public:
 			ImGui::SetNextItemOpen(true);
 		else if (collapseAll)
 			ImGui::SetNextItemOpen(false);
+		else if (pinout_requested)
+			ImGui::SetNextItemOpen(true);
+		pinout_requested = false;
 		if (pinout_texture != (intptr_t)0 && ImGui ::TreeNode(("Pinout Diagram##" + label).c_str()))
 		{
-			ImGui::Image((ImTextureID) pinout_texture, ImVec2(pinout_width, pinout_height)); // 1.92: ImTextureID is ImU64, no void* cast
+			// Never wider than the window, so no label is cut off
+			const float w = std::min((float)pinout_width, ImGui::GetContentRegionAvail().x);
+			ImGui::Image((ImTextureID) pinout_texture, ImVec2(w, w * pinout_height / pinout_width)); // 1.92: ImTextureID is ImU64, no void* cast
 			ImGui::TreePop();
 		}
 	}
@@ -239,11 +245,34 @@ public:
 		}
 	}
 
+	/// <summary>
+	/// Open this widget's help with its pinout diagram unfolded, in a window
+	/// that shows the whole diagram, or close it.
+	/// </summary>
+	void showPinout(bool show)
+	{
+		if (show && !show_help)
+			pinout_requested = true;
+		show_help = show;
+	}
+
 	void renderHelp()
 	{
 		const int min_width = 400;
 		const int min_height = 400;
 		ImGui::SetNextWindowSizeConstraints(ImVec2(min_width, min_height), ImVec2(FLT_MAX, FLT_MAX));
+		if (pinout_requested)
+		{
+			const ImGuiViewport* view = ImGui::GetMainViewport();
+			const ImGuiStyle& style = ImGui::GetStyle();
+			// The title bar and the two headings above the diagram
+			const float above = 4.0f * ImGui::GetFrameHeightWithSpacing();
+			const float beside = 2.0f * style.WindowPadding.x + style.IndentSpacing + style.ScrollbarSize;
+			const float scale = std::min({ 1.0f, (view->WorkSize.x - beside) / pinout_width,
+			    (view->WorkSize.y - above) / pinout_height });
+			ImGui::SetNextWindowSize(ImVec2(scale * pinout_width + beside, scale * pinout_height + above));
+			ImGui::SetNextWindowPos(view->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+		}
 		// Render Help Text from markdown format 
 		// Edit README.md to change help popup content
 		if (!ImGui::Begin((help_popup_id).c_str(), &show_help))
@@ -305,6 +334,7 @@ private:
 	std::vector<TreeNode> help_trees;
 	intptr_t pinout_texture;
 	int pinout_width, pinout_height;
+	bool pinout_requested = false; // showPinout() was called; the next frame acts on it
 	
 };
 

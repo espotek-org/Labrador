@@ -214,6 +214,20 @@ void DesktopFrontend::showSidePanelPage(int page)
     m_sidebar_visible = true;
 }
 
+void DesktopFrontend::showNetworkAnalyser(bool show)
+{
+    analysisToolsWidget.ToolsOn = show;
+    analysisToolsWidget.RequestedTab = show ? 1 : 0;
+    analysisToolsWidget.network = NetworkState();
+    if (show)
+    {
+        analysisToolsWidget.network.f_start = 1;
+        analysisToolsWidget.network.f_stop = NetworkAnalyser::MAX_HZ;
+        na_cfg.f_start = 1; // the plot takes its axis from here as it opens
+        na_cfg.f_stop = NetworkAnalyser::MAX_HZ;
+    }
+}
+
 // ---- Shortcuts (desktop-only; the shared set lives in handleShortcuts) ------
 
 void DesktopFrontend::handleDesktopShortcuts()
@@ -238,7 +252,8 @@ void DesktopFrontend::renderLayout(App& app)
         | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse
         | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_MenuBar
         | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar
-        | ImGuiWindowFlags_NoScrollWithMouse;
+        | ImGuiWindowFlags_NoScrollWithMouse
+        | ImGuiWindowFlags_NoBackground; // the frame was cleared to its colour
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("Main Window", NULL, main_flags);
@@ -646,7 +661,7 @@ void DesktopFrontend::renderDesktopMenuBar(App& app)
         ImGui::MenuItem("Keyboard Shortcuts", "F1", &app.showShortcuts());
         ImGui::Separator();
         if (ImGui::MenuItem("Pinout Diagram"))
-            GeneralHelp.show_help = true;
+            GeneralHelp.showPinout(true);
         if (ImGui::MenuItem("Troubleshooting"))
             TroubleShoot.show_help = true;
         ImGui::Separator();
@@ -901,6 +916,10 @@ void DesktopFrontend::renderScopePanel()
         ImGui::TextColored(constants::GRAY_TEXT, "Paused");
 
     ImGui::Dummy(ImVec2(0, 8.0f));
+    ImGui::SeparatorText("Scale");
+    PlotWidgetObj.renderScaleSection();
+
+    ImGui::Dummy(ImVec2(0, 8.0f));
     ImGui::SeparatorText("Display");
     OSCWidget.renderDisplaySection(false); // XY/eye live in the Scope menu
 
@@ -951,7 +970,7 @@ void DesktopFrontend::renderPSUPanel()
     PSUWidget.renderControl();
     ImGui::Spacing();
     ImGui::TextColored(constants::GRAY_TEXT,
-        "4.5 - 12 V programmable supply on the PSU pin.");
+        "4.5 - 12 V programmable supply on the PSU+ pin.");
     ImGui::TextColored(constants::GRAY_TEXT,
         "Also limits the signal generators' output range.");
 }
@@ -960,8 +979,8 @@ void DesktopFrontend::renderMeterPanel()
 {
     if (InputsWidget.mode() != InputsControl::Mode::Multimeter)
     {
-        ImGui::TextWrapped("The multimeter measures across the DUT+ / DUT- pins "
-                           "and needs the board in multimeter mode.");
+        ImGui::TextWrapped("The multimeter measures from the OSC1-DC pin (+) to the "
+                           "OSC2-DC pin (-) and needs the board in multimeter mode.");
         ImGui::Spacing();
         if (WhiteOutlineButton("Switch to multimeter mode", ImVec2(240, 30)))
             InputsWidget.setMode(InputsControl::Mode::Multimeter);
@@ -1068,8 +1087,16 @@ void DesktopFrontend::renderStatusBar(App& app)
     else if (app.isConnected())
     {
         dot = green;
-        snprintf(left_buf, sizeof left_buf, "Connected — firmware %s",
-            DeviceFirmwareText().c_str());
+        if (const int lost_ms = app.recentlyLostMs())
+        {
+            dot = orange;
+            warn = true;
+            snprintf(left_buf, sizeof left_buf,
+                "%d ms of data lost in the last few seconds", lost_ms);
+        }
+        else
+            snprintf(left_buf, sizeof left_buf, "Connected — firmware %s",
+                DeviceFirmwareText().c_str());
     }
     else if (app.boardNeedsFirmware())
     {

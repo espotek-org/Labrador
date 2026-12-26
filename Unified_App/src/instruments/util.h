@@ -41,7 +41,7 @@ inline std::string RateText(double rate, const char* unit)
 namespace constants
 {
 // Desired Firmware Version/Variant
-constexpr uint16_t DESIRED_FW_VERSION = 0x0015;
+constexpr uint16_t DESIRED_FW_VERSION = 0x0018;
 constexpr uint8_t DESIRED_FW_VARIANT = 3;
 
 // Theme Colours
@@ -280,7 +280,7 @@ void replace_all(
 void MultiplyButtonColour(ImU32* ButtonColour, float multiplier);
 std::string NumToString(double num,int precision);
 int MetricFormatter(double value, char* buff, int size, void* data);
-std::vector<double> EvalUserExpression(std::string user_text, std::vector<double> osc1, std::vector<double> osc2, std::vector<double> time, ParseStatus& parse_status);
+std::vector<double> EvalUserExpression(const std::string& user_text, const std::vector<double>& osc1, const std::vector<double>& osc2, const std::vector<double>& time, ParseStatus& parse_status);
 bool SliderFloatPercent(const char* label, float* v01,
 	const char* fmt = "%.0f%%",
 	ImGuiSliderFlags flags = 0);
@@ -294,8 +294,8 @@ std::string DeviceFirmwareText();
 struct ExportRowState {
 	int  destComboIdx = 0;     // 0 = clipboard, 1 = csv
 	bool copiedFlag = false; // triggers status flash
-	int  copiedFrame = -1000;
-	int  copiedLingerFrames = 50;
+	double copiedAt = -1000.0; // ImGui::GetTime()
+	double copiedLingerS = 0.8;
 
 	bool lastWasClipboard = true;  // NEW: true = "Copied!", false = "Saved!"
 };

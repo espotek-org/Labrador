@@ -190,6 +190,8 @@ int UpdateFirmwareCommand::run(const std::vector<std::string>& args)
         }
         std::cerr << "board reports " << current << ", flashing " << expectedVersion()
                   << " from " << hex << " (about ten seconds, do not unplug)" << std::endl;
+        if (librador_on_chromebook())
+            std::cerr << "when ChromeOS asks about a new USB device, choose \"Connect to Linux\"" << std::endl;
         rc = librador_flash_firmware(hex.c_str());
     }
 

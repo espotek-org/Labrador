@@ -128,7 +128,7 @@ public:
 		UartTxState& tx = state.uart_tx;
 		// CH1 holds the line's idle level until something is sent, and goes
 		// back to its wave when this is turned off.
-		ImGui::Checkbox(("Drive CH1 as UART line##" + label).c_str(), &tx.on);
+		ImGui::Checkbox(("Drive SG1 as UART line##" + label).c_str(), &tx.on);
 		if (tx.on)
 		{
 			ImGui::SameLine();
