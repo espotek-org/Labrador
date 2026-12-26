@@ -111,6 +111,10 @@ chmod +x package_mac.sh
 - **Run / Stop**: Starts or stops the signal acquisition and display.
 - **Auto Fits**: Sets zoom of plot to appropriate scale, based on calculated period for time axis or Vpp for voltage axis.
 
+#### Scale
+
+- **Time/div** and **Volts/div**: How far apart the plot's gridlines are, as on a bench scope. Pick a value from the list or step through them with - and +: the plot then shows 10 divisions of time or 8 of voltage, about the middle of the view. Zooming with the mouse still works, and these follow it.
+
 #### Display
 
 - **Channel Switches**: Enables/disables respective channel reading and display.
@@ -210,10 +214,14 @@ chmod +x package_mac.sh
 
 - **Panning**:
   - Click and drag on the plot window to pan in any direction
-  - Click and drag on an axis to pan in only that direction
 - **Zooming**: 
-  - Scroll to zoom anywhere on the plot
-  - Scroll on an axis to zoom only on that axis
+  - Scroll up to zoom in and down to zoom out, around the pointer
+  - Over the plot, scrolling zooms voltage, and scrolling with Ctrl held (Cmd on a Mac) zooms time
+  - Scroll on the time axis (the time labels under the plot) to zoom only time, or on the voltage axis to zoom only voltage
+  - Scrolling sideways (two fingers on a touchpad, or a tilting mouse wheel) also zooms time
+  - On a touch screen, pinch the plot to zoom
+  - Right-click and drag a box on the plot to zoom to it
+  - Double-click an axis to auto-fit it, or Ctrl + double-click it to go back to its default range
 
 #### Measurments
 

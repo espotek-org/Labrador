@@ -14,8 +14,11 @@
 // gobindar recovery flows and their popups, settings persistence, and the
 // debug console. It selects one Frontend at startup by platform + resolution
 // and drives it each frame.
+#include <stdexcept>
+
 class App;
 class Settings;
+class PlotWidget;
 
 class Frontend
 {
@@ -49,4 +52,11 @@ class Frontend
     // Turn on the network analyser over its whole range, on the page showSidePanelPage
     // shows it on, or put it back as the app starts; for the screenshot tour too.
     virtual void showNetworkAnalyser(bool show) {}
+
+    // The layout's scope plot, for --auto-qa's gui.plot.wheel tests. The
+    // instrument layouts have one; mobile draws its own plot and throws.
+    virtual const PlotWidget& scopePlot() const
+    {
+        throw std::logic_error("this layout has no PlotWidget (the mobile layout draws its own plot)");
+    }
 };

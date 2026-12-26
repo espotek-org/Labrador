@@ -24,10 +24,17 @@
 #include <vector>
 
 class App;
+struct ImRect;
 
 namespace autoqa
 {
 struct Shot;
+struct WheelCase;
+// What the scope plot shows, and the time and voltage at the pointer.
+struct PlotView
+{
+    double span_s = 0, span_v = 0, pointer_s = 0, pointer_v = 0;
+};
 class HardwareTests;
 class ReplugTests;
 
@@ -96,6 +103,35 @@ class AutoQa
     const Shot& shotFor(const std::string& id) const;
     void evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, int h,
                       const std::vector<unsigned char>& rgb);
+    // The gui.plot tests, which also span several frames of the tour.
+    enum class WheelStep
+    {
+        Settle,
+        Point,
+        ShotBefore,
+        Wheel,
+        ShotAfter
+    };
+    enum class PerDivStep
+    {
+        Settle,
+        ShotBefore,
+        ClickTime,
+        ClickVolts,
+        ShotAfter
+    };
+    // One frame of such a test: sets the desktop layout up, then calls step every frame
+    // until it returns true (judged) or throws, and records the result.
+    void plotTestFrame(App& app, const PlannedTest& planned, const std::function<bool(TestContext&)>& step);
+    // True once the layout set up for the test has settled.
+    bool plotSettled(App& app);
+    bool perDivStep(App& app, TestContext& ctx);
+    // Moves the pointer to the button and clicks it, frames apart; true when it's done.
+    bool clicked(const ImRect& button);
+    // One frame of the test once it has begun; true when it has been judged.
+    bool wheelStep(App& app, TestContext& ctx, const WheelCase& wheel);
+    void plotShot(TestContext& ctx, const std::string& id, const std::string& caption, const std::string& expect,
+                  int w, int h, const std::vector<unsigned char>& rgb);
     void finish(App& app);
     // complete is false while the run is still going (the report is rewritten after
     // every result, so a crash or a killed VM leaves everything recorded so far).
@@ -128,6 +164,12 @@ class AutoQa
     std::vector<Shot> m_shots; // the whole matrix, looked up by id
     size_t m_shot = 0;         // index into m_iter_shots
     ShotStep m_step = ShotStep::Setup;
+    bool m_plot_test_open = false;
+    WheelStep m_wheel_step = WheelStep::Settle;
+    PerDivStep m_per_div_step = PerDivStep::Settle;
+    int m_time_step = 0, m_volt_step = 0; // time/div and V/div before the clicks
+    float m_wheel_x = 0, m_wheel_y = 0; // where the pointer is put
+    PlotView m_view_before;             // the plot before the wheel turns
     double m_step_start = 0;
     int m_step_frames = 0;
     int m_last_w = 0, m_last_h = 0, m_stable_frames = 0;

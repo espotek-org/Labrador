@@ -2144,7 +2144,15 @@ bool UpdateInput(ImPlotPlot& plot) {
     if (any_hov && ImHasFlag(IO.KeyMods, gp.InputMap.ZoomMod)) {
 
 
-        float zoom_rate = IO.MouseWheelH * 0.1;
+        // espotek-qa-bot (#526, #527): the wheel works as in the Qt app. Up zooms in, about the
+        // pointer; over the plot area the plain wheel zooms the Y axes and Ctrl + wheel (Cmd on
+        // macOS, where ImGui swaps the two) the X axes; on an axis itself either zooms that axis.
+        // The sideways wheel zooms the X axes. A pinch arrives as wheel movement with the signs
+        // to match (AddPinchUpdateEvent). Each notch divides the range by 1.1, so notches down
+        // undo notches up, and a fast flick on a trackpad (tens of notches in a frame) cannot
+        // turn the range inside out.
+        const bool wheel_zooms_x = plot.Hovered && IO.KeyCtrl;
+        const auto zoom_rate_of = [](float notches) { return ImPow(1.1f, -notches) - 1.0f; };
 
 
         ImVec2 rect_size = plot.PlotRect.GetSize();
@@ -2162,6 +2170,12 @@ bool UpdateInput(ImPlotPlot& plot) {
             if (x_hov[i] && !x_axis.IsInputLocked() && !equal_locked) {
 
                 ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, plot.ID);
+                float notches = IO.MouseWheelH;
+                if (x_axis.Hovered || wheel_zooms_x) {
+                    ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, plot.ID);
+                    notches += IO.MouseWheel;
+                }
+                const float zoom_rate = zoom_rate_of(notches);
                 if (zoom_rate != 0.0f) {
 
                     const double plot_l = x_axis.PixelsToPlot(plot.PlotRect.Min.x - rect_size.x * tx * zoom_rate);
@@ -2174,7 +2188,7 @@ bool UpdateInput(ImPlotPlot& plot) {
                 }
             }
         }
-        zoom_rate = IO.MouseWheel * 0.1;
+        const float zoom_rate = wheel_zooms_x ? 0.0f : zoom_rate_of(IO.MouseWheel);
         for (int i = 0; i < IMPLOT_NUM_Y_AXES; i++) {
             ImPlotAxis& y_axis = plot.YAxis(i);
             const bool equal_zoom   = axis_equal && y_axis.OrthoAxis != nullptr;

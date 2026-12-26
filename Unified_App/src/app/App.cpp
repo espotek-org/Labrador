@@ -816,6 +816,12 @@ void App::Update()
             { "1 / 2", "Toggle cursor 1 / 2" },
             { "C / V", "Show / hide channel 1 / 2" },
             { "B", "Show / hide the side panel (desktop)" },
+            { "Wheel", "Zoom voltage (on the time axis: time)" },
+#ifdef __APPLE__
+            { "Cmd + wheel", "Zoom time" },
+#else
+            { "Ctrl + wheel", "Zoom time" },
+#endif
             { "Esc", "Reconnect device (reset USB)" },
             { "F1", "This help" },
         };
@@ -945,6 +951,13 @@ void App::showNetworkAnalyser(bool show)
 {
     if (m_active_frontend)
         m_active_frontend->showNetworkAnalyser(show);
+}
+
+const PlotWidget& App::scopePlot() const
+{
+    if (m_active_frontend == nullptr)
+        throw std::logic_error("no layout is being drawn yet");
+    return m_active_frontend->scopePlot();
 }
 
 void App::finishAutoQa(int exit_code)
