@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "instruments/UIComponents.hpp"
 #include "instruments/util.h"
+#include "librador.h"
 
 #include <SDL3/SDL.h>
 
@@ -99,7 +100,8 @@ void drawUpdateDialog(App& app)
 #if defined(_WIN32)
         ImGui::TextWrapped("Windows will ask you to allow it.");
 #elif defined(__linux__)
-        ImGui::TextWrapped("You may be asked for your password.");
+        if (!librador_on_chromebook()) // its Linux has no password
+            ImGui::TextWrapped("You may be asked for your password.");
 #endif
         ImGui::Spacing();
         const bool busy = app.isFlashing() || app.isRecovering();

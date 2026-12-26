@@ -284,7 +284,7 @@ When a newer version is out, the app offers it in a dialog. **Update now**
 downloads it, installs it and opens Labrador again; **Later** closes the dialog
 until the next launch. `Help → Check for updates` looks straight away. Windows
 asks you to allow the installation, and a `.deb` install on Linux asks for your
-password.
+password, except on a Chromebook.
 
 If an update can't be installed, the dialog says why and links to the
 [download page](https://github.com/espotek-org/Labrador/releases/latest). On

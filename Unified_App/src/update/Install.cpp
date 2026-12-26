@@ -2,6 +2,8 @@
 
 #include "update/Install.h"
 
+#include "librador.h"
+
 #include <SDL3/SDL.h>
 
 #ifndef _WIN32
@@ -337,10 +339,16 @@ void installAppImage(const std::string& fresh, const std::string& target, const 
 
 void installDeb(const std::string& deb, const std::string& work, const Run& finish)
 {
-    // pkexec asks for the password; apt also installs anything new it needs.
-    const process_run::Result r = finish("pkexec",
-        { "/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "install", "-y", deb });
-    if (r.code == 126 || r.code == 127)
+    // apt also installs anything new it needs. pkexec asks for the password; a
+    // Chromebook's Linux doesn't have it, and its sudo is set up to need none
+    // (-n: fail, not wait, where the user has changed that).
+    const bool chromebook = librador_on_chromebook();
+    std::vector<std::string> args = { "/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get",
+        "install", "-y", deb };
+    if (chromebook)
+        args.insert(args.begin(), "-n");
+    const process_run::Result r = finish(chromebook ? "sudo" : "pkexec", args);
+    if (!chromebook && (r.code == 126 || r.code == 127))
         fail("the administrator password was not given");
     if (r.code != 0)
         fail("apt could not install the package: " + process_run::tail(r.output));

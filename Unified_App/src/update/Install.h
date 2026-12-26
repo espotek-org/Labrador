@@ -10,7 +10,8 @@
 // Linux AppImage: the file is replaced by rename(2).
 //   Both start the new build with kAfterUpdateFlag. Once it reports in, this
 //   process quits; if it never does, the previous copy is put back.
-// Linux .deb: apt installs the package through pkexec (one password prompt).
+// Linux .deb: apt installs the package through pkexec (one password prompt), or
+//   on a Chromebook through sudo (none).
 // Windows: a hidden PowerShell script waits for this process to exit, runs the
 //   installer silently (one UAC prompt) and starts the app again.
 

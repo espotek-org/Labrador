@@ -99,7 +99,8 @@ downloads, installs and restarts. **Help > Check for updates** asks straight awa
   installed one is offered. Replacing the key would strand every installed copy.
 - **How it installs:** the macOS app bundle and the AppImage are swapped in place,
   and the old one is put back if the new one doesn't start. The `.deb` goes through
-  `apt` and Windows through its installer, so both ask for permission once.
+  `apt` and Windows through its installer, so both ask for permission once (a
+  Chromebook doesn't: its Linux has no password).
 - **Where it is off:** copies built from source (`LABRADOR_UPDATER` is OFF by
   default), `--smoke`, `--auto-qa` and `--qa` runs, and Android.
 - **What it needs:** the system's `curl`, which Windows has since 10 version 1803.
