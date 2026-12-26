@@ -63,7 +63,20 @@ void tiny_calibration_first_sof(){
 unsigned char deadTime = 0;
 volatile unsigned long outOfRange = 0;
 
-volatile unsigned char warmup = 10;
+//How many frames in a row the timer may read out of range at SOF before the
+//clock counts as lost and its two settings are searched for again.  One such
+//reading used to be enough (after a short warm-up).  But the SOF handler reads
+//the timer when it gets to run, and when that is over 42us late (1000 counts),
+//because another USB request is being handled, a clock that is right reads as
+//lost; the next frame reads right again.  About one stream start in twelve on
+//bulk did that.  The search then changed the clock's speed, and the
+//acquisition, which runs off the clock, drifted back and forth against the
+//USB frame, for hundreds of ms when one search led to the next.  Where it had
+//drifted by about 80 of the frame's 375 samples, bulk frames were overwritten
+//on the wire: their checksums failed and none was dropped.  A clock that
+//really is off is steered back above meanwhile, by about 80 counts a frame.
+#define OUT_OF_RANGE_FRAMES 30
+volatile unsigned char out_of_range_left = OUT_OF_RANGE_FRAMES;
 void tiny_calibration_maintain(){
 	unsigned int cnt = TC_CALI.CNT;
 	
@@ -73,22 +86,25 @@ void tiny_calibration_maintain(){
 	if(cnt < 12000){
 		DFLLRC2M.CALA = cali_value_positive_gradient;
 	}
-	if(warmup){
-		warmup--;  //There's a warmup period in case tiny_calibration_find_values returns outside range; it won't record out of range until this period is over.
+	if((cnt >= 11000) && (cnt <= 13000)){
+		out_of_range_left = OUT_OF_RANGE_FRAMES;
 	}
-	else if((cnt<11000) || (cnt>13000)){
-		//This is an untested, last-ditch effort to hopefully prevent runaway if there's significant drift over time.
+	else if(out_of_range_left){
+		out_of_range_left--;
+	}
+	else{
+		//A last resort against runaway, if there's significant drift over time.
 		calibration_values_found = 0x00;
 		outOfRange++;
 		uds.outOfRangeH = (outOfRange >> 8) & 0xff;
 		uds.outOfRangeL = outOfRange & 0xff;
-		warmup = 6;
+		out_of_range_left = OUT_OF_RANGE_FRAMES;
 	}
 	
 	if((median_TRFCNT == 65535) && (global_mode != 255)){
 		if(!median_TRFCNT_delay){  
 			median_TRFCNT_delay--;  
-		} else median_TRFCNT = DMA.CH0.TRFCNT;
+		} else median_TRFCNT = DMA.CH2.TRFCNT;
 	}
 	return;
 }
@@ -196,7 +212,7 @@ void tiny_calibration_layer2(){
 	if(median_TRFCNT == 65535){
 		return;
 	}
-	unsigned int TRFCNT_temp = DMA.CH0.TRFCNT;
+	unsigned int TRFCNT_temp = DMA.CH2.TRFCNT;
 	TRFCNT_temp = TRFCNT_temp % (global_mode > 5 ? PACKET_SIZE : HALFPACKET_SIZE);
 	
 	if((TRFCNT_temp > median_TRFCNT) &&  (magnitude_difference(TRFCNT_temp, median_TRFCNT) > MAXIMUM_DEVIATION)){
@@ -215,10 +231,46 @@ unsigned int magnitude_difference(unsigned int a, unsigned int b){
 	if(b>a)	return b - a;
 }
 
-void tiny_calibration_synchronise_phase(unsigned int phase, unsigned int precision){
-	//Wait for the calibration timer to roughly equal a phase value, then return.
-	unsigned int maxVal = phase + precision;
-	unsigned int minVal = phase - precision;
-	while (!((TC_CALI.CNT < maxVal) && (TC_CALI.CNT > minVal)));
-	return;
+//Starts the acquisition DMA at a phase of the calibration timer (24000
+//counts a frame, SOF at 12000): `channels` says which of its channels to
+//enable there, in which order (ACQ_START_*, tiny_calibration.h).
+//
+//The channels are enabled by the timer's compare interrupt, at the high
+//level, so nothing below that level can delay the start or keep it from
+//happening.  It used to be made from the main loop, which polled the timer
+//until it read a count within 200 of the phase: a window 17 us long, once a
+//frame, 512 us after SOF for the iso transports.  The loop only runs when no
+//interrupt handler does, and handlers could cover that window on every frame.
+//At tier 1000 on iso1 the SOF handler alone runs until about 450 us after SOF
+//(two 1000-byte checksums), and USB transfer handlers queue behind it; on
+//some enumerations the two together reached past the window.  The loop then
+//never left its wait: the acquisition was never started, and the stream
+//carried whatever was left in the buffers, checksums and all, until it was
+//stopped (the same two frames over and over).  Measured on the board with the
+//SOF handler made 140 us longer: a 3 s stream, and the loop waited 3282
+//frames.  With the handler 200 us longer iso6 at tier 1000 did the same, and
+//with 220 us iso1 at tier 750.
+//
+//The timer only runs once a stream has been selected (the first SOF after a
+//SET_INTERFACE starts it), so a mode requested before that is built then.
+volatile unsigned char acq_start_channels = 0;
+
+void tiny_calibration_start_at_phase(unsigned int phase, unsigned char channels){
+	irqflags_t flags = cpu_irq_save();
+	acq_start_channels = channels;
+	TC_CALI.CCA = phase;
+	TC_CALI.INTFLAGS = TC0_CCAIF_bm;
+	TC_CALI.INTCTRLB = TC_CCAINTLVL_HI_gc;
+	cpu_irq_restore(flags);
+	while(acq_start_channels);
+}
+
+ISR(TCE0_CCA_vect){
+	unsigned char channels = acq_start_channels;
+	TC_CALI.INTCTRLB = 0x00;
+	if(channels & ACQ_START_CH3_FIRST) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
+	if(channels & ACQ_START_CH2) DMA.CH2.CTRLA |= DMA_CH_ENABLE_bm;
+	if(channels & ACQ_START_CH3) DMA.CH3.CTRLA |= DMA_CH_ENABLE_bm;
+	if(channels & ACQ_START_CH0) DMA.CH0.CTRLA |= DMA_CH_ENABLE_bm;
+	acq_start_channels = 0;
 }

@@ -1,86 +1,144 @@
+# Continuous release of the Unified_App (SDL3/ImGui): runs the QA release
+# (qa-release.yml, which builds and signs every platform and keeps the results
+# as artifacts), then publishes those artifacts to the rolling tag
+# "continuous", the repository's latest release. Every push to master is
+# therefore a public release.
+#
+# The retired Qt app's last build is the separate "continuous-qt-legacy"
+# release, which nothing here touches.
 name: Continuous Release
 
 permissions:
   contents: read
   pull-requests: write
-  
+
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
 
+concurrency:
+  group: continuous-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-android:
-    uses: ./.github/workflows/android.yml
-    secrets: inherit
-  build-linux:
-    uses: ./.github/workflows/linux.yml
-    secrets: inherit
-  build-mac:
-    uses: ./.github/workflows/mac.yml
-    secrets: inherit
-  build-windows:
-    uses: ./.github/workflows/windows.yml
+  build:
+    uses: ./.github/workflows/qa-release.yml
     secrets: inherit
 
   release:
     permissions:
       contents: write
-    needs:
-      - build-android
-      - build-linux
-      - build-mac
-      - build-windows
-    if: github.ref == 'refs/heads/master'
+    needs: build
+    if: github.ref == 'refs/heads/master' && github.repository == 'espotek-org/Labrador'
     runs-on: ubuntu-latest
+    # Holds UPDATE_SIGNING_KEY, and only lets master have it: a qa/ branch runs
+    # this repository's workflows as it has edited them.
+    environment: release
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: continuous
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: asset-*
           merge-multiple: true
+          path: dist
 
-      - name: Run uploadtool
+      # Installed copies read this to find the new build (src/update/).
+      - name: Sign the update manifest
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          UPLOADTOOL_BODY: |-
-            ## Android
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: Unified_App/packaging/update-manifest.sh dist "2.0.${{ github.run_number }}"
 
-            Download `Labrador-<version>-release-signed.apk` for manual installation on Android 7.1 "Nougat" or later (API Level 25).
+      - name: List assets
+        run: ls -la dist
 
-            ## Linux (including Raspberry Pi)
-
-            The packages below have been compiled for 64-bit distros.  If you're running 32-bit, please see the [build instructions](https://github.com/espotek-org/Labrador/wiki/Building-from-source).
-
-            ### AppImage
-
-            Download the `aarch64` AppImage for 64-bit ARM computers (e.g. Raspberry Pi), or the `x86_64` AppImage for 64-bit Intel/AMD computers.
-
-            - First make the AppImage file executable by running `chmod +x Labrador-<version>-<arch>.AppImage`
-            - Now you can run it just like any other program or script: `./Labrador-<version>-<arch>.AppImage`
-
-            ### Debian package
-
-            Download the `arm64` Debian package for 64-bit ARM computers (e.g. Raspberry Pi), or the `amd64` Debian package for 64-bit Intel/AMD computers.
-
-            To install, run `sudo dpkg -i Labrador-<version>-<arch>.deb`.
-
-            ## macOS
-
-            Download `Labrador-<version>.dmg` for macOS 10.13 and later.
-            If you are running an older version of macOS, please use the macOS Legacy build below.
-
-            - Drag the Labrador app into `/Applications`
-            - Right-click and Open the Labrador app in your `/Applications` directory (you need to right-click and open, you can't just double-click)
-            - If you see a warning message, just press the `Open` button to continue
-            - That's it, you're done!  From now on you can open by simply double-clicking as you would any other app
-
-            ## Windows
-
-            Download `Labrador-<version>-installer.exe` for Windows 7 or later (32-bit and 64-bit supported).
+      - name: Publish rolling release
         run: |
-          UPLOADTOOL_BODY="$(echo "$UPLOADTOOL_BODY" | jq -Rsa '.')"
-          UPLOADTOOL_BODY="${UPLOADTOOL_BODY%\"}"
-          UPLOADTOOL_BODY="${UPLOADTOOL_BODY#\"}"
+          set -euxo pipefail
+          NOTES=$(cat <<'EOF'
+          The EspoTek Labrador app for Windows, macOS, Linux, Raspberry Pi and
+          Android, built from the latest `master`. The files below are replaced
+          on every change.
 
-          wget -N https://github.com/probonopd/uploadtool/raw/master/upload.sh
-          chmod +x ./upload.sh
-          find . -type f -not -path ./upload.sh -exec ./upload.sh {} +
+          The app updates itself: when a newer build is published here, it
+          offers to install it. (On Android, download the new APK.)
+          `update-manifest.txt` is what it reads; you don't need it.
+
+          Looking for the older Qt app? Its last build is archived under
+          [continuous-qt-legacy](https://github.com/espotek-org/Labrador/releases/tag/continuous-qt-legacy).
+
+          ## macOS
+
+          `Labrador-for-macOS.dmg` — signed + notarized universal build.
+          Needs macOS 10.13 High Sierra or newer on Intel, macOS 11 Big Sur
+          or newer on Apple Silicon. Drag Labrador into `/Applications`.
+          The command-line tool is inside the bundle:
+          `/Applications/Labrador.app/Contents/MacOS/labrador-cli`.
+
+          ## Windows
+
+          `Labrador-for-Windows.exe` — installer bundling the app (64-bit and
+          32-bit; it installs the one matching your Windows), the
+          `labrador-cli.exe` command-line tool beside it, firmware, and USB
+          driver. Run it and accept the driver-install prompt at the end.
+          Tested on Windows 10 and 11; Windows 7 SP1 and 8.1 should work (the
+          app has no newer OS dependencies) but are untested — reports
+          welcome.
+
+          ## Linux (including Raspberry Pi)
+
+          - `Labrador-for-Linux-x86_64.AppImage` /
+            `Labrador-for-Linux-arm64.AppImage` /
+            `Labrador-for-Linux-i386.AppImage` — `chmod +x` the file, then
+            run it. Installs the udev rules on first launch.
+            `./Labrador-for-Linux-<arch>.AppImage cli ...` runs the
+            command-line tool.
+          - `Labrador-for-Linux-x86_64.deb` / `Labrador-for-Linux-arm64.deb` /
+            `Labrador-for-Linux-i386.deb` — `sudo dpkg -i <file>`. Installs
+            `labrador` and `labrador-cli` on `PATH`.
+
+          The `i386` files are for 32-bit x86 PCs running a 32-bit distro.
+          Needs a distro of Ubuntu 20.04 / Debian 11 / Pi OS bullseye vintage
+          or newer (glibc 2.31+); on a 32-bit PC that means Debian 11 or
+          newer, or another 32-bit distro with glibc 2.31+.
+
+          ## Chromebook (beta)
+
+          Chromebook support is a beta: tested in ChromeOS virtual machines, not
+          yet on a physical Chromebook. Please report how it goes.
+
+          Turn on Linux (Settings > About ChromeOS), move the `x86_64` (Intel or
+          AMD) or `arm64` (ARM) `.deb` to "Linux files" and run
+          `sudo apt install ./Labrador-for-Linux-*.deb` in its Terminal. When
+          ChromeOS asks about the board, choose "Connect to Linux", also during
+          a firmware update.
+
+          ## Android
+
+          `Labrador-for-Android.apk` — sideload on Android 7.1 "Nougat" or later
+          (API level 25). No command-line tool on Android.
+
+          ## Command-line tool
+
+          `labrador-cli` captures full-rate scope samples around a trigger to
+          CSV (`capture`) and flashes the bundled firmware (`update-firmware`)
+          without a window; see `Unified_App/cli/README.md` for the options
+          and examples.
+          EOF
+          )
+          # Recreate the release each run so stale assets never linger.
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Labrador Unified App" \
+            --notes "$NOTES" \
+            --latest \
+            dist/*

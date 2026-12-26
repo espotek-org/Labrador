@@ -138,8 +138,8 @@
 #endif
 
 #ifdef AIO_INTERFACE
-//! AIO transports: 6x128 iso (iface 0), 1x1023 iso (iface 1), 1x64 bulk (iface 2)
-#define UDI_AIO_EPS_SIZE_ISO1_FS   1023
+//! AIO transports: iso6 (iface 0), iso1 (iface 1), bulk (iface 2); each
+//! streams at a rate tier picked by its alternate setting (udi_vendor.h)
 #define UDI_AIO_EPS_SIZE_BULK_FS     64
 //! Per-frame metadata endpoints on the iso interfaces
 #define UDI_AIO_EPS_SIZE_META_FS      8

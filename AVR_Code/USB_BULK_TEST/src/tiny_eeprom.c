@@ -10,7 +10,7 @@
 void eeprom_safe_read(){
 	unsigned char previous_clk_settings = CLK.PSCTRL;
 	CLK.PSCTRL = CLK_PSADIV4_bm; //Slow down the clock to prevent EEPROM misses
-	nvm_eeprom_read_buffer(EEPROM_CURRENT_PAGE*EEPROM_PAGE_SIZE, eeprom_buffer_read, EEPROM_PAGE_SIZE);
+	nvm_eeprom_read_buffer(EEPROM_CURRENT_PAGE*EEPROM_PAGE_SIZE, (void *)eeprom_flag_page, EEPROM_PAGE_SIZE);
 	CLK.PSCTRL = previous_clk_settings;
 	return;
 }
@@ -39,7 +39,7 @@ void eeprom_cal_write(){
 void eeprom_safe_write(){
 	unsigned char previous_clk_settings = CLK.PSCTRL;
 	CLK.PSCTRL = CLK_PSADIV4_bm; //Slow down the clock to prevent EEPROM misses
-	nvm_eeprom_load_page_to_buffer(eeprom_buffer_write);
+	nvm_eeprom_load_page_to_buffer((const uint8_t *)eeprom_flag_page);
 	nvm_eeprom_atomic_write_page(EEPROM_CURRENT_PAGE);
 	nvm_wait_until_ready(); //The write must be committed before the caller
 	                        //resets or jumps to the bootloader, otherwise the

@@ -7,62 +7,28 @@ This repo hosts all of the software and hardware that makes Labrador possible.
 If you're new to Labrador or oscilloscopes in general, I strongly recommend checking out the fantastic [tutorial series](https://www.wellys.com/posts/courses_electronics/) produced by Lief Koepsel.  It features well-written, rich articles as well as video content that explains everything more clearly than I ever could!
 
 # Getting Started
-Binary (executable) versions of the software are available for [download](https://github.com/espotek-org/Labrador/releases) for several platforms.
+The Labrador app runs on Windows, macOS, Linux (including Raspberry Pi) and Android.  Download it from the [latest release](https://github.com/espotek-org/Labrador/releases/latest).
 
-For the documentation, please visit the [wiki](https://github.com/espotek-org/Labrador/wiki).
+The full user manual, including a beginner tutorial, pinout reference and screenshots, is in [`Documentation/`](Documentation/README.md).  The [wiki](https://github.com/espotek-org/Labrador/wiki) has the original documentation, much of which describes the older Qt app.
+
+## The older Qt app
+The Qt app is no longer developed.  Its last build is archived under [continuous-qt-legacy](https://github.com/espotek-org/Labrador/releases/tag/continuous-qt-legacy), and its source, along with the old Android app and the original `librador` library, is in [`.deprecated/`](.deprecated/README.md).
 
 ## Building from Source
-If you're looking to build from source but don't know where to start, Qt Creator is the easiest way to get your toes wet!  
-https://www.qt.io/download-open-source/  
-When installing, make sure you tick the box to install Qt 5.15 or later.
-On Windows, use the MSVC2019 versions - later releases can introduce compatibility issues.
-
-Once it's installed, open `Desktop_Interface/Labrador.pro`, then Clean All -> Run `qmake` -> Build All.
-
-Alternatively, you can build on the command line.  The process will consist of a subset of the commands present in the build scripts in the `.github/workflows/` directory of this repo.  These are run by Github to produce the packages on the [releases page](https://github.com/espotek-org/Labrador/releases), but include app deployment commands that can be skipped for individual users.
-
-Streamlined build scripts for individual Linux (including Raspberry Pi) and macOS users are described in the [Building the desktop interface](https://github.com/espotek-org/Labrador/wiki/Building-from-source#building-the-desktop-interface) section of the wiki.  As shown there, following installation of prerequisite packages, the Linux build simplifies to the following sequence of commands run within the `/Desktop_Interface` directory,
+The app is in `Unified_App/`.  Clone with submodules, then build with CMake:
 ```
-QT_SELECT=qt5 qmake
-make
-sudo make install
+git clone --recurse-submodules https://github.com/espotek-org/Labrador.git
+cd Labrador/Unified_App
+make linux    # or: macos, pi, windows, android
 ```
-after which the command `labrador` launches the app.
-
-On macOS:
-```
-brew install qt@5
-brew install libusb
-brew install eigen
-brew install fftw
-echo 'export PATH="/opt/homebrew/opt/qt@5/bin:$PATH"' >> ~/.zshrc
-
-
-```
+[`Unified_App/README.md`](Unified_App/README.md#building) lists what to install first on each platform.
 
 To build the AVR software, I use Atmel Studio 7.  Just load up the .atsln located in the `/AVR_Code` directory and push F7.  You can alternatively use open-source command-line AVR tools from GNU if you don't want to install a full IDE.  Instructions for doing so are given in the [Building the firmware](https://github.com/espotek-org/Labrador/wiki/Building-from-source#building-the-firmware) section of the wiki.  If you already have the GNU AVR tools installed, you can jump straight to the [firmware Makefile](https://github.com/espotek-org/Labrador/blob/master/AVR_Code/USB_BULK_TEST/Makefile) and start building.  The wiki includes troubleshooting tips in case you run into issues.
 
 The PCB files can be edited in KiCAD 5.0 or later.
 
-## Using with Nix
-
-A `flake.nix` is provided for NixOS and Nix users:
-
-```bash
-# Build the package directly (recommended)
-nix build
-./result/bin/labrador
-
-# Or enter development shell for hacking
-nix develop
-cd Desktop_Interface
-qmake PREFIX=$PWD/_install
-make -j$(nproc)
-make install
-./_install/bin/labrador
-```
-
-**udev rules:** To access the USB device without root, add these rules to your system. On NixOS, add to your `configuration.nix`:
+## udev rules
+The Linux packages install these for you.  If you built from source, add them yourself to access the USB device without root. On NixOS, add to your `configuration.nix`:
 ```nix
 services.udev.extraRules = ''
   ENV{ID_VENDOR_ID}=="03eb", ENV{ID_MODEL_ID}=="ba94", MODE="0666"
@@ -70,7 +36,7 @@ services.udev.extraRules = ''
   ENV{ID_VENDOR_ID}=="03eb", ENV{ID_MODEL_ID}=="2fe4", MODE="0666"
 '';
 ```
-On other distros, copy `Desktop_Interface/build_linux/69-labrador.rules` to `/etc/udev/rules.d/` and run `sudo udevadm control --reload-rules`. Unplug and replug the device after applying rules.
+On other distros, copy `Unified_App/packaging/69-labrador.rules` to `/etc/udev/rules.d/` and run `sudo udevadm control --reload-rules`. Unplug and replug the device after applying rules.
 
 # Extras
 There are community contributed 3D printable cases available at Thingiverse, courtesy of SpaceBex, Bostwickenator and carterw:
