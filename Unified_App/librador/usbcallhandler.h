@@ -115,7 +115,7 @@ constexpr double LIBRADOR_PSU_MAX_V = 12.0;
 
 // Single source of truth for the firmware the app expects on the board.
 // Flip these together with the .hex shipped in the app assets.
-#define EXPECTED_FIRMWARE_VERSION 0x0015
+#define EXPECTED_FIRMWARE_VERSION 0x0016
 #define DEFINED_EXPECTED_VARIANT 3
 #define LABRADOR_BOOTLOADER_PID 0x2fe4
 // "Gobindar" state (Qt Desktop_Interface GOBINDAR_PID): a misconfigured/

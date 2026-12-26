@@ -9,9 +9,7 @@
 
 namespace
 {
-// The supply is sent again this often, changed or not.
-constexpr double kSupplyPeriodS = 1.0;
-// ... and while its slider moves, no more often than this.
+// While the supply's slider moves, its voltage is sent no more often than this.
 constexpr double kSupplyMinPeriodS = 0.1;
 
 double now()
@@ -102,9 +100,9 @@ void Board::update(InstrumentState& state, bool borrowed)
             m_gain = state.gain;
 
         const double t = now();
-        const double since = m_supply_sent_at < 0 ? kSupplyPeriodS : t - m_supply_sent_at;
-        if (since >= (m_supply_v != state.supply_v ? kSupplyMinPeriodS : kSupplyPeriodS)
-            && librador_set_power_supply_voltage(state.supply_v) == 0)
+        const bool supply_due = m_supply_sent_at < 0
+            || (m_supply_v != state.supply_v && t - m_supply_sent_at >= kSupplyMinPeriodS);
+        if (supply_due && librador_set_power_supply_voltage(state.supply_v) == 0)
         {
             m_supply_v = state.supply_v;
             m_supply_sent_at = t;

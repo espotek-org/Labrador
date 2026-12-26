@@ -34,7 +34,8 @@ void tiny_adc_pid_setup(void);
 //noise, and walked the supply's duty cycle to its limit in about half a
 //second.  At that duty the converter's output falls to nothing, so the loop
 //held it there, and the scope inputs read the bottom of their range until
-//the next PSU request (0xa3) restarted the loop.
+//the next PSU request (0xa3) restarted the loop.  (Requests no longer do: the
+//loop steps back from the limit by itself.)
 static inline char tiny_adc_psu_reading(void){
 	if((ADCA.CTRLB & ADC_RESOLUTION_gm) == ADC_RESOLUTION_LEFT12BIT_gc){
 		//Reading the low byte latches the high byte of the same result.
