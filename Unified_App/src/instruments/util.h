@@ -41,7 +41,7 @@ inline std::string RateText(double rate, const char* unit)
 namespace constants
 {
 // Desired Firmware Version/Variant
-constexpr uint16_t DESIRED_FW_VERSION = 0x0016;
+constexpr uint16_t DESIRED_FW_VERSION = 0x0018;
 constexpr uint8_t DESIRED_FW_VARIANT = 3;
 
 // Theme Colours
