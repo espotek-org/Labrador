@@ -1,4 +1,4 @@
-; Inno Setup script for the EspoTek Labrador Unified App (Windows installer).
+; Inno Setup script for the EspoTek Labrador Windows installer.
 ;
 ; FOSS replacement for the old Advanced Installer (.aip) pipeline. Produces a
 ; single self-contained "Labrador-for-Windows.exe" that installs the app (a
@@ -25,8 +25,9 @@
   #define OutputDir "installer"
 #endif
 
-#define MyAppName "EspoTek Labrador Unified App"
-; What installers called it until it left beta (see UsePreviousGroup).
+#define MyAppName "EspoTek Labrador"
+; Earlier names used before dropping "Unified App" and "(Beta)" (see UsePreviousGroup & [InstallDelete]).
+#define MyAppOldUnifiedName "EspoTek Labrador Unified App"
 #define MyAppBetaName "EspoTek Labrador Unified App (Beta)"
 #define MyAppPublisher "EspoTek"
 #define MyAppURL "https://espotek.com"
@@ -68,7 +69,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 ; Earlier installers shipped the MinGW runtime + libusb as DLLs next to the
 ; exe; the exe is fully static now, so clear them out on upgrade.
 Type: files; Name: "{app}\*.dll"
-; The beta's shortcuts, which carried "(Beta)" in their names.
+; Earlier installers' shortcuts, which carried "Unified App" or "(Beta)" in their names.
+Type: filesandordirs; Name: "{autoprograms}\{#MyAppOldUnifiedName}"
+Type: files; Name: "{autodesktop}\{#MyAppOldUnifiedName}.lnk"
 Type: filesandordirs; Name: "{autoprograms}\{#MyAppBetaName}"
 Type: files; Name: "{autodesktop}\{#MyAppBetaName}.lnk"
 

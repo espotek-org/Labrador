@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=EspoTek Labrador
-Comment=Software Interface for Labrador Board
+Comment=Oscilloscope, signal generator, power supply, logic analyser and multimeter
 Exec=labrador
 Terminal=false
 Type=Application

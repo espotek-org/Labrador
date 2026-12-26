@@ -63,14 +63,14 @@ Installed-Size: ${INSTALLED_KB}
 Depends: libc6, libstdc++6, libusb-1.0-0, libgl1, libopengl0, libx11-6
 Recommends: curl, pkexec | policykit-1
 Homepage: https://espotek.com
-Description: driver and GUI for EspoTek Labrador
- The EspoTek Labrador is an open-source board that turns your PC, Raspberry
- Pi, or Android smartphone into a full-featured electronics lab bench,
- complete with oscilloscope, signal generator, and more.
+Description: oscilloscope, signal generator and lab bench app for EspoTek Labrador
+ The EspoTek Labrador is an open-source USB board that turns your computer,
+ Raspberry Pi or Android phone into an electronics lab bench, with an
+ oscilloscope, signal generator, power supply, logic analyser and multimeter.
  .
- This package contains the SDL3/ImGui unified GUI, the headless
- labrador-cli tool (triggered captures to CSV, firmware updates) and the
- firmware images both flash to the board.
+ This package installs the EspoTek Labrador desktop app, the labrador-cli
+ command-line tool (triggered CSV capture and firmware updates), the board
+ firmware images and the USB udev rules.
 EOF
 
 cat > "$PKG/DEBIAN/postinst" <<'EOF'
