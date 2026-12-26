@@ -679,6 +679,15 @@ void App::Update()
         else
             m_stream_stall_s = 0.0;
         m_stream_total_last = total;
+        const uint64_t lost = bad + dropped;
+        if (uninit_check_armed && lost > m_lost_total_last)
+        {
+            m_lost_ms += static_cast<int>(lost - m_lost_total_last);
+            m_lost_at = now_s;
+        }
+        else if (now_s - m_lost_at > 10.0)
+            m_lost_ms = 0;
+        m_lost_total_last = lost;
         m_stream_check_t = now_s;
     }
     const bool stream_stalled = m_stream_stall_s >= 2.0;

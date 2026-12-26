@@ -82,7 +82,6 @@ class AppBase
 
     SDL_Window* m_window = nullptr;
     SDL_GLContext m_gl_context = nullptr;
-    ImVec4 m_clear_color = ImVec4(0.1058f, 0.1137f, 0.1255f, 1.0f);
     float m_main_scale = 1.0f;
 
     // Usable content rectangle inside the window: on Android this excludes the

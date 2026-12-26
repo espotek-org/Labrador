@@ -391,8 +391,10 @@ void AppBase::Run()
         int display_w, display_h;
         SDL_GetWindowSizeInPixels(m_window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
-        glClearColor(m_clear_color.x * m_clear_color.w, m_clear_color.y * m_clear_color.w,
-            m_clear_color.z * m_clear_color.w, m_clear_color.w);
+        // The theme's window colour, so that a layout which fills the window
+        // needn't draw its background over the cleared one.
+        const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+        glClearColor(bg.x, bg.y, bg.z, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         if (m_smoke_frames > 0 && m_done)
