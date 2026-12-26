@@ -4,6 +4,7 @@
 #include "app/settings.h"
 #include "autoqa/HwTests.h"
 #include "autoqa/Png.h"
+#include "autoqa/ReplugTests.h"
 #include "platform/paths.h"
 #include "state/InstrumentState.h"
 #include "ui/Frontend.h"
@@ -332,6 +333,9 @@ AutoQa::AutoQa(std::string out_dir, std::string exe_path, Plan plan)
     m_shots = shotMatrix();
     m_hw = std::make_unique<HardwareTests>(m_runner, m_out, m_plan.options.level,
                                            [this](const std::string& s) { setStatus(s); });
+    m_replug = std::make_unique<ReplugTests>(
+        m_runner, *m_hw, m_out, [this](const std::string& s) { setStatus(s); },
+        [this](const std::string& line) { log(line); });
     m_runner.setPlanned(static_cast<int>(m_plan.entries.size()));
     m_runner.setOnRecorded([this]() { writeReport(false); });
     // The whole plan is in report.json before the first test starts.
@@ -398,6 +402,10 @@ void AutoQa::frame(App& app)
         if (m_worker_done)
             finishFirmware(app);
         break;
+    case Phase::Replug:
+        if (m_replug->frame(app))
+            finishReplug(app);
+        break;
     case Phase::Done: break;
     }
 }
@@ -421,6 +429,7 @@ void AutoQa::startIteration(App& app)
     m_iter_hw.clear();
     m_iter_shots.clear();
     m_iter_firmware.clear();
+    m_iter_replug.clear();
     for (const PlannedTest& p : m_plan.entries)
     {
         if (p.iteration != m_iteration)
@@ -431,6 +440,8 @@ void AutoQa::startIteration(App& app)
             m_iter_shots.push_back(p);
         else if (p.test.group == "firmware")
             m_iter_firmware.push_back(p);
+        else if (p.test.group == "replug")
+            m_iter_replug.push_back(p);
         else
             throw std::logic_error("planned test " + p.test.id + " has the unknown group " + p.test.group);
     }
@@ -475,11 +486,11 @@ void AutoQa::startHardware(App& app)
 {
     if (m_iter_hw.empty())
     {
-        log("phase 1/3: hardware tests: none planned, skipped");
+        log("phase 1/4: hardware tests: none planned, skipped");
         startShots(app);
         return;
     }
-    log("phase 1/3: hardware tests");
+    log("phase 1/4: hardware tests");
     m_phase = Phase::Hardware;
     startWorker([this]() { m_hw->run(m_iter_hw); });
 }
@@ -497,11 +508,11 @@ void AutoQa::startShots(App& app)
 {
     if (m_iter_shots.empty())
     {
-        log("phase 2/3: screenshot tour: none planned, skipped");
+        log("phase 2/4: screenshot tour: none planned, skipped");
         startFirmware(app);
         return;
     }
-    log("phase 2/3: screenshot tour (" + std::to_string(m_iter_shots.size()) + " shots)");
+    log("phase 2/4: screenshot tour (" + std::to_string(m_iter_shots.size()) + " shots)");
     m_phase = Phase::Shots;
     m_shot = 0;
     m_step = ShotStep::Setup;
@@ -511,11 +522,11 @@ void AutoQa::startFirmware(App& app)
 {
     if (m_iter_firmware.empty())
     {
-        log("phase 3/3: firmware round trip: none planned, skipped");
-        finishIteration(app);
+        log("phase 3/4: firmware round trip: none planned, skipped");
+        startReplug(app);
         return;
     }
-    log("phase 3/3: firmware round trip");
+    log("phase 3/4: firmware round trip");
     m_phase = Phase::Firmware;
     startWorker([this]() { m_hw->run(m_iter_firmware); });
 }
@@ -526,6 +537,32 @@ void AutoQa::finishFirmware(App& app)
     if (!m_worker_error.empty())
         m_runner.recordFailure("firmware.suite", "firmware", "The firmware round trip ran to the end",
                                "the firmware round trip stopped early: " + m_worker_error);
+    startReplug(app);
+}
+
+void AutoQa::startReplug(App& app)
+{
+    if (m_iter_replug.empty())
+    {
+        log("phase 4/4: replug tests: none planned, skipped");
+        finishIteration(app);
+        return;
+    }
+    log("phase 4/4: replug tests");
+    if (m_usb_disabled)
+    {
+        app.enableUsb();
+        m_usb_disabled = false;
+    }
+    m_phase = Phase::Replug;
+    m_replug->start(m_iter_replug);
+}
+
+void AutoQa::finishReplug(App& app)
+{
+    if (!m_replug->error().empty())
+        m_runner.recordFailure("replug.suite", "replug", "The replug tests ran to the end",
+                               "the replug tests stopped early: " + m_replug->error());
     finishIteration(app);
 }
 

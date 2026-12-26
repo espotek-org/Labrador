@@ -2,6 +2,7 @@
 
 #include "autoqa/AutoQa.h"
 #include "autoqa/HwTests.h"
+#include "autoqa/ReplugTests.h"
 
 #include "JsonWriter.h"
 
@@ -68,7 +69,7 @@ bool endsWith(const std::string& s, const std::string& suffix)
 }
 
 // Every test of the suite in its fixed order (hardware phase, screenshot tour, firmware
-// round trip), with the parameters of a run at `level`, and each test's minimum level.
+// round trip, replug tests), with the parameters of a run at `level`, and each test's minimum level.
 struct Catalogue
 {
     std::vector<TestSpec> tests;
@@ -78,7 +79,8 @@ struct Catalogue
 Catalogue catalogue(Level level)
 {
     Catalogue c;
-    for (std::vector<TestSpec> part : {hardwareTestSpecs(level), screenshotTestSpecs(), firmwareTestSpecs(level)})
+    for (std::vector<TestSpec> part : {hardwareTestSpecs(level), screenshotTestSpecs(), firmwareTestSpecs(level),
+                                       replugTestSpecs()})
         c.tests.insert(c.tests.end(), part.begin(), part.end());
     std::map<std::string, size_t> index;
     for (size_t i = 0; i < c.tests.size(); i++)

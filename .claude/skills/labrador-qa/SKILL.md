@@ -283,6 +283,12 @@ test. Levels, the selection rules and report schema 3 (`planned`, so a
 server can show "37 of 96"): `Unified_App/docs/auto-qa.md`, "Choosing what
 runs".
 
+**Real unplugs.** The QA tester can cut the board's USB power with a relay, so
+test any change to looking for the board, connecting, or the end of a stream
+with `--auto-qa-tests replug` (`docs/auto-qa.md`, "Unplugging the board"). They
+are skipped unless the caller makes `<out_dir>/unplug`. Never cut the power
+while firmware is being written.
+
 ## Reporting
 
 Summarise as: suites run + pass/fail counts, screenshots reviewed (matrix

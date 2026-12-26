@@ -25,6 +25,9 @@ or the AppImage itself.
   CH2. The `hw.wiring` tests verify this. With no board the hardware tests
   fail with "no usable board" and everything else still runs, so the report is
   always complete.
+- **Somebody to unplug the board**, for the replug tests only. A caller that can
+  makes the directory `<out_dir>/unplug` before it starts the app; without it
+  those tests are skipped. See "Unplugging the board".
 - **Exclusive use of the board** for the whole run: nothing else (the app, the
   CLI, another VM) may hold it. The run takes no lock itself.
 - **A desktop session**, since the app opens its window (software GL is fine).
@@ -168,7 +171,7 @@ settings and creates nothing:
 
 ## Phases and tests
 
-**Phase 1 of 3, on a worker thread, while the window shows a status screen.** The
+**Phase 1 of 4, on a worker thread, while the window shows a status screen.** The
 app's own USB session is set aside; each test sets the PSU, both generators
 and the scope itself and measures, so none depends on what an earlier one left
 behind. Each saves the samples it judged (CSV, first 5000 rows) and a plot of
@@ -210,7 +213,7 @@ state and whether the samples it hands a layout change.
 | `hw.transport.{bulk,iso1,iso6}.soak` | a stream with a 354.1 Hz sine on SG1 and a 1234.5 Hz triangle on SG2, judged in 60 s windows while it keeps running. A clean window has no frames with a bad checksum, none dropped, at least 99 % of the expected frames, the delivered sample rate within 0.5 %, no pause over 0.25 s, and no period off the median on both inputs at once. The soak needs one clean window (five at the `thorough` level). On real hardware the first window that is not clean fails it. In a virtual machine up to seven windows may be interrupted before the clean ones, each recorded in the result, because a hypervisor now and then leaves a passed-through board unserviced for a fraction of a second; a window that lost over 5 % of its frames is a broken link and fails the soak at once (see "Virtual machines"). These frequencies' periods are not a whole fraction of the default tier's 375-sample USB frame, so a lost or repeated frame shifts the waveform and is caught even if no counter notices. |
 | `firmware.round_trip` | flashes the bundled `labrafirm_0007_02.hex` (librador reports 1, "runs other firmware", and the board 0x0007 variant 2), then the release's bundled image back (0x000c variant 3 here), then checks the board streams. Both directions jump to the DFU bootloader and re-enumerate, which is what USB passthrough and Windows driver binding tend to break. It skips when the board stores calibration, because the DFU erase would wipe it. |
 
-**Phase 2 of 3, in the frame loop.** The app gets its USB session back and, with
+**Phase 2 of 4, in the frame loop.** The app gets its USB session back and, with
 `LABRADOR_SG1=sine:891:2:0.5` and `LABRADOR_SG2=square:557:1.5:0.3` set for
 the run, every layout starts with both generators on, so the scope shows live
 traces through the loopback. Neither period is a multiple of the 1 ms USB
@@ -229,16 +232,55 @@ and Signals pages; compact at 800x480 in two themes; tablet at 1024x768 and
 of those with USB off; and the Help > Pinout Diagram window on a dark and a
 light theme. Desktop runs at 1280x720.
 
-**Phase 3 of 3, back on the worker thread: the firmware round trip.** It
-runs last because it is the step most likely to break the USB link (both
+**Phase 3 of 4, back on the worker thread: the firmware round trip.** It
+runs after the tour because it is the step most likely to break the USB link (both
 directions re-enumerate the board through the DFU bootloader; QEMU's USB
 passthrough on macOS hosts has aborted there), so a failure costs only its own
 result, not the screenshot tour.
 
+**Phase 4 of 4, in the frame loop: the replug tests.** The board loses its power
+while the app uses it and gets it back. Unlike phase 1 they leave the app's own
+librador session in place, because they test the app: that it notices, says so
+and keeps drawing, and that it connects again and sets the board up by itself.
+They run last, so that a crash costs only them.
+
+SG1 plays a 2 Vpp sine and SG2 a 2 Vpp triangle, both at exactly 831 Hz, with the
+gain and the supply away from what the board starts with. Before and after the
+unplug the app's stream must carry both waves with the right frequency, levels
+and shape and no lost frame, and then a 6 Vpp sine that needs the raised supply.
+The second after a stream starts isn't judged.
+
+| Test | What happens |
+| --- | --- |
+| `replug.bulk_831hz`, `iso1`, `iso6` | 4 s without power while streaming over that transport (macOS has only bulk) |
+| `replug.paused_831hz` | 4 s with both inputs paused; they must still be paused afterwards |
+| `replug.idle_831hz` | 4 s with no input measured; the scope is switched on afterwards |
+| `replug.scope1_fast_831hz` | 4 s in the fast one-channel mode, which must come back |
+| `replug.blip_831hz` | 0.1 s, shorter than the app's half-second look for a board |
+| `replug.quick_831hz` | five times 0.4 s, 0.9 s apart |
+
+In the 4 s ones the app must say that there is no board within 3 s of the last
+USB frame. In all of them its stream must run within 10 s of the power's return,
+and it may never go 5 s without drawing a frame.
+
+### Unplugging the board
+
+For each test the app writes `<out_dir>/unplug/request-<n>.json` and waits up to
+90 s and the cut's own length for `<out_dir>/unplug/answer-<n>.txt`:
+
+```json
+{"request": 1, "off_ms": 4000, "on_ms": 0, "times": 1}
+```
+
+The caller takes the board's power away `times` times for `off_ms`, with `on_ms`
+between two, and then writes the line `ok`, or `refused: <why>`, which makes the
+test an error. It must cut the power, not only the data lines: a board that keeps
+its power keeps its settings, and the test proves less.
+
 `report.json` is rewritten after every test with `"complete": false` until the
 run finishes (since schema 2; schema 1 wrote it once, at the end), so a crash, a killed process or a dead VM still leaves
 everything recorded up to that point. With a repeat, each iteration runs the
-three phases in turn before the next iteration starts.
+four phases in turn before the next iteration starts.
 
 Each shot checks the app's status line (layout, theme, text size, board
 `streaming` or `usb-disabled`, no safety-mode, uninitialised-board or flashing
@@ -368,13 +410,13 @@ execution order, and is complete in the first report.json (written before the
 first test, with `"tests": []`); `prerequisite` is true for an entry that is
 there only because a selected test needs it, and `level` is the test's minimum
 level. Each entry of `tests` matches one `planned` entry by `id` and
-`iteration`; the only results outside `planned` are `hw.suite` and
-`firmware.suite`, recorded when a phase's worker thread stopped early, so a
+`iteration`; the only results outside `planned` are `hw.suite`,
+`firmware.suite` and `replug.suite`, recorded when a phase's worker thread stopped early, so a
 run's progress is `len(tests)` of `len(planned)`. `counts` covers every result
 of every iteration, and `screenshots` lists every shot of every iteration
 (with a repeat, their paths tell the iterations apart).
 
-Paths are relative to `<out_dir>`. Groups are `hw`, `firmware` and `gui`.
+Paths are relative to `<out_dir>`. Groups are `hw`, `firmware`, `gui` and `replug`.
 `app.version` is `LABRADOR_VERSION` from the build (CI passes `2.0.<run>`;
 a local build reports the project version), and `suite.commit` the commit
 CMake read when it configured the build. A test fails when a measurement is

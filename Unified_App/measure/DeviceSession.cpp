@@ -240,7 +240,7 @@ void FrameStats::writeJson(JsonWriter& json) const
     json.endObject();
 }
 
-SampleWindow DeviceSession::acquire(double seconds) const
+SampleWindow DeviceSession::acquire(double seconds)
 {
     SampleWindow window;
     window.sample_rate_hz = librador_get_samples_per_second();
