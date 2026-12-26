@@ -1,12 +1,15 @@
-# Labrador Unified App
+# EspoTek Labrador
 
-Cross-platform GUI for the [EspoTek Labrador](https://espotek.com) board:
-oscilloscope, signal generators, power supply, logic analyzer, multimeter and
-data logger in one app. Dear ImGui + ImPlot + SDL3, with the merged `librador`
-driving the hardware. One codebase, three form factors:
+Free, open-source app for the [EspoTek Labrador](https://espotek.com/labrador)
+USB board — turns your computer, Raspberry Pi or Android phone into an
+oscilloscope, signal generator, power supply, logic analyser, multimeter and
+data logger.
 
-- **Desktop** (macOS / Linux / Windows) — menu-bar layout with a single side panel
-- **Mobile** (Android) — Brent's touch tile layout, ships as an APK
+Built from a single C++ codebase (SDL3, Dear ImGui, ImPlot and the merged
+`librador` library) with three layouts:
+
+- **Desktop** (Windows / macOS / Linux) — menu-bar layout with a single side panel
+- **Mobile** (Android) — touch tile layout, shipped as an APK
 - **Compact** — 800×480-class LCDs (Raspberry Pi 3 and newer)
 
 ## Building

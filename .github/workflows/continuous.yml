@@ -63,74 +63,116 @@ jobs:
         run: |
           set -euxo pipefail
           NOTES=$(cat <<'EOF'
-          The EspoTek Labrador app for Windows, macOS, Linux, Raspberry Pi and
-          Android, built from the latest `master`. The files below are replaced
-          on every change.
+          Free, open-source app for the [EspoTek Labrador](https://espotek.com/labrador)
+          USB board — turns your computer, Raspberry Pi or Android phone into an
+          oscilloscope, signal generator, power supply, logic analyser and
+          multimeter. No account or licence needed.
 
-          The app updates itself: when a newer build is published here, it
-          offers to install it. (On Android, download the new APK.)
-          `update-manifest.txt` is what it reads; you don't need it.
+          ### Which file do I download?
 
-          Looking for the older Qt app? Its last build is archived under
-          [continuous-qt-legacy](https://github.com/espotek-org/Labrador/releases/tag/continuous-qt-legacy).
+          | System | File to download (under **Assets** below) |
+          | --- | --- |
+          | **Windows** (64-bit or 32-bit) | `Labrador-for-Windows.exe` |
+          | **macOS** (Intel or Apple Silicon) | `Labrador-for-macOS.dmg` |
+          | **Linux PC** (64-bit Intel / AMD) | `Labrador-for-Linux-x86_64.deb` (Ubuntu / Debian) or `Labrador-for-Linux-x86_64.AppImage` (other distros) |
+          | **Raspberry Pi** (64-bit Pi OS) | `Labrador-for-Linux-arm64.deb` or `Labrador-for-Linux-arm64.AppImage` |
+          | **Older 32-bit Linux PC** | `Labrador-for-Linux-i386.deb` or `Labrador-for-Linux-i386.AppImage` |
+          | **Chromebook** *(beta)* | `Labrador-for-Linux-x86_64.deb` (Intel / AMD) or `Labrador-for-Linux-arm64.deb` (ARM) |
+          | **Android** | `Labrador-for-Android.apk` |
 
-          ## macOS
+          You can ignore `update-manifest.txt` — the app uses it automatically
+          to check for updates.
 
-          `Labrador-for-macOS.dmg` — signed + notarized universal build.
-          Needs macOS 10.13 High Sierra or newer on Intel, macOS 11 Big Sur
-          or newer on Apple Silicon. Drag Labrador into `/Applications`.
-          The command-line tool is inside the bundle:
-          `/Applications/Labrador.app/Contents/MacOS/labrador-cli`.
+          New to the board? Start with the
+          [Getting Started guide](https://github.com/espotek-org/Labrador/blob/master/Documentation/getting-started.md)
+          and [User Manual](https://github.com/espotek-org/Labrador/blob/master/Documentation/user-manual.md).
+
+          ---
 
           ## Windows
 
-          `Labrador-for-Windows.exe` — installer bundling the app (64-bit and
-          32-bit; it installs the one matching your Windows), the
-          `labrador-cli.exe` command-line tool beside it, firmware, and USB
-          driver. Run it and accept the driver-install prompt at the end.
-          Tested on Windows 10 and 11; Windows 7 SP1 and 8.1 should work (the
-          app has no newer OS dependencies) but are untested — reports
-          welcome.
+          `Labrador-for-Windows.exe` — installer bundling the app (both 64-bit
+          and 32-bit; it installs the one matching your Windows), the
+          `labrador-cli.exe` command-line tool beside it, board firmware and the
+          USB driver. Run it and accept the driver-install prompt at the end.
+
+          **Requirements:** Tested on Windows 10 and 11. Windows 7 SP1 and 8.1
+          should work (the app has no newer OS dependencies) but are untested —
+          reports welcome.
+
+          ## macOS
+
+          `Labrador-for-macOS.dmg` — signed and notarised universal build (Intel
+          and Apple Silicon). Open it and drag **Labrador** into `/Applications`.
+
+          **Requirements:** macOS 10.13 High Sierra or newer on Intel; macOS 11
+          Big Sur or newer on Apple Silicon.
+
+          The command-line tool is inside the bundle at
+          `/Applications/Labrador.app/Contents/MacOS/labrador-cli`.
 
           ## Linux (including Raspberry Pi)
 
-          - `Labrador-for-Linux-x86_64.AppImage` /
-            `Labrador-for-Linux-arm64.AppImage` /
-            `Labrador-for-Linux-i386.AppImage` — `chmod +x` the file, then
-            run it. Installs the udev rules on first launch.
-            `./Labrador-for-Linux-<arch>.AppImage cli ...` runs the
-            command-line tool.
-          - `Labrador-for-Linux-x86_64.deb` / `Labrador-for-Linux-arm64.deb` /
-            `Labrador-for-Linux-i386.deb` — `sudo dpkg -i <file>`. Installs
-            `labrador` and `labrador-cli` on `PATH`.
+          Pick the file for your processor: `x86_64` for a 64-bit Intel/AMD PC,
+          `arm64` for a 64-bit Raspberry Pi or ARM Linux machine, or `i386` for
+          a 32-bit x86 PC running a 32-bit distro.
 
-          The `i386` files are for 32-bit x86 PCs running a 32-bit distro.
-          Needs a distro of Ubuntu 20.04 / Debian 11 / Pi OS bullseye vintage
-          or newer (glibc 2.31+); on a 32-bit PC that means Debian 11 or
-          newer, or another 32-bit distro with glibc 2.31+.
+          - **Debian, Ubuntu and Raspberry Pi OS (`.deb`):**
+            `Labrador-for-Linux-x86_64.deb` / `Labrador-for-Linux-arm64.deb` /
+            `Labrador-for-Linux-i386.deb` — run `sudo dpkg -i <file>`. Installs
+            `labrador` and `labrador-cli` on `PATH` along with the USB
+            permissions (udev rules).
+          - **Other distros (`.AppImage`):**
+            `Labrador-for-Linux-x86_64.AppImage` /
+            `Labrador-for-Linux-arm64.AppImage` /
+            `Labrador-for-Linux-i386.AppImage` — run `chmod +x <file>`, then
+            launch it. Installs the udev rules on first launch. Use
+            `./Labrador-for-Linux-<arch>.AppImage cli ...` for the command-line
+            tool.
+
+          **Requirements:** Ubuntu 20.04, Debian 11, Raspberry Pi OS Bullseye or
+          newer (glibc 2.31+). On a 32-bit PC, that means Debian 11 or another
+          32-bit distro with glibc 2.31+.
 
           ## Chromebook (beta)
 
           Chromebook support is a beta: tested in ChromeOS virtual machines, not
           yet on a physical Chromebook. Please report how it goes.
 
-          Turn on Linux (Settings > About ChromeOS), move the `x86_64` (Intel or
-          AMD) or `arm64` (ARM) `.deb` to "Linux files" and run
-          `sudo apt install ./Labrador-for-Linux-*.deb` in its Terminal. When
-          ChromeOS asks about the board, choose "Connect to Linux", also during
-          a firmware update.
+          1. Turn on Linux (**Settings > About ChromeOS**).
+          2. Move the `x86_64` (Intel or AMD) or `arm64` (ARM) `.deb` into
+             **Linux files**.
+          3. Open the Linux Terminal and run
+             `sudo apt install ./Labrador-for-Linux-*.deb`.
+          4. When ChromeOS asks about the board, choose **Connect to Linux** —
+             and choose it again during a firmware update.
 
           ## Android
 
           `Labrador-for-Android.apk` — sideload on Android 7.1 "Nougat" or later
-          (API level 25). No command-line tool on Android.
+          (API level 25) and connect the board with a USB OTG adapter. There is
+          no command-line tool on Android.
+
+          ## Automatic updates
+
+          These downloads are built from the latest `master` and replaced on
+          every change. The desktop app updates itself: when a newer build is
+          published here, it offers to install it. On Android, download and
+          install the new APK manually. (`update-manifest.txt` is what the
+          updater reads; you don't need it.)
 
           ## Command-line tool
 
-          `labrador-cli` captures full-rate scope samples around a trigger to
-          CSV (`capture`) and flashes the bundled firmware (`update-firmware`)
-          without a window; see `Unified_App/cli/README.md` for the options
-          and examples.
+          `labrador-cli` captures full-rate oscilloscope samples around a
+          trigger to CSV (`capture`) and flashes the bundled firmware
+          (`update-firmware`) without a window. See
+          [`Unified_App/cli/README.md`](https://github.com/espotek-org/Labrador/blob/master/Unified_App/cli/README.md)
+          for options and examples.
+
+          ## Older Qt app
+
+          Looking for the retired Qt app? Its final build is archived under
+          [continuous-qt-legacy](https://github.com/espotek-org/Labrador/releases/tag/continuous-qt-legacy).
           EOF
           )
           # Recreate the release each run so stale assets never linger.
@@ -138,7 +180,7 @@ jobs:
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "Labrador Unified App" \
+            --title "EspoTek Labrador" \
             --notes "$NOTES" \
             --latest \
             dist/*
