@@ -2862,7 +2862,12 @@ void usbCallHandler::setUartDecodeSettings(int channel, UartSettings new_setting
     return m_i2c_decoder->getString();
 }
 
+// Under dispatch_frame()'s lock.  The decoder empties both channels' buffers when they
+// are out of step, which halfway through a frame they always look.  Without the lock that
+// could leave CH2's samples behind CH1's until the next mode change (one call in 160, by up
+// to a second, in a simulation of it at 1000 frames a second).
 void usbCallHandler::setI2cIsDecoding(bool new_decode_on){
+    std::lock_guard<std::mutex> lock(buffer_read_write_mutex);
     m_i2c_decoder->setIsDecoding(new_decode_on);
 }
 
