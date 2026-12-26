@@ -173,13 +173,13 @@ endif()
 
 # --- Application ---
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+# ProcessRun is a library of its own (below).
+list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/ProcessRun\\.cpp$")
 if(ANDROID)
     # --auto-qa drives the board through desktop-only librador calls.
     list(FILTER APP_SOURCES EXCLUDE REGEX "/src/autoqa/")
-    # ProcessRun runs the system curl for IssueReport, which Android skips
-    # (#ifdef __ANDROID__): there is no curl there, and bionic declares
-    # posix_spawn only from API 28 (minSdk is 25).
-    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/app/ProcessRun\\.cpp$")
+    # No updater either: Android installs apps its own way.
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/(update/|ui/UpdateDialog\\.cpp$)")
 endif()
 if(ANDROID)
     add_library(labrador SHARED ${APP_SOURCES})
@@ -207,6 +207,51 @@ execute_process(COMMAND git rev-parse HEAD
     OUTPUT_VARIABLE LABRADOR_GIT_SHA OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 target_compile_definitions(labrador PRIVATE
     LABRADOR_VERSION="${LABRADOR_VERSION}" LABRADOR_GIT_SHA="${LABRADOR_GIT_SHA}")
+if(NOT ANDROID)
+    # The updater (src/update/). ON only for the release's packages: a copy built
+    # from source must not replace itself. The address and key are settings only
+    # so that a throwaway build can be tested against another server.
+    option(LABRADOR_UPDATER "Update from the continuous release (the release's packages only)" OFF)
+    set(LABRADOR_UPDATE_URL "https://github.com/espotek-org/Labrador/releases/download/continuous/"
+        CACHE STRING "Folder that holds update-manifest.txt and the packages")
+    # The public half of the Actions secret UPDATE_SIGNING_KEY. Every installed copy
+    # trusts only this key, so replacing it strands them all.
+    set(LABRADOR_UPDATE_PUBLIC_KEY "77a391adcadcc1a85606136c4873091212eae06511e7d91df43a252fdf6f8f4f"
+        CACHE STRING "Ed25519 public key that signs update-manifest.txt")
+    execute_process(COMMAND git show -s --format=%ct HEAD
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        OUTPUT_VARIABLE LABRADOR_GIT_TIME OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NOT LABRADOR_GIT_TIME MATCHES "^[0-9]+$")
+        if(LABRADOR_UPDATER)
+            message(FATAL_ERROR "LABRADOR_UPDATER=ON needs a git checkout: the app compares its commit's time")
+        endif()
+        set(LABRADOR_GIT_TIME 0)
+    endif()
+    target_compile_definitions(labrador PRIVATE
+        LABRADOR_UPDATER=$<BOOL:${LABRADOR_UPDATER}>
+        LABRADOR_GIT_TIME=${LABRADOR_GIT_TIME}
+        LABRADOR_UPDATE_URL="${LABRADOR_UPDATE_URL}"
+        LABRADOR_UPDATE_PUBLIC_KEY="${LABRADOR_UPDATE_PUBLIC_KEY}")
+    # Runs the system curl for IssueReport and the updater. Android has neither:
+    # there is no curl there, and bionic declares posix_spawn only from API 28
+    # (minSdk is 25). Not compiled with the app, whose include path has measure/:
+    # where file names ignore case, <signal.h> would find measure/Signal.h.
+    add_library(process_run STATIC src/app/ProcessRun.cpp)
+    target_include_directories(process_run PRIVATE src)
+    target_link_libraries(process_run PRIVATE ${SDL_LIB})
+    target_link_libraries(labrador PRIVATE process_run)
+    add_library(monocypher STATIC deps/monocypher/monocypher.c deps/monocypher/monocypher-ed25519.c)
+    target_include_directories(monocypher PUBLIC deps/monocypher)
+    target_link_libraries(labrador PRIVATE monocypher)
+    if(APPLE)
+        target_link_libraries(labrador PRIVATE "-framework CoreFoundation" "-framework Security")
+    endif()
+
+    add_executable(update_tests EXCLUDE_FROM_ALL tests/update_tests.cpp
+        src/update/InstallText.cpp src/update/Manifest.cpp src/update/Policy.cpp)
+    target_include_directories(update_tests PRIVATE src)
+    target_link_libraries(update_tests PRIVATE process_run monocypher ${SDL_LIB})
+endif()
 target_link_libraries(labrador PRIVATE imgui librador)
 if(NOT ANDROID)
     target_link_libraries(labrador PRIVATE labrador_measure)

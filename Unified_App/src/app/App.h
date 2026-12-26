@@ -7,6 +7,9 @@
 #include "state/Board.h"
 #include "state/InstrumentState.h"
 #include "ui/Frontend.h"
+#ifndef __ANDROID__
+#include "update/Updater.h"
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -119,6 +122,12 @@ class App : public AppBase
     // Help > Report a problem (and the beta popup's link to it).
     IssueReporter& issueReporter() { return m_issue_reporter; }
 
+#ifndef __ANDROID__
+    // Help > Check for updates, and the dialog that offers one. Off
+    // (Phase::Disabled) in a copy that isn't one of the release's packages.
+    Updater& updater() { return m_updater; }
+#endif
+
     // Device > Reflash firmware — reuses the firmware-mismatch modal flow.
     void requestFirmwareReflash() { m_firmware_mismatch = true; }
 
@@ -168,6 +177,9 @@ class App : public AppBase
     std::string m_theme = "phosphor";
     bool m_rate_beta_popup_shown = false;
     IssueReporter m_issue_reporter;
+#ifndef __ANDROID__
+    Updater m_updater;
+#endif
     bool m_layout_env_override = false; // LABRADOR_LAYOUT wins but is not saved
 
     int m_frames = 0;

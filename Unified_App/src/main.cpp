@@ -3,6 +3,7 @@
 #ifndef __ANDROID__
 #include "autoqa/AutoQa.h"
 #include "autoqa/Plan.h"
+#include "update/Install.h"
 
 #include "JsonWriter.h"
 
@@ -103,6 +104,7 @@ int main(int argc, char** argv)
     bool smoke = false;
 #ifndef __ANDROID__
     std::string auto_qa_dir;
+    std::string updated_from_pid, updated_ready_file;
     bool auto_qa_list = false;
     autoqa::Plan auto_qa_plan;
 #endif
@@ -141,6 +143,11 @@ int main(int argc, char** argv)
                 if (i + 1 >= argc)
                     throw autoqa::UsageError("--auto-qa needs an output directory");
                 auto_qa_dir = argv[++i];
+            }
+            else if (arg == update::kAfterUpdateFlag) // the build this one updated starts it so
+            {
+                updated_from_pid = valueOf(i);
+                updated_ready_file = valueOf(i);
             }
             else if (arg == "--auto-qa-list") // print the plan the options would run, as JSON
                 once(auto_qa_list, "--auto-qa-list");
@@ -199,6 +206,20 @@ int main(int argc, char** argv)
     {
         printPlan(auto_qa_plan);
         return 0;
+    }
+
+    if (!updated_from_pid.empty())
+    {
+        try
+        {
+            if (update::afterUpdate(updated_from_pid, updated_ready_file))
+                return 0;
+        }
+        catch (const std::exception& e)
+        {
+            fprintf(stderr, "labrador: %s\n", e.what());
+            return 1;
+        }
     }
 
     // progress.log exists before any window does: the QA server watches for it.

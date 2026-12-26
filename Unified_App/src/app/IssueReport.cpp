@@ -282,7 +282,7 @@ void IssueReporter::run(Snapshot s)
             if (!f)
                 throw std::runtime_error("could not write " + body_path);
         }
-        const process_run::Result r = process_run::run("curl",
+        const process_run::Result r = process_run::run(process_run::curl(),
             {"-fsS", "--connect-timeout", "10", "--max-time", "120", "-X", "PUT", "-H",
                 std::string("X-Api-Key: ") + kIssueUploadKey, "-H", "Content-Type: application/json",
                 "--data-binary", "@" + body_path, std::string(kIssueUrl) + s.id + ".json"},

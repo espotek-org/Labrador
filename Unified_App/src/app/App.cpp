@@ -8,6 +8,9 @@
 #include "app/textures.h"
 #include "platform/paths.h"
 #include "ui/ReportProblemDialog.h"
+#ifndef __ANDROID__
+#include "ui/UpdateDialog.h"
+#endif
 #include "ui/desktop/DesktopFrontend.h"
 #include "ui/lowres/LowResFrontend.h"
 #include "ui/android/AndroidFrontend.h"
@@ -97,6 +100,11 @@ void App::StartUp()
             l.clear();
         m_layout_env_override = !l.empty();
     }
+
+#ifndef __ANDROID__
+    if (!qaRun() && !smokeRun() && m_auto_qa == nullptr)
+        m_updater.start();
+#endif
 }
 
 void App::loadSettings()
@@ -848,6 +856,13 @@ void App::Update()
     drawGobindarPopup();
     drawReportProblemDialog(*this);
     drawRateBetaPopup(*this);
+#ifndef __ANDROID__
+    drawUpdateDialog(*this);
+    // The new version waits for this one to go, which must not happen while the
+    // board is being flashed.
+    if (m_updater.status().phase == update::Phase::Restarting && !m_flashing && !m_recovering)
+        requestQuit();
+#endif
 
     // Persist changed settings promptly (throttled) rather than waiting for
     // ShutDown — Android may kill the process without a clean shutdown.
@@ -903,6 +918,9 @@ void App::ShutDown()
         m_active_frontend->saveSettings(m_settings);
     m_settings.save();
 
+#ifndef __ANDROID__
+    m_updater.shutdown();
+#endif
     m_board.shutDown(); // the generators off
 
     if (m_flash_thread.joinable())

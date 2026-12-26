@@ -9,6 +9,9 @@
 #include "app/RateTier.h"
 #include "instruments/UIComponents.hpp"
 #include "ui/ReportProblemDialog.h"
+#ifndef __ANDROID__
+#include "ui/UpdateDialog.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1304,6 +1307,11 @@ void LowResFrontend::renderMenuScreen(App& app)
         quit_opts.sub = "exit app";
         if (TouchButton("Quit", "QUIT", ImVec2(cw, row_h), quit_opts))
             app.requestQuit();
+#ifndef __ANDROID__
+        if (app.updater().status().phase != update::Phase::Disabled
+            && TouchButton("Check for updates", "CHECK FOR UPDATES", ImVec2(w, row_h)))
+            openUpdateDialog(app);
+#endif
     }
 
     ImGui::EndChild();
