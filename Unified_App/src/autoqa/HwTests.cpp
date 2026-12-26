@@ -1143,6 +1143,9 @@ void Suite::sweep(TestContext& ctx, double f)
 // first two octaves below: a second point measured on samples from before the tone changed
 // finds the first point's tone on the reference input and reads a wrong gain. The two
 // generators start at unrelated moments, so the phase between them is recorded, not judged.
+// The firmware sets its DMA up again when a generator's buffer changes length (udc.c, 0xa1 and
+// 0xa2), which can tear the frame in progress. The analyser measures well after that, so the
+// sweep may lose one frame for each such change and no other.
 void Suite::network(TestContext& ctx, double f)
 {
     for (int ch = 1; ch <= 2; ch++)
@@ -1160,8 +1163,12 @@ void Suite::network(TestContext& ctx, double f)
         DeviceSession& s = session();
         applyPsu(PSU_MIN_V);
         const SignalOutput out = applySignal(other, response);
+        applySignal(ch, SignalSpec::periodic(Wave::Sine, 1000, 1, 0.5)); // the 512 samples the sweep starts with
         s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
 
+        const auto buffer_length = [](double hz) { return 2 * (static_cast<int>(std::min(1e6 / hz, 512.0)) / 2); };
+        const int length_changes = (buffer_length(cfg.f_start) != 512) +
+                                   (buffer_length(cfg.f_stop) != buffer_length(cfg.f_start));
         const FrameStats before = FrameStats::now();
         NetworkAnalyser analyser;
         const auto start = std::chrono::steady_clock::now();
@@ -1178,8 +1185,9 @@ void Suite::network(TestContext& ctx, double f)
         }
         const double took = elapsed();
         const FrameStats lost = FrameStats::now().since(before);
-        ctx.measure(label + "USB frames lost or corrupt during the sweep", "",
-                    static_cast<double>(lost.dropped + lost.bad_checksum), 0, std::nullopt, 0);
+        ctx.measure(label + "USB frames lost or corrupt during the sweep (the generator's buffer changed length " +
+                        std::to_string(length_changes) + " times)", "",
+                    static_cast<double>(lost.dropped + lost.bad_checksum), 0, std::nullopt, length_changes);
 
         SignalOutput stimulus;
         const int rc = librador_get_signal_gen_output(ch, &stimulus.frequency_hz, &stimulus.v_min, &stimulus.v_max);
@@ -1192,6 +1200,7 @@ void Suite::network(TestContext& ctx, double f)
                     analyser.phase_rad().at(1));
         ctx.measure(label + "sweep time (the button's estimate was " + num(analyser.EstimateSweepSeconds_UI(cfg)) + " s)",
                     "s", took);
+        ctx.measure(label + "samples' way to the buffers, as the sweep timed it", "s", analyser.stream_delay_s());
     }
 }
 

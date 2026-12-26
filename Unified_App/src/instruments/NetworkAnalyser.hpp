@@ -4,6 +4,7 @@
 #include <string>
 #include <cmath>
 #include <algorithm>  // std::min, std::max, std::clamp
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <cstdio>
@@ -71,16 +72,16 @@ public:
         return std::string(buf);
     }
 
-    // ETA: each point waits for the samples in flight, the settling and the dwell, and then
-    // half a USB transfer on average for the last of them to arrive.
+    // ETA: the timing of the stream, then for each point the settling, the dwell and the
+    // samples' way to the buffers.
     double EstimateSweepSeconds_UI(const Config& c) const {
         if (c.points <= 0) return 0.0;
 
         auto point = [&](double f) {
-            return IN_FLIGHT_S + settle_time_(c, f) + dwell_time_(c, f) + TRANSFER_S / 2;
+            return MARGIN_S + settle_time_(c, f) + dwell_time_(c, f) + delay_s_;
         };
 
-        double total = 0.0;
+        double total = 2 * PROBE_WAIT_S;
         if (c.log_spacing) {
             const double n_1 = (double)std::max(1, c.points - 1);
             const double r = std::pow(c.f_stop / c.f_start, 1.0 / n_1);
@@ -124,10 +125,12 @@ public:
 
     bool done() const { return state_ == State::Done || state_ == State::Idle; }
     bool running() const {
-        return state_ == State::SetTone || state_ == State::WaitSettle ||
+        return state_ == State::Silence || state_ == State::WaitSilence ||
+            state_ == State::Probe || state_ == State::WaitProbe || state_ == State::SetTone || state_ == State::WaitSettle ||
             state_ == State::Capture || state_ == State::NextPoint;
     }
     int  current_index() const { return idx_; }
+    double stream_delay_s() const { return delay_s_; } // how late the last sweep found the samples to arrive
 
     const Config& CurrentConfig() const { return cfg_; }
 
@@ -161,7 +164,7 @@ public:
         mag_dB_.assign(plan_.size(), 0.0);
 
         idx_ = 0;
-        state_ = State::SetTone;
+        state_ = State::Silence;
     }
 
     // ====== MULTI-ADVANCE TICK ======
@@ -173,43 +176,61 @@ public:
                 return;
 
             switch (state_) {
+            // How long samples take to reach the buffers depends on the transport and the
+            // computer, so each sweep times it: the stimulus goes silent, then plays a probe
+            // tone, and where that tone starts in the reference input's samples says which
+            // sample the board was taking when it was sent.
+            case State::Silence: {
+                if (!play_(PROBE_HZ, 0.0)) { fail_sweep_(); return; }
+                rate_ = librador_get_samples_per_second();
+                window_start_ = tone_count_;
+                window_size_ = (int)std::lround(PROBE_WAIT_S * rate_);
+                state_ = State::WaitSilence;
+            } continue;
+
+            case State::WaitSilence: {
+                if (!window_arrived_()) return;
+                if (state_ == State::WaitSilence) state_ = State::Probe;
+            } continue;
+
+            case State::Probe: {
+                probe_sent_ = Clock::now();
+                if (!play_(PROBE_HZ, cfg_.gen_amplitude_v)) { fail_sweep_(); return; }
+                window_start_ = tone_count_;
+                window_size_ = (int)std::lround(PROBE_WAIT_S * rate_);
+                state_ = State::WaitProbe;
+            } continue;
+
+            case State::WaitProbe: {
+                if (!window_arrived_()) return;
+                if (state_ != State::WaitProbe) continue;
+                if (!find_probe_()) { fail_sweep_(); return; }
+                state_ = State::SetTone;
+            } continue;
+
             case State::SetTone: {
                 const auto& p = plan_[idx_];
 
                 const double a_eff = std::min(amp_for_freq_(p.f), cfg_.gen_amplitude_v);
-                double v_min, v_max;
-                if (librador_send_sin_wave(cfg_.gen_channel, p.f, a_eff, cfg_.gen_offset_v) != 0 ||
-                    librador_get_signal_gen_output(cfg_.gen_channel, &tone_hz_, &v_min, &v_max) != 0 ||
-                    librador_get_analog_sample_count(cfg_.ch_input, &tone_count_) != 0) {
+                if (!play_(p.f, a_eff)) {
                     fail_point_();
                     continue;
                 }
                 // The generator's timer realises the request to within about 1 %. The point
                 // is measured, and plotted, at the frequency really played.
                 freqs_[idx_] = tone_hz_;
-                rate_ = librador_get_samples_per_second();
-                window_start_ = tone_count_ +
-                    (uint64_t)std::llround((IN_FLIGHT_S + settle_time_(cfg_, tone_hz_)) * rate_);
+                // The sample the board is taking now, counted from the probe's first.
+                const double since_probe = std::chrono::duration<double>(Clock::now() - probe_sent_).count();
+                window_start_ = probe_start_ +
+                    (uint64_t)std::llround((since_probe + MARGIN_S + settle_time_(cfg_, tone_hz_)) * rate_);
                 window_size_ = (int)std::lround(dwell_time_(cfg_, tone_hz_) * rate_);
                 state_ = State::WaitSettle;
             } continue;
 
             case State::WaitSettle: {
-                uint64_t count;
-                if (librador_get_analog_sample_count(cfg_.ch_input, &count) != 0) {
-                    fail_point_();
-                    continue;
-                }
-                if (count < tone_count_) {
-                    state_ = State::SetTone; // the stream started again from sample 0
-                    continue;
-                }
-                if (count < window_start_ + window_size_) {
-                    // Not yet: accept a single-frame delay. Return without advancing further.
-                    return;
-                }
-                // The window has arrived; advance this frame into Capture
-                state_ = State::Capture;
+                // Not yet: accept a single-frame delay. Return without advancing further.
+                if (!window_arrived_()) return;
+                if (state_ == State::WaitSettle) state_ = State::Capture;
             } continue;
 
             case State::Capture: {
@@ -294,16 +315,18 @@ public:
     }
 
 private:
-    // Samples taken before a tone change can still be on their way for this long after it:
-    // librador's transfers carry 33 ms each (ISO_PACKETS_PER_CTX) and bulk ones land up to
-    // 40 ms apart.
-    static constexpr double TRANSFER_S = 0.033;
-    static constexpr double IN_FLIGHT_S = 0.050;
+    using Clock = std::chrono::steady_clock;
+
+    static constexpr double PROBE_HZ = 1000;
+    // Longer than samples take to arrive: librador keeps about half a second of transfers queued.
+    static constexpr double PROBE_WAIT_S = 0.5;
+    static constexpr double PROBE_BLOCK_S = 0.001; // a period of the probe: how finely its start is found
+    static constexpr double MARGIN_S = 0.005;      // for that, and for the two clocks drifting apart
 
     struct PointPlan { double f; };
     struct IQ { double I = 0.0, Q = 0.0; };
 
-    enum class State { Idle, SetTone, WaitSettle, Capture, NextPoint, Done };
+    enum class State { Idle, Silence, WaitSilence, Probe, WaitProbe, SetTone, WaitSettle, Capture, NextPoint, Done };
 
     Config cfg_;
     State  state_ = State::Idle;
@@ -320,6 +343,12 @@ private:
     uint64_t tone_count_ = 0;
     uint64_t window_start_ = 0;
     int window_size_ = 0;
+
+    // The stream's timing: when the probe tone was sent, the first sample that shows it, and
+    // how long samples take to arrive (a typical figure until a sweep has measured it).
+    Clock::time_point probe_sent_{};
+    uint64_t probe_start_ = 0;
+    double delay_s_ = 0.05;
 
     // ===== timing models =====
     static double dwell_time_(const Config& c, double f) {
@@ -338,6 +367,58 @@ private:
     }
 
     // ===== hardware/flow helpers =====
+    // Plays a sine and notes the frequency it really has and how many samples had arrived.
+    bool play_(double f, double amplitude_v) {
+        double v_min, v_max;
+        return librador_send_sin_wave(cfg_.gen_channel, f, amplitude_v, cfg_.gen_offset_v) == 0 &&
+            librador_get_signal_gen_output(cfg_.gen_channel, &tone_hz_, &v_min, &v_max) == 0 &&
+            librador_get_analog_sample_count(cfg_.ch_input, &tone_count_) == 0;
+    }
+    // Whether the window's samples are in the buffers. A stream that started again counts from
+    // sample 0, so its timing is measured again.
+    bool window_arrived_() {
+        uint64_t count;
+        if (librador_get_analog_sample_count(cfg_.ch_input, &count) != 0) {
+            fail_sweep_();
+            return false;
+        }
+        if (count < tone_count_) {
+            state_ = State::Silence;
+            return true;
+        }
+        return count >= window_start_ + window_size_;
+    }
+    // Finds the probe's first sample in the window: the first block with half the tone the last
+    // one has. False when the tone never shows, as with a reference input that is not wired to
+    // the stimulus.
+    bool find_probe_() {
+        std::vector<double> x(window_size_);
+        if (librador_copy_analog_window(cfg_.ch_input, window_start_, window_size_, x.data()) != 0)
+            return false;
+        const int block = (int)std::lround(PROBE_BLOCK_S * rate_);
+        const auto level = [&](int start) {
+            IQ iq;
+            lockin_accumulate_demean_(std::vector<double>(x.begin() + start, x.begin() + start + block),
+                2.0 * M_PI * tone_hz_ / rate_, 0.0, iq);
+            return std::hypot(iq.I, iq.Q);
+        };
+        const double full = level(window_size_ - block);
+        if (full < 4 * level(0) + 0.05) return false; // volts: well above the noise
+        int start = 0;
+        while (level(start) < full / 2) start += block;
+        probe_start_ = window_start_ + start;
+        delay_s_ = start / rate_;
+        return true;
+    }
+    // Nothing to measure (no samples, or no stimulus on the reference input): gaps from here on.
+    void fail_sweep_() {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::fill(mag_.begin() + idx_, mag_.end(), nan);
+        std::fill(mag_dB_.begin() + idx_, mag_dB_.end(), nan);
+        std::fill(ph_.begin() + idx_, ph_.end(), nan);
+        idx_ = (int)plan_.size();
+        state_ = State::Done;
+    }
     // No samples for this point (no board, or a mode without both inputs): a gap in the plot.
     void fail_point_() {
         mag_[idx_] = std::numeric_limits<double>::quiet_NaN();

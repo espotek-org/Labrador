@@ -654,8 +654,9 @@ inline bool RangeSliderDoubleLog(const char* label,
 	sz_hi = ImGui::CalcTextSize(lbl_hi);
 	const ImU32 col_text = ImGui::GetColorU32(ImGuiCol_Text);
 	const float text_baseline = bb.Min.y + labels_h; // top area is from bb.Min.y up to labels_h
-	// Centred on its grab, but never past the right padding, where the panel would cut it off
-	auto label_x = [&](float x, float w) { return ImMin(x - w * 0.5f, bb.Max.x + right_pad_px - w); };
+	// Centred on its grab, but never over the slider's name on the left or past the right
+	// padding, where the panel would cut it off
+	auto label_x = [&](float x, float w) { return ImClamp(x - w * 0.5f, bb.Min.x, bb.Max.x + right_pad_px - w); };
 	dl->AddText(ImVec2(label_x(x_lo, sz_lo.x), text_baseline - sz_lo.y), col_text, lbl_lo);
 	dl->AddText(ImVec2(label_x(x_hi, sz_hi.x), text_baseline - sz_hi.y), col_text, lbl_hi);
 

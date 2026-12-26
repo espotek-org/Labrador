@@ -188,7 +188,7 @@ chmod +x package_mac.sh
 
 #### Network Analyser
 
-- **Acquire**: Commence frequency sweep.
+- **Acquire**: Commence frequency sweep. It starts with a second of silence and a test tone, to time the board's samples. If the reference channel does not see the tone, the plot stays empty: check that the stimulus generator is wired to it.
 - **Auto Fit**: Automatically set the plot scale to best show the data.
 - **Phase**: Display the phase plot.
 - **Stimulus Generator**: Signal Generator that is the input for the network.
