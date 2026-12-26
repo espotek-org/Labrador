@@ -172,6 +172,13 @@ bool App::rateBetaPopupPending() const
     return !m_rate_beta_popup_shown && !qaRun() && !smokeRun() && m_auto_qa == nullptr;
 }
 
+bool App::animating() const
+{
+    if (qaRun() || smokeRun() || m_auto_qa != nullptr || m_flashing || m_recovering)
+        return true;
+    return connected && m_state && !m_state->paused();
+}
+
 void App::markRateBetaPopupShown()
 {
     m_rate_beta_popup_shown = true;

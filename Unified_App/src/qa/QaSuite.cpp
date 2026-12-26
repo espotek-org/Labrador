@@ -11,6 +11,7 @@
 #include "imgui_te_engine.h"
 #include "imgui_te_ui.h"
 #include "app/App.h"
+#include "app/FrameCache.h"
 #include "app/RateBetaPopup.h"
 #include "librador.h"
 #include "instruments/util.h"
@@ -140,6 +141,51 @@ static void RegisterGuiTests(ImGuiTestEngine* e)
             IM_CHECK_EQ(aio_dma_status(mode, 10, 20, 9, 20), AIO_DMA_IDLE);
         IM_CHECK_EQ(aio_dma_status(2, 10, 20, 10, 19), AIO_DMA_IDLE);
         IM_CHECK_EQ(aio_dma_status(0, 10, 0, 10, 0), AIO_DMA_IDLE);
+    };
+
+    t = IM_REGISTER_TEST(e, "gui", "frame_cache");
+    t->TestFunc = [](ImGuiTestContext*) {
+        // What is drawn for a frame, with and without a graphics stack that
+        // says how old its buffer is. A frame that changed must never be
+        // skipped: the window would stand still, and no capture would show
+        // it, because a frame that is read back is drawn whole.
+        using Action = FrameCache::Action;
+        int age = 1;
+        auto plan = [&](FrameCache& cache, bool track_partial, float x) {
+            ImDrawList list(ImGui::GetDrawListSharedData());
+            list._ResetForNewFrame();
+            list.PushTexture(ImGui::GetIO().Fonts->TexRef);
+            list.PushClipRect(ImVec2(0, 0), ImVec2(800, 600));
+            list.AddRectFilled(ImVec2(x, 100), ImVec2(x + 20, 120), IM_COL32_WHITE);
+            ImDrawData data;
+            data.DisplaySize = ImVec2(800, 600);
+            data.FramebufferScale = ImVec2(1, 1);
+            data.AddDrawList(&list);
+            const FrameCache::Plan p = cache.plan(&data, 800, 600, ImVec4(0, 0, 0, 1), false, track_partial,
+                [](void* a) { return *static_cast<int*>(a); }, &age);
+            if (p.action != Action::Skip)
+                cache.commitPresent(p.frame_dirty);
+            return p;
+        };
+        for (bool track_partial : {false, true})
+        {
+            FrameCache cache;
+            age = 1;
+            IM_CHECK(plan(cache, track_partial, 100).action == Action::Full); // the first
+            IM_CHECK(plan(cache, track_partial, 100).action == Action::Skip); // the same again
+            FrameCache::Plan p = plan(cache, track_partial, 300);
+            IM_CHECK(p.action == (track_partial ? Action::Partial : Action::Full));
+            // where it was and where it is now
+            IM_CHECK(p.draw_dirty.x0 <= 100 && p.draw_dirty.x1 >= 320 && p.draw_dirty.y0 <= 100 && p.draw_dirty.y1 >= 120);
+            age = 2; // the buffer from before the last frame: that one's changes too
+            p = plan(cache, track_partial, 310);
+            IM_CHECK(p.action == (track_partial ? Action::Partial : Action::Full));
+            IM_CHECK(p.draw_dirty.x0 <= 100 && p.draw_dirty.x1 >= 330);
+            age = 0; // unknown
+            IM_CHECK(plan(cache, track_partial, 400).action == Action::Full);
+            cache.invalidate();
+            IM_CHECK(plan(cache, track_partial, 400).action == Action::Full); // the same, but uncovered
+        }
     };
 
     // Diagnostic: dump live window names (run with --qa=dbg when a window

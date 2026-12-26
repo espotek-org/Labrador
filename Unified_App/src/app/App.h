@@ -108,6 +108,7 @@ class App : public AppBase
     // been shown (persisted as "rate_beta_popup_shown"), never in QA or
     // --smoke runs, whose frames are checked and photographed.
     bool rateBetaPopupPending() const;
+    bool animating() const override;
     void markRateBetaPopupShown();
 
     // Help > Report a problem (and the beta popup's link to it).

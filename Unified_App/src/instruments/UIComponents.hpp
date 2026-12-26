@@ -762,13 +762,13 @@ inline void DrawExportRow2Col(const char* whichLabel,    // "OSC1", "Spectrum", 
 		// entry + frame padding + the arrow button square
 		comboWidth = widest + 2.0f * row_style.FramePadding.x + ImGui::GetFrameHeight();
 	}
-	int frame = ImGui::GetFrameCount();
+	const double now = ImGui::GetTime();
 
 	if (state.copiedFlag) {
-		state.copiedFrame = frame;
+		state.copiedAt = now;
 		state.copiedFlag = false;
 	}
-	if ((frame - state.copiedFrame) < state.copiedLingerFrames) {
+	if (now - state.copiedAt < state.copiedLingerS) {
 		// Show different text depending on what we just did
 		btnLabel = state.lastWasClipboard ? "Copied!" : "Saved!";
 	}

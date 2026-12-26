@@ -294,8 +294,8 @@ std::string DeviceFirmwareText();
 struct ExportRowState {
 	int  destComboIdx = 0;     // 0 = clipboard, 1 = csv
 	bool copiedFlag = false; // triggers status flash
-	int  copiedFrame = -1000;
-	int  copiedLingerFrames = 50;
+	double copiedAt = -1000.0; // ImGui::GetTime()
+	double copiedLingerS = 0.8;
 
 	bool lastWasClipboard = true;  // NEW: true = "Copied!", false = "Saved!"
 };
