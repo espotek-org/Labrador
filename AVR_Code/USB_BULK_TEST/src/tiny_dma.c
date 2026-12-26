@@ -106,6 +106,15 @@ static void tiny_dma_stop_channel(DMA_CH_t *ch){
 	cpu_irq_restore(flags);
 }
 
+//Every mode's set-up begins with this, and then writes the channels'
+//registers with interrupts off.  The DMA controller has one temporary
+//register for all its 16- and 24-bit registers, which holds the bytes written
+//so far until the last one is written, and which a read of any channel's
+//TRFCNT fills with that count's high byte.  The USB interrupt reads TRFCNT at
+//every SOF.  When it did so between the bytes of a source address, 0x01 (the
+//high byte of 375) replaced the address's low byte: the channel copied
+//ADCA.CTRLB (0x0201), a steady 28, in place of the ADC's result, and that
+//input stayed wrong until the mode was next built.
 void tiny_dma_flush(void){
 	//The logic analyser's bytes end here, with the two the USART has in hand:
 	//the channel that keeps it sending is stopped with the rest (tiny_uart.c).
@@ -151,6 +160,7 @@ void tiny_dma_set_mode_0(void){
 	global_mode = 0;
 	
 	tiny_dma_flush();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 	
 	// TX UART waveform
 	if(!repeat_forever)
@@ -215,6 +225,7 @@ void tiny_dma_set_mode_0(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
+	cpu_irq_restore(flags);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2);
@@ -229,6 +240,7 @@ void tiny_dma_set_mode_1(void){
 	
 	tiny_dma_flush();
 	tiny_uart_idle_and_empty();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 	
 	//The channel that keeps the USART sending: a byte whenever its data
 	//register is empty.  The start enables it, after the channel that stores
@@ -309,6 +321,7 @@ void tiny_dma_set_mode_1(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 	
+	cpu_irq_restore(flags);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH3_FIRST | ACQ_START_CH2 | ACQ_START_CH0);
@@ -323,6 +336,7 @@ void tiny_dma_set_mode_2(void){
 	global_mode = 2;
 	
 	tiny_dma_flush();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 	
 	// TX UART waveform
 	if(!repeat_forever)
@@ -404,6 +418,7 @@ void tiny_dma_set_mode_2(void){
 				
 	//Must enable last for REPCNT won't work!
 
+	cpu_irq_restore(flags);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
@@ -419,6 +434,7 @@ void tiny_dma_set_mode_3(void){
 	global_mode = 3;
 	tiny_dma_flush();
 	tiny_uart_idle_and_empty();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 
 	// TX UART waveform
 	if(!repeat_forever)
@@ -508,6 +524,7 @@ void tiny_dma_set_mode_3(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
+	cpu_irq_restore(flags);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3);
@@ -523,6 +540,7 @@ void tiny_dma_set_mode_4(void){
 	
 	tiny_dma_flush();
 	tiny_uart_idle_and_empty();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 	
 	//The channel that keeps the USART sending: a byte whenever its data
 	//register is empty.  The start enables it, after the channel that stores
@@ -605,6 +623,7 @@ void tiny_dma_set_mode_4(void){
 	DMA.CH3.DESTADDR1 = (( (uint16_t) &isoBuf[PACKET_SIZE]) >> 8) & 0xFF;
 	DMA.CH3.DESTADDR2 = 0x00;
 		
+	cpu_irq_restore(flags);
 	median_TRFCNT = AIO_DMA_MEDIAN_TRFCNT;
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(AIO_DMA_START_PHASE, ACQ_START_CH2 | ACQ_START_CH3 | ACQ_START_CH0);
@@ -624,6 +643,7 @@ void tiny_dma_set_mode_6(void){
 	global_mode = 6;
 	
 	tiny_dma_flush();
+	irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 	
 	DMA.CH0.REPCNT = 0; //Repeat forever!
 	DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
@@ -688,6 +708,7 @@ void tiny_dma_set_mode_6(void){
 	DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 	DMA.CH2.DESTADDR2 = 0x00;
 		
+	cpu_irq_restore(flags);
 	median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 	median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 	tiny_calibration_start_at_phase(500, ACQ_START_CH2);
@@ -704,6 +725,7 @@ void tiny_dma_set_mode_7(void){
 		global_mode = 7;
 		
 		tiny_dma_flush();
+		irqflags_t flags = cpu_irq_save();  //see tiny_dma_flush
 		
 		DMA.CH0.REPCNT = 0; //Repeat forever!
 		DMA.CH0.CTRLA = DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm;
@@ -768,6 +790,7 @@ void tiny_dma_set_mode_7(void){
 		DMA.CH2.DESTADDR1 = (( (uint16_t) &isoBuf[0]) >> 8) & 0xFF;
 		DMA.CH2.DESTADDR2 = 0x00;
 				
+		cpu_irq_restore(flags);
 		median_TRFCNT = (unsigned short)(PACKET_SIZE * 8UL / 15);  //467us into a half at SOF
 		median_TRFCNT_delay = 1; //Wait a few frames before actually setting median_TRFCNT, in case a SOF interrupt was queued during tiny_dma_set_mode_xxx.
 		tiny_calibration_start_at_phase(500, ACQ_START_CH2);

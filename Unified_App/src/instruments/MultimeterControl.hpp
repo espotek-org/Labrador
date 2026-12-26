@@ -154,8 +154,8 @@ public:
 			}
 			else
 			{
-				// The PSU widget re-sends its own voltage periodically, so the
-				// supply cannot be commandeered from here (Qt forces its PSU
+				// The supply's voltage is the user's setting, which Board sends,
+				// so it is not commandeered from here (Qt forces its PSU
 				// slider to 5 V instead — mainwindow.cpp rSourceIndexChanged)
 				ImGui::TextColored(constants::GRAY_TEXT,
 				    "Set the Power Supply widget to 5.0 V.\n"

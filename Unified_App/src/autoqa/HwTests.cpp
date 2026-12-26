@@ -4,6 +4,7 @@
 #include "autoqa/Plot.h"
 #include "autoqa/Tolerances.h"
 #include "platform/paths.h"
+#include "state/Board.h"
 
 #include "DeviceSession.h"
 #include "JsonWriter.h"
@@ -18,6 +19,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -308,6 +310,15 @@ struct Capture
     ChannelStats stats[2];
 
     const std::vector<double>& samples(int ch) const { return ch == 1 ? window.ch1 : window.ch2; }
+};
+
+// What the hw.supply tests do with the supply while they watch it.
+enum class SupplyUse
+{
+    Steady,   // the app holds 8 V
+    Repeated, // the board is asked for the 8 V it already has, ten times a second
+    Slider,   // the app's supply slider goes from 8 V to 9 V and back
+    Highest   // the app holds 12 V, the most there is, with both generators near their highest
 };
 
 class Suite;
@@ -806,6 +817,7 @@ class Suite
     void wave(TestContext& ctx, int ch, Wave w, double hz);
     void bigSine(TestContext& ctx, int ch, double hz);
     void dcLevels(TestContext& ctx);
+    void supply(TestContext& ctx, SupplyUse use);
     void gain(TestContext& ctx, double g, double hz);
     void sweep(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
@@ -985,6 +997,158 @@ void Suite::bigSine(TestContext& ctx, int ch, double hz)
     checkWave(ctx, "CH" + std::to_string(ch), c, ch,
               "SG" + std::to_string(ch) + " " + spec.text() + " (x3 stage, PSU 8 V) -> CH" +
                   std::to_string(ch) + ", gain 2");
+}
+
+// The supply feeds the generators' output stage, so a wave that reaches up to what it allows
+// shows a supply that drops: its tops are cut off. Until firmware 0x0016 every request for a
+// voltage restarted the converter from nothing, even for the voltage it had, and the app sent
+// one every second: the supply was at its 4.5 V minimum for about 10 ms of each. The tests that
+// set the supply once and measure for a moment never saw it.
+//
+// At 12 V with both generators near their highest, the converter is close to the most it can
+// give, past which more duty cycle gives less. Until 0x0016 its loop ran past that point and
+// stayed there with the output at nothing, which could take the board off USB.
+//
+// The app's own Board sends the settings here, as it does once a display frame.
+void Suite::supply(TestContext& ctx, SupplyUse use)
+{
+    constexpr double SLIDER_TOP_V = 9, BASE_V = 0.5, GAIN = 2;
+    const double SUPPLY_V = use == SupplyUse::Highest ? PSU_MAX_V : 8, VPP = use == SupplyUse::Highest ? 8.5 : 6;
+    constexpr double WATCH_S = 3.2; // three of the app's old one-second repeats
+    constexpr double FRAME_S = 1.0 / 60;
+    DeviceSession& s = session();
+    InstrumentState state;
+    state.supply_v = static_cast<float>(SUPPLY_V);
+    state.gain = GAIN;
+    state.auto_gain = false;
+    state.trigger.on = false; // later tests start with no view trigger
+    const Waveform::Kind shapes[2] = {Waveform::Kind::Sine, Waveform::Kind::Triangle};
+    for (int i = 0; i < 2; i++)
+    {
+        GeneratorState& g = state.gen[i];
+        g.on = true;
+        g.wave = waveformIndex(shapes[i]);
+        g.current().hz = static_cast<float>(ODD_HZ);
+        g.current().vpp = static_cast<float>(VPP);
+        g.current().base_v = static_cast<float>(BASE_V);
+    }
+    Board board;
+    board.onConnected();
+    const auto frame = [&]() {
+        board.update(state, false);
+        std::this_thread::sleep_for(std::chrono::duration<double>(FRAME_S));
+    };
+    for (double t = 0; t < 3 * SETTLE_S; t += FRAME_S)
+        frame();
+
+    SampleWindow w;
+    std::string error;
+    std::atomic<bool> done{false};
+    std::thread watcher([&]() {
+        try
+        {
+            w = s.acquire(WATCH_S);
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+        }
+        done = true;
+    });
+    int requests = 0;
+    try
+    {
+        using clock = std::chrono::steady_clock;
+        const auto start = clock::now();
+        double repeated_at = 0;
+        while (!done)
+        {
+            const double t = std::chrono::duration<double>(clock::now() - start).count();
+            if (use == SupplyUse::Slider) // up for half the time and down for the other half
+                state.supply_v = static_cast<float>(
+                    SUPPLY_V + (SLIDER_TOP_V - SUPPLY_V) * std::max(0.0, 1 - std::fabs(2 * t / WATCH_S - 1)));
+            if (use == SupplyUse::Repeated && t - repeated_at >= 0.1)
+            {
+                applyPsu(SUPPLY_V);
+                repeated_at = t;
+                requests++;
+            }
+            frame();
+        }
+    }
+    catch (...)
+    {
+        watcher.join();
+        throw;
+    }
+    watcher.join();
+    if (!error.empty())
+        throw std::runtime_error(error);
+    if (use == SupplyUse::Repeated)
+        ctx.measure("requests for the voltage it already had", "", requests, std::nullopt, 10);
+    ctx.measure("USB frames lost or corrupt in the window (of " +
+                    std::to_string(w.frames.ok + w.frames.dropped + w.frames.bad_checksum) + ")",
+                "", static_cast<double>(w.frames.dropped + w.frames.bad_checksum), 0, std::nullopt, 0);
+
+    Plot plot("Highest voltage of each period, supply " + num(SUPPLY_V) +
+                  (use == SupplyUse::Slider ? " V to " + num(SLIDER_TOP_V) + " V and back" : " V"),
+              "time (s)", "volts");
+    size_t worst_at = 0;
+    double worst = INFINITY;
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        SignalOutput out;
+        if (librador_get_signal_gen_output(ch, &out.frequency_hz, &out.v_min, &out.v_max) != 0)
+            throw std::runtime_error("librador does not know what SG" + std::to_string(ch) + " plays");
+        checkLostFrameShift(ctx, ch, out, true);
+        const std::vector<double>& y = ch == 1 ? w.ch1 : w.ch2;
+        const double period = w.sample_rate_hz / out.frequency_hz; // samples
+        const size_t periods = static_cast<size_t>(static_cast<double>(y.size()) / period);
+        const double limit = out.v_max - tol::level(out.v_max, GAIN);
+        Plot::Series peaks;
+        peaks.rgb = ch == 1 ? Plot::BLUE : Plot::ORANGE;
+        peaks.label = "CH" + std::to_string(ch);
+        double lowest = INFINITY;
+        int cut_off = 0;
+        for (size_t k = 0; k < periods; k++)
+        {
+            const auto from = y.begin() + static_cast<std::ptrdiff_t>(static_cast<double>(k) * period);
+            const double peak = *std::max_element(from, from + static_cast<std::ptrdiff_t>(period));
+            cut_off += peak < limit;
+            lowest = std::min(lowest, peak);
+            if (peak < worst)
+            {
+                worst = peak;
+                worst_at = static_cast<size_t>(from - y.begin());
+            }
+            peaks.x.push_back(static_cast<double>(k) / out.frequency_hz);
+            peaks.y.push_back(peak);
+        }
+        const std::string name = "CH" + std::to_string(ch);
+        ctx.measure(name + " periods with their top cut off (of " + std::to_string(periods) + ")", "", cut_off, 0,
+                    std::nullopt, 0);
+        ctx.measure(name + " lowest top of a period", "V", lowest, out.v_max, limit);
+        plot.add(peaks);
+        if (ch == 1)
+            plot.hline(limit, Plot::GREEN, "limit");
+    }
+    const std::string png = ctx.path("plots", "tops.png");
+    plot.save(ctx.absolute(png));
+    ctx.artifact(png, "png", "the highest voltage of each period on both inputs: a supply that drops cuts it off");
+    // The rows around the lowest top, where a drop is if there was one.
+    const size_t first = worst_at > CSV_KEEP_ROWS / 2 ? worst_at - CSV_KEEP_ROWS / 2 : 0;
+    const size_t last = std::min(first + CSV_KEEP_ROWS, w.ch1.size());
+    const std::string csv = ctx.path("captures", "lowest_top.csv");
+    {
+        const auto part = [first, last](const std::vector<double>& y) {
+            return std::vector<double>(y.begin() + static_cast<std::ptrdiff_t>(first),
+                                       y.begin() + static_cast<std::ptrdiff_t>(last));
+        };
+        std::ofstream file(ctx.absolute(csv), std::ios::binary | std::ios::trunc);
+        writeSamplesCsv(file, part(w.ch1), part(w.ch2), w.sample_rate_hz, 0);
+    }
+    ctx.artifact(csv, "csv", "both inputs around the period with the lowest top");
+    board.shutDown();
 }
 
 void Suite::dcLevels(TestContext& ctx)
@@ -2127,6 +2291,18 @@ std::vector<HwTest> Suite::catalogue(Level level)
             "SG" + std::to_string(ch) + " 6 Vpp 831 Hz sine through the x3 output stage (PSU raised to 8 V)",
             ch == 1 ? sg1 : sg2, [ch](Suite& s, TestContext& c) { s.bigSine(c, ch, ODD_HZ); });
     }
+    add("hw.supply.steady_831hz",
+        "The app holds the supply at 8 V for 3 s: no top of a 6.5 V, 831 Hz wave on either generator is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Steady); });
+    add("hw.supply.repeated_831hz",
+        "Asking the board again for the supply voltage it has does not disturb it: no 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Repeated); });
+    add("hw.supply.slider_831hz",
+        "The app's supply slider moves from 8 V to 9 V and back: no top of a 6.5 V, 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Slider); });
+    add("hw.supply.highest_831hz",
+        "The app holds the supply at 12 V with both generators up to 9 V for 3 s: no top of an 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Highest); });
     add("hw.siggen.dc_levels", "DC levels 0.25-6 V on both generators read back on both inputs", both,
         [](Suite& s, TestContext& c) { s.dcLevels(c); });
     for (const double g : {0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0})
