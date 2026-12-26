@@ -378,6 +378,12 @@ void App::pollDevice()
     }
     else if (!m_device_present && librador_is_connected())
         librador_disconnect();
+    // A board that restarts by itself is off the bus for about 0.37 s, less
+    // than this poll's period, so it may never be seen missing. But librador's
+    // stream ended with it: every transfer failed. The next poll connects to
+    // the board again, which has forgotten its settings.
+    else if (connected && librador_is_connected() && !librador_iso_thread_is_active())
+        librador_disconnect();
     // The instruments are connected only to a board on the bundled firmware.
     // On other firmware librador stays connected (librador_connect() is 1) so
     // that the flash dialog can send the board to its bootloader, but nothing

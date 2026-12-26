@@ -12,6 +12,7 @@
 #define TINY_TIMER_H_
 
 void tiny_timer_setup(void);
+void tiny_psu_loop(void); //the body of the TC_PSU_OVF interrupt (usb_isr.s)
 void tiny_spi_setup(void);
 
 
