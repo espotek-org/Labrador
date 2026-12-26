@@ -743,6 +743,9 @@ void AutoQa::shotFrame(App& app)
             error = e.what();
         }
         m_runner.finish(failure, skip, error);
+        // What follows the tour uses the same window: leave it nothing extra.
+        app.showPinoutDiagram(false);
+        app.showNetworkAnalyser(false);
         m_shot++;
         m_step = ShotStep::Setup;
         return;
