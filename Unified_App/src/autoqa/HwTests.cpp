@@ -3,7 +3,9 @@
 #include "autoqa/Environment.h"
 #include "autoqa/Plot.h"
 #include "autoqa/Tolerances.h"
+#include "instruments/NetworkAnalyser.hpp"
 #include "platform/paths.h"
+#include "state/Board.h"
 
 #include "DeviceSession.h"
 #include "JsonWriter.h"
@@ -18,6 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +38,8 @@ using Wave = SignalSpec::Wave;
 
 constexpr double SETTLE_S = 0.5;          // after configuring the generators and scope
 constexpr size_t CSV_KEEP_ROWS = 5000;    // rows saved per CSV artifact
+constexpr double NETWORK_SWEEP_TIMEOUT_S = 30; // two points take about a second and a half
+constexpr double NETWORK_FIT_S = 0.02;         // of samples after a sweep, and four periods more
 // A soak judges the running stream one window at a time. A level asks for a number of clean
 // windows; a window that is not clean is an interruption.
 constexpr double SOAK_WINDOW_S = 60;
@@ -71,6 +76,8 @@ constexpr double SWEEP_SHOWS_LOST_FRAMES_FROM_HZ = 100;
 // of undisturbed periods, which must be at least GAIN_MIN_STRETCH_S.
 constexpr double GAIN_WINDOW_S = 0.25;
 constexpr double GAIN_MIN_STRETCH_S = 0.04;
+// How much of the app's own stream a replug test judges at a time.
+constexpr double LIVE_WINDOW_S = 0.25;
 const Wave WAVES[] = {Wave::Sine, Wave::Square, Wave::Triangle, Wave::Sawtooth};
 // The waveform tests run at 2237 Hz and again at exactly 831 Hz (owner's requirement, a hard
 // constraint: every waveform test has an 831 Hz version). At the default rate tier the scope
@@ -310,6 +317,15 @@ struct Capture
     const std::vector<double>& samples(int ch) const { return ch == 1 ? window.ch1 : window.ch2; }
 };
 
+// What the hw.supply tests do with the supply while they watch it.
+enum class SupplyUse
+{
+    Steady,   // the app holds 8 V
+    Repeated, // the board is asked for the 8 V it already has, ten times a second
+    Slider,   // the app's supply slider goes from 8 V to 9 V and back
+    Highest   // the app holds 12 V, the most there is, with both generators near their highest
+};
+
 class Suite;
 using TestFn = std::function<void(Suite&, TestContext&)>;
 struct HwTest
@@ -354,6 +370,8 @@ class Suite
     void startIteration();
     // Runs these planned tests in order, on the calling thread.
     void run(const std::vector<PlannedTest>& planned);
+    void judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live);
+    void judgeLivePeak(TestContext& ctx, const std::string& when, double gain);
 
   private:
     // --- helpers ---------------------------------------------------------
@@ -425,8 +443,15 @@ class Suite
         c.out[0] = applySignal(1, sg1);
         c.out[1] = applySignal(2, sg2);
         s.configureScope(mode, gain, SETTLE_S);
-        c.window = s.acquire(seconds);
-        const double lsb = scopeLsbVolts(gain);
+        capture(ctx, name, c, seconds);
+        return c;
+    }
+
+    // Takes the capture `c` describes from the session librador has now.
+    void capture(TestContext& ctx, const std::string& name, Capture& c, double seconds)
+    {
+        c.window = DeviceSession::acquire(seconds);
+        const double lsb = scopeLsbVolts(c.gain);
         c.stats[0] = analyseChannel(c.window.ch1, c.window.sample_rate_hz, lsb);
         if (!c.window.ch2.empty())
             c.stats[1] = analyseChannel(c.window.ch2, c.window.sample_rate_hz, lsb);
@@ -442,7 +467,7 @@ class Suite
             writeSamplesCsv(out, ch1, ch2, c.window.sample_rate_hz, 0);
         }
         ctx.artifact(csv, "csv", name + ": first " + std::to_string(CSV_KEEP_ROWS) + " samples (SG1 " +
-                                     sg1.text() + ", SG2 " + sg2.text() + ", gain " + num(gain) + ")");
+                                     c.spec[0].text() + ", SG2 " + c.spec[1].text() + ", gain " + num(c.gain) + ")");
         // Every capture fails on a lost or corrupt frame, whatever else it checks: librador
         // fills a lost frame with a repeat, so the window no longer holds what the inputs saw.
         // A check that only looks at a swing or a level can still pass on such a window (the
@@ -451,7 +476,6 @@ class Suite
         ctx.measure(name + ": USB frames lost or corrupt in the window (of " +
                         std::to_string(f.ok + f.dropped + f.bad_checksum) + ")",
                     "", static_cast<double>(f.dropped + f.bad_checksum), 0, std::nullopt, 0);
-        return c;
     }
 
     void checkDacLevels(TestContext& ctx, const std::string& label, const SignalSpec& spec,
@@ -619,6 +643,7 @@ class Suite
         plot.add(expected);
         std::string file = label;
         std::replace(file.begin(), file.end(), ' ', '_');
+        file.erase(std::remove(file.begin(), file.end(), ':'), file.end()); // not allowed on Windows
         const std::string png = ctx.path("plots", file + ".png");
         plot.save(ctx.absolute(png));
         ctx.artifact(png, "png", label + ": captured waveform (blue), best fit (red) and expected (green dashed)");
@@ -806,8 +831,10 @@ class Suite
     void wave(TestContext& ctx, int ch, Wave w, double hz);
     void bigSine(TestContext& ctx, int ch, double hz);
     void dcLevels(TestContext& ctx);
+    void supply(TestContext& ctx, SupplyUse use);
     void gain(TestContext& ctx, double g, double hz);
     void sweep(TestContext& ctx, double f);
+    void network(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
     void modeFast(TestContext& ctx, double hz);
     void tierModes(TestContext& ctx, ScopeRateTier tier);
@@ -987,6 +1014,158 @@ void Suite::bigSine(TestContext& ctx, int ch, double hz)
                   std::to_string(ch) + ", gain 2");
 }
 
+// The supply feeds the generators' output stage, so a wave that reaches up to what it allows
+// shows a supply that drops: its tops are cut off. Until firmware 0x0016 every request for a
+// voltage restarted the converter from nothing, even for the voltage it had, and the app sent
+// one every second: the supply was at its 4.5 V minimum for about 10 ms of each. The tests that
+// set the supply once and measure for a moment never saw it.
+//
+// At 12 V with both generators near their highest, the converter is close to the most it can
+// give, past which more duty cycle gives less. Until 0x0016 its loop ran past that point and
+// stayed there with the output at nothing, which could take the board off USB.
+//
+// The app's own Board sends the settings here, as it does once a display frame.
+void Suite::supply(TestContext& ctx, SupplyUse use)
+{
+    constexpr double SLIDER_TOP_V = 9, BASE_V = 0.5, GAIN = 2;
+    const double SUPPLY_V = use == SupplyUse::Highest ? PSU_MAX_V : 8, VPP = use == SupplyUse::Highest ? 8.5 : 6;
+    constexpr double WATCH_S = 3.2; // three of the app's old one-second repeats
+    constexpr double FRAME_S = 1.0 / 60;
+    DeviceSession& s = session();
+    InstrumentState state;
+    state.supply_v = static_cast<float>(SUPPLY_V);
+    state.gain = GAIN;
+    state.auto_gain = false;
+    state.trigger.on = false; // later tests start with no view trigger
+    const Waveform::Kind shapes[2] = {Waveform::Kind::Sine, Waveform::Kind::Triangle};
+    for (int i = 0; i < 2; i++)
+    {
+        GeneratorState& g = state.gen[i];
+        g.on = true;
+        g.wave = waveformIndex(shapes[i]);
+        g.current().hz = static_cast<float>(ODD_HZ);
+        g.current().vpp = static_cast<float>(VPP);
+        g.current().base_v = static_cast<float>(BASE_V);
+    }
+    Board board;
+    board.onConnected();
+    const auto frame = [&]() {
+        board.update(state, false);
+        std::this_thread::sleep_for(std::chrono::duration<double>(FRAME_S));
+    };
+    for (double t = 0; t < 3 * SETTLE_S; t += FRAME_S)
+        frame();
+
+    SampleWindow w;
+    std::string error;
+    std::atomic<bool> done{false};
+    std::thread watcher([&]() {
+        try
+        {
+            w = s.acquire(WATCH_S);
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+        }
+        done = true;
+    });
+    int requests = 0;
+    try
+    {
+        using clock = std::chrono::steady_clock;
+        const auto start = clock::now();
+        double repeated_at = 0;
+        while (!done)
+        {
+            const double t = std::chrono::duration<double>(clock::now() - start).count();
+            if (use == SupplyUse::Slider) // up for half the time and down for the other half
+                state.supply_v = static_cast<float>(
+                    SUPPLY_V + (SLIDER_TOP_V - SUPPLY_V) * std::max(0.0, 1 - std::fabs(2 * t / WATCH_S - 1)));
+            if (use == SupplyUse::Repeated && t - repeated_at >= 0.1)
+            {
+                applyPsu(SUPPLY_V);
+                repeated_at = t;
+                requests++;
+            }
+            frame();
+        }
+    }
+    catch (...)
+    {
+        watcher.join();
+        throw;
+    }
+    watcher.join();
+    if (!error.empty())
+        throw std::runtime_error(error);
+    if (use == SupplyUse::Repeated)
+        ctx.measure("requests for the voltage it already had", "", requests, std::nullopt, 10);
+    ctx.measure("USB frames lost or corrupt in the window (of " +
+                    std::to_string(w.frames.ok + w.frames.dropped + w.frames.bad_checksum) + ")",
+                "", static_cast<double>(w.frames.dropped + w.frames.bad_checksum), 0, std::nullopt, 0);
+
+    Plot plot("Highest voltage of each period, supply " + num(SUPPLY_V) +
+                  (use == SupplyUse::Slider ? " V to " + num(SLIDER_TOP_V) + " V and back" : " V"),
+              "time (s)", "volts");
+    size_t worst_at = 0;
+    double worst = INFINITY;
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        SignalOutput out;
+        if (librador_get_signal_gen_output(ch, &out.frequency_hz, &out.v_min, &out.v_max) != 0)
+            throw std::runtime_error("librador does not know what SG" + std::to_string(ch) + " plays");
+        checkLostFrameShift(ctx, ch, out, true);
+        const std::vector<double>& y = ch == 1 ? w.ch1 : w.ch2;
+        const double period = w.sample_rate_hz / out.frequency_hz; // samples
+        const size_t periods = static_cast<size_t>(static_cast<double>(y.size()) / period);
+        const double limit = out.v_max - tol::level(out.v_max, GAIN);
+        Plot::Series peaks;
+        peaks.rgb = ch == 1 ? Plot::BLUE : Plot::ORANGE;
+        peaks.label = "CH" + std::to_string(ch);
+        double lowest = INFINITY;
+        int cut_off = 0;
+        for (size_t k = 0; k < periods; k++)
+        {
+            const auto from = y.begin() + static_cast<std::ptrdiff_t>(static_cast<double>(k) * period);
+            const double peak = *std::max_element(from, from + static_cast<std::ptrdiff_t>(period));
+            cut_off += peak < limit;
+            lowest = std::min(lowest, peak);
+            if (peak < worst)
+            {
+                worst = peak;
+                worst_at = static_cast<size_t>(from - y.begin());
+            }
+            peaks.x.push_back(static_cast<double>(k) / out.frequency_hz);
+            peaks.y.push_back(peak);
+        }
+        const std::string name = "CH" + std::to_string(ch);
+        ctx.measure(name + " periods with their top cut off (of " + std::to_string(periods) + ")", "", cut_off, 0,
+                    std::nullopt, 0);
+        ctx.measure(name + " lowest top of a period", "V", lowest, out.v_max, limit);
+        plot.add(peaks);
+        if (ch == 1)
+            plot.hline(limit, Plot::GREEN, "limit");
+    }
+    const std::string png = ctx.path("plots", "tops.png");
+    plot.save(ctx.absolute(png));
+    ctx.artifact(png, "png", "the highest voltage of each period on both inputs: a supply that drops cuts it off");
+    // The rows around the lowest top, where a drop is if there was one.
+    const size_t first = worst_at > CSV_KEEP_ROWS / 2 ? worst_at - CSV_KEEP_ROWS / 2 : 0;
+    const size_t last = std::min(first + CSV_KEEP_ROWS, w.ch1.size());
+    const std::string csv = ctx.path("captures", "lowest_top.csv");
+    {
+        const auto part = [first, last](const std::vector<double>& y) {
+            return std::vector<double>(y.begin() + static_cast<std::ptrdiff_t>(first),
+                                       y.begin() + static_cast<std::ptrdiff_t>(last));
+        };
+        std::ofstream file(ctx.absolute(csv), std::ios::binary | std::ios::trunc);
+        writeSamplesCsv(file, part(w.ch1), part(w.ch2), w.sample_rate_hz, 0);
+    }
+    ctx.artifact(csv, "csv", "both inputs around the period with the lowest top");
+    board.shutDown();
+}
+
 void Suite::dcLevels(TestContext& ctx)
 {
     std::vector<double> set[2], err[2], tol_hi[2];
@@ -1131,6 +1310,100 @@ void Suite::sweep(TestContext& ctx, double f)
         checkWave(ctx, "CH" + std::to_string(ch), c, ch,
                   num(f) + " Hz sine on SG" + std::to_string(ch) + ", CH" + std::to_string(ch),
                   f <= MAX_SHAPE_FREQUENCY_HZ, f >= SWEEP_SHOWS_LOST_FRAMES_FROM_HZ);
+    }
+}
+
+// The app's network analyser on a network of known gain. The loopback has no path from one
+// generator to both inputs, so the network's output is the other generator, already playing
+// the frequency the sweep ends on at half the stimulus's swing. The sweep has two points, the
+// first two octaves below: a second point measured on samples from before the tone changed
+// finds the first point's tone on the reference input and reads a wrong gain.
+// Both generators play on after the sweep, so the point is judged against sines fitted to the
+// samples that follow it: the same signals, crosstalk included, by other arithmetic. That holds
+// at every frequency, and for the phase, which depends on when the generators started. The
+// ratio of the swings is judged too, up to MAX_SHAPE_FREQUENCY_HZ: above that the crosstalk
+// between the channels, which grows with frequency (at 44527 Hz CH2 reads 18 % of SG1 alone and
+// CH1 5 % of SG2 alone), moves the gain by more than the limit.
+// The firmware sets its DMA up again when a generator's buffer changes length (udc.c, 0xa1 and
+// 0xa2), which can tear the frame in progress. The analyser measures well after that, so the
+// sweep may lose one frame for each such change and no other.
+void Suite::network(TestContext& ctx, double f)
+{
+    for (int ch = 1; ch <= 2; ch++)
+    {
+        const int other = 3 - ch;
+        const std::string label = "SG" + std::to_string(ch) + " as the stimulus: ";
+        NetworkAnalyser::Config cfg;
+        cfg.gen_channel = ch;
+        cfg.ch_input = ch;
+        cfg.ch_output = other;
+        cfg.f_start = f / 4;
+        cfg.f_stop = f;
+        cfg.points = 2;
+        const SignalSpec response = SignalSpec::periodic(Wave::Sine, f, cfg.gen_amplitude_v / 2, 0.5);
+        DeviceSession& s = session();
+        applyPsu(PSU_MIN_V);
+        const SignalOutput out = applySignal(other, response);
+        applySignal(ch, SignalSpec::periodic(Wave::Sine, 1000, 1, 0.5)); // the 512 samples the sweep starts with
+        s.configureScope(ScopeMode::Ch1Ch2, 4, SETTLE_S);
+
+        const auto buffer_length = [](double hz) { return 2 * (static_cast<int>(std::min(1e6 / hz, 512.0)) / 2); };
+        const int length_changes = (buffer_length(cfg.f_start) != 512) +
+                                   (buffer_length(cfg.f_stop) != buffer_length(cfg.f_start));
+        const FrameStats before = FrameStats::now();
+        NetworkAnalyser analyser;
+        const auto start = std::chrono::steady_clock::now();
+        const auto elapsed = [start] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        };
+        analyser.StartSweep(cfg);
+        while (!analyser.done())
+        {
+            analyser.Tick();
+            if (elapsed() > NETWORK_SWEEP_TIMEOUT_S)
+                ctx.fail(label + "the sweep did not finish in " + num(NETWORK_SWEEP_TIMEOUT_S) + " s");
+            std::this_thread::sleep_for(std::chrono::milliseconds(16)); // the app ticks once a display frame
+        }
+        const double took = elapsed();
+        const FrameStats lost = FrameStats::now().since(before);
+        ctx.measure(label + "USB frames lost or corrupt during the sweep (the generator's buffer changed length " +
+                        std::to_string(length_changes) + " times)", "",
+                    static_cast<double>(lost.dropped + lost.bad_checksum), 0, std::nullopt, length_changes);
+
+        SignalOutput stimulus;
+        const int rc = librador_get_signal_gen_output(ch, &stimulus.frequency_hz, &stimulus.v_min, &stimulus.v_max);
+        if (rc != 0)
+            ctx.fail(label + "librador_get_signal_gen_output returned " + std::to_string(rc));
+        const double expected = 20 * std::log10((out.v_max - out.v_min) / (stimulus.v_max - stimulus.v_min));
+        const double gain = analyser.mag_dB().at(1);
+        const double phase = analyser.phase_rad().at(1);
+        if (f <= MAX_SHAPE_FREQUENCY_HZ)
+            ctx.measure(label + "gain at " + num(f) + " Hz, against the generators' swings", "dB", gain, expected,
+                        expected - tol::NETWORK_GAIN_DB, expected + tol::NETWORK_GAIN_DB);
+        else
+            ctx.measure(label + "gain at " + num(f) + " Hz (the generators' swings alone would give " + num(expected) +
+                            " dB)", "dB", gain);
+
+        const SampleWindow w = s.acquire(NETWORK_FIT_S + 4 / f);
+        ctx.measure(label + "USB frames lost or corrupt in the samples after the sweep", "",
+                    static_cast<double>(w.frames.dropped + w.frames.bad_checksum), 0, std::nullopt, 0);
+        // Time 0 at the window's middle, where the fitted phase is surest.
+        const auto fit = [&](const std::vector<double>& y) {
+            return fitWave(Wave::Sine, stimulus.frequency_hz, 0.001, y, w.sample_rate_hz,
+                           static_cast<double>(y.size() / 2));
+        };
+        const WaveFit reference = fit(ch == 1 ? w.ch1 : w.ch2);
+        const WaveFit output = fit(ch == 1 ? w.ch2 : w.ch1);
+        const double fitted_gain = 20 * std::log10(output.vpp() / reference.vpp());
+        const double fitted_phase = std::remainder(2 * M_PI * (output.phase - reference.phase), 2 * M_PI);
+        ctx.measure(label + "gain against the sines fitted to the samples after the sweep", "dB", gain, fitted_gain,
+                    fitted_gain - tol::NETWORK_FIT_GAIN_DB, fitted_gain + tol::NETWORK_FIT_GAIN_DB);
+        ctx.measure(label + "phase", "rad", phase);
+        ctx.measure(label + "phase less that of the fitted sines", "rad", std::remainder(phase - fitted_phase, 2 * M_PI),
+                    0, -tol::NETWORK_FIT_PHASE_RAD, tol::NETWORK_FIT_PHASE_RAD);
+        ctx.measure(label + "sweep time (the button's estimate was " + num(analyser.EstimateSweepSeconds_UI(cfg)) + " s)",
+                    "s", took);
+        ctx.measure(label + "samples' way to the buffers, as the sweep timed it", "s", analyser.stream_delay_s());
     }
 }
 
@@ -2127,6 +2400,18 @@ std::vector<HwTest> Suite::catalogue(Level level)
             "SG" + std::to_string(ch) + " 6 Vpp 831 Hz sine through the x3 output stage (PSU raised to 8 V)",
             ch == 1 ? sg1 : sg2, [ch](Suite& s, TestContext& c) { s.bigSine(c, ch, ODD_HZ); });
     }
+    add("hw.supply.steady_831hz",
+        "The app holds the supply at 8 V for 3 s: no top of a 6.5 V, 831 Hz wave on either generator is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Steady); });
+    add("hw.supply.repeated_831hz",
+        "Asking the board again for the supply voltage it has does not disturb it: no 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Repeated); });
+    add("hw.supply.slider_831hz",
+        "The app's supply slider moves from 8 V to 9 V and back: no top of a 6.5 V, 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Slider); });
+    add("hw.supply.highest_831hz",
+        "The app holds the supply at 12 V with both generators up to 9 V for 3 s: no top of an 831 Hz wave is cut off", both,
+        [](Suite& s, TestContext& c) { s.supply(c, SupplyUse::Highest); });
     add("hw.siggen.dc_levels", "DC levels 0.25-6 V on both generators read back on both inputs", both,
         [](Suite& s, TestContext& c) { s.dcLevels(c); });
     for (const double g : {0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0})
@@ -2148,6 +2433,12 @@ std::vector<HwTest> Suite::catalogue(Level level)
     {
         add("hw.sweep.f" + idNum(f) + "hz", "Frequency sweep: " + num(f) + " Hz sine on each generator in turn, frequency, levels and shape",
             both, [f](Suite& s, TestContext& c) { s.sweep(c, f); });
+    }
+    for (const double f : {113.0, ODD_HZ, BASE_HZ, 5477.0, 10477.0, 19433.0, 44527.0, 62500.0})
+    {
+        add("hw.network.f" + idNum(f) + "hz",
+            "Network analyser: the gain it reads at " + num(f) + " Hz, with the other generator as a network of known gain",
+            both, [f](Suite& s, TestContext& c) { s.network(c, f); });
     }
     add("hw.mode.scope1", "Scope mode scope1 (CH1 only, 375 kS/s at the default tier) with a 2237 Hz sine", sg1,
         [](Suite& s, TestContext& c) { s.modeScope1(c, BASE_HZ); });
@@ -2282,6 +2573,48 @@ void Suite::run(const std::vector<PlannedTest>& planned)
     m_session.reset();
 }
 
+void Suite::judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live)
+{
+    Capture c;
+    c.gain = live.gain;
+    const int channels = live.ch2 ? 2 : 1;
+    for (int ch = 1; ch <= channels; ch++)
+    {
+        c.spec[ch - 1] = live.sg[ch - 1];
+        // What librador last sent the generator, which is what the board should be playing.
+        SignalOutput& out = c.out[ch - 1];
+        const int rc = librador_get_signal_gen_output(ch, &out.frequency_hz, &out.v_min, &out.v_max);
+        if (rc != 0)
+            throw std::runtime_error("cannot read back SG" + std::to_string(ch) + "'s setting (code " +
+                                     std::to_string(rc) + ")");
+    }
+    capture(ctx, when, c, LIVE_WINDOW_S);
+    for (int ch = 1; ch <= channels; ch++)
+    {
+        const std::string label = when + ": CH" + std::to_string(ch);
+        checkDacLevels(ctx, when + ": SG" + std::to_string(ch), c.spec[ch - 1], c.out[ch - 1]);
+        checkWave(ctx, label, c, ch, label + ", SG" + std::to_string(ch) + " " + c.spec[ch - 1].text());
+    }
+}
+
+void Suite::judgeLivePeak(TestContext& ctx, const std::string& when, double gain)
+{
+    SignalOutput out;
+    const int rc = librador_get_signal_gen_output(1, &out.frequency_hz, &out.v_min, &out.v_max);
+    if (rc != 0)
+        throw std::runtime_error("cannot read back SG1's setting (code " + std::to_string(rc) + ")");
+    const SampleWindow w = DeviceSession::acquire(LIVE_WINDOW_S);
+    const double per_period = w.sample_rate_hz / out.frequency_hz;
+    std::vector<double> peaks;
+    for (size_t k = 0; (k + 1) * per_period <= static_cast<double>(w.ch1.size()); k++)
+        peaks.push_back(*std::max_element(w.ch1.begin() + static_cast<size_t>(k * per_period),
+                                          w.ch1.begin() + static_cast<size_t>((k + 1) * per_period)));
+    std::nth_element(peaks.begin(), peaks.begin() + peaks.size() / 2, peaks.end());
+    const double allowed = tol::level(out.v_max, gain);
+    ctx.measure(when + ": CH1 median peak of a wave that needs the raised supply", "V", peaks[peaks.size() / 2],
+                out.v_max, out.v_max - allowed, out.v_max + allowed);
+}
+
 std::vector<TestSpec> specsOfGroup(Level level, const std::string& group)
 {
     std::vector<TestSpec> specs;
@@ -2324,5 +2657,15 @@ void HardwareTests::startIteration()
 void HardwareTests::run(const std::vector<PlannedTest>& planned)
 {
     m_impl->suite.run(planned);
+}
+
+void HardwareTests::judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live)
+{
+    m_impl->suite.judgeLive(ctx, when, live);
+}
+
+void HardwareTests::judgeLivePeak(TestContext& ctx, const std::string& when, double gain)
+{
+    m_impl->suite.judgeLivePeak(ctx, when, gain);
 }
 } // namespace autoqa

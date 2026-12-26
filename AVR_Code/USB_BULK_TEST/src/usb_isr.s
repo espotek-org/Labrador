@@ -1,7 +1,7 @@
 /*
- * usb_isr.s - entry and exit of the two USB interrupts, and the gain
- * switch's register saving, written by hand so that they leave the data bus
- * free every few cycles.
+ * usb_isr.s - entry and exit of the two USB interrupts and the power
+ * supply's, and the gain switch's register saving, written by hand so that
+ * they leave the data bus free every few cycles.
  *
  * The signal generators are DMA channels that move one sample per timer tick
  * (every 48 CPU cycles at 1 MSa/s).  An XMEGA DMA channel holds only one
@@ -14,11 +14,11 @@
  * 32 stores in a row cost SG2 a third of a tick each time, and with a NOP
  * after every fourth store the cost was gone.
  *
- * So both vectors save and restore the registers the C calling convention
+ * So these vectors save and restore the registers the C calling convention
  * lets a function clobber, with a NOP after at most four bus cycles, and
- * call their handlers in ASF/xmega/drivers/usb/usb_device.c as ordinary
- * functions.  A handler that uses a call-saved register still saves it in
- * its own prologue, so the C stays free to change; the hot paths
+ * call their handlers (ASF/xmega/drivers/usb/usb_device.c, tiny_timer.c) as
+ * ordinary functions.  A handler that uses a call-saved register still saves
+ * it in its own prologue, so the C stays free to change; the hot paths
  * (udd_interrupt_tc for the iso6 data endpoints, udd_interrupt_bus_event for
  * SOF) are kept clear of call-saved registers so that prologue stays empty.
  *
@@ -93,6 +93,15 @@ USB_BUSEVENT_vect:
 	call	udd_interrupt_bus_event
 	usb_isr_leave
 	.size	USB_BUSEVENT_vect, . - USB_BUSEVENT_vect
+
+	; The power supply's regulating loop (TC_PSU_OVF, tiny_timer.c).
+	.global	TCD1_OVF_vect
+	.type	TCD1_OVF_vect, @function
+TCD1_OVF_vect:
+	usb_isr_enter
+	call	tiny_psu_loop
+	usb_isr_leave
+	.size	TCD1_OVF_vect, . - TCD1_OVF_vect
 
 	; The gain switch (tiny_adc.c), called from the acquisition DMA's block
 	; interrupts.  The C body saves no call-saved register it doesn't use,

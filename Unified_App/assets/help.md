@@ -53,7 +53,14 @@ chmod +x package_mac.sh
 #### About the board
 
 - This application controls the EspoTek Labrador Board.
-- Not all pins are utilised by this application. See Pinout below for a diagram showing the location of all pins used by this application.
+- Every pin has a short name of its own, which this application uses wherever it mentions a pin. The Pinout Diagram below shows where each one is.
+- **OSC1-DC, OSC1-AC, OSC2-DC, OSC2-AC**: Oscilloscope inputs. OSC1-DC2, OSC1-DC3, OSC2-DC2 and OSC2-DC3 are the same connection as OSC1-DC and OSC2-DC.
+- **SG1-DC, SG1-AC, SG2-DC, SG2-AC**: Signal generator outputs
+- **LA1, LA2**: Logic analyzer inputs
+- **DO1 to DO4**: Digital outputs
+- **PSU+, PSU-**: Power supply output and its ground
+- **3V3, GND**: 3.3 V output and ground
+- The multimeter measures from OSC1-DC (+) to OSC2-DC (-).
 - The pins that are labelled 'AC' (short for AC Coupled) will contain, perhaps unexpectedly for the user, a DC component of ~1.65 V. The board manufacturer highly recommends that DC Pins are used unless the user is certain of what they are doing.
 
 ### Troubleshooting
@@ -103,6 +110,10 @@ chmod +x package_mac.sh
 
 - **Run / Stop**: Starts or stops the signal acquisition and display.
 - **Auto Fits**: Sets zoom of plot to appropriate scale, based on calculated period for time axis or Vpp for voltage axis.
+
+#### Scale
+
+- **Time/div** and **Volts/div**: How far apart the plot's gridlines are, as on a bench scope. Pick a value from the list or step through them with - and +: the plot then shows 10 divisions of time or 8 of voltage, about the middle of the view. Zooming with the mouse still works, and these follow it.
 
 #### Display
 
@@ -181,13 +192,13 @@ chmod +x package_mac.sh
 
 #### Network Analyser
 
-- **Acquire**: Commence frequency sweep.
+- **Acquire**: Commence frequency sweep. It starts with a second of silence and a test tone, to time the board's samples. If the reference channel does not see the tone, the plot stays empty: check that the stimulus generator is wired to it.
 - **Auto Fit**: Automatically set the plot scale to best show the data.
 - **Phase**: Display the phase plot.
 - **Stimulus Generator**: Signal Generator that is the input for the network.
 - **Reference (Input) Channel**: Oscilloscope channel reading the network input.
 - **Reference (Output) Channel**: Oscilloscope channel reading the network output.
-- **Frequency Range**: Select range for frequency sweep.
+- **Frequency Range**: Select range for frequency sweep, from 1 Hz to 62.5 kHz. The two channels pick up some of each other's signal, more of it the higher the frequency (on one board at 44.5 kHz, OSC2 read 18% of SG1 and OSC1 read 5% of SG2), so an output much weaker than the input reads too high there. SG2 as the stimulus with OSC2 as the reference picks up the least.
 - **Advanced Options**:
   - **Vertical Units**: Scale used to display frequency response magntiude.
     - **dB**: Displays the frequency response magnitude using a logarithmic decibel scale (20 log10). Highlights relative gain and attenuation more clearly.
@@ -203,10 +214,14 @@ chmod +x package_mac.sh
 
 - **Panning**:
   - Click and drag on the plot window to pan in any direction
-  - Click and drag on an axis to pan in only that direction
 - **Zooming**: 
-  - Scroll to zoom anywhere on the plot
-  - Scroll on an axis to zoom only on that axis
+  - Scroll up to zoom in and down to zoom out, around the pointer
+  - Over the plot, scrolling zooms voltage, and scrolling with Ctrl held (Cmd on a Mac) zooms time
+  - Scroll on the time axis (the time labels under the plot) to zoom only time, or on the voltage axis to zoom only voltage
+  - Scrolling sideways (two fingers on a touchpad, or a tilting mouse wheel) also zooms time
+  - On a touch screen, pinch the plot to zoom
+  - Right-click and drag a box on the plot to zoom to it
+  - Double-click an axis to auto-fit it, or Ctrl + double-click it to go back to its default range
 
 #### Measurments
 

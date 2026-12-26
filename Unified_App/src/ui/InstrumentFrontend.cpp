@@ -49,26 +49,26 @@ void InstrumentFrontend::startUp(App& app)
     // Load pinout images (from memory — works from the Android APK too)
     unsigned int psu_tmp_texture = 0, sg_tmp_texture = 0, osc_tmp_texture = 0,
                  glob_tmp_texture = 0;
-    int w, h, gw, gh;
+    int psu_w, psu_h, sg_w, sg_h, osc_w, osc_h, gw, gh;
     std::vector<unsigned char> psu_png = loadAsset("media/psu-pinout.png");
     std::vector<unsigned char> sg_png = loadAsset("media/sg-pinout.png");
     std::vector<unsigned char> osc_png = loadAsset("media/osc-pinout.png");
     std::vector<unsigned char> glob_png = loadAsset("media/global-pinout.png");
     bool psu_ret
-        = LoadTextureFromMemory(psu_png.data(), psu_png.size(), &psu_tmp_texture, &w, &h);
+        = LoadTextureFromMemory(psu_png.data(), psu_png.size(), &psu_tmp_texture, &psu_w, &psu_h);
     bool sg_ret
-        = LoadTextureFromMemory(sg_png.data(), sg_png.size(), &sg_tmp_texture, &w, &h);
+        = LoadTextureFromMemory(sg_png.data(), sg_png.size(), &sg_tmp_texture, &sg_w, &sg_h);
     bool osc_ret
-        = LoadTextureFromMemory(osc_png.data(), osc_png.size(), &osc_tmp_texture, &w, &h);
+        = LoadTextureFromMemory(osc_png.data(), osc_png.size(), &osc_tmp_texture, &osc_w, &osc_h);
     bool glob_ret = LoadTextureFromMemory(
         glob_png.data(), glob_png.size(), &glob_tmp_texture, &gw, &gh);
     if (!psu_ret || !sg_ret || !osc_ret || !glob_ret)
         throw std::runtime_error("Failed to load pinout textures");
 
-    PSUWidget.setPinoutImg((intptr_t)psu_tmp_texture, w, h);
-    SG1Widget.setPinoutImg((intptr_t)sg_tmp_texture, w, h);
-    SG2Widget.setPinoutImg((intptr_t)sg_tmp_texture, w, h);
-    OSCWidget.setPinoutImg((intptr_t)osc_tmp_texture, w, h);
+    PSUWidget.setPinoutImg((intptr_t)psu_tmp_texture, psu_w, psu_h);
+    SG1Widget.setPinoutImg((intptr_t)sg_tmp_texture, sg_w, sg_h);
+    SG2Widget.setPinoutImg((intptr_t)sg_tmp_texture, sg_w, sg_h);
+    OSCWidget.setPinoutImg((intptr_t)osc_tmp_texture, osc_w, osc_h);
     GeneralHelp.setPinoutImg((intptr_t)glob_tmp_texture, gw, gh);
 
     // Set pointers in widgets to objects owned by this frontend
@@ -348,6 +348,8 @@ void InstrumentFrontend::loadHelpFile()
 {
     // In-app documentation parsed from the bundled help.md (the Monash README)
     std::vector<unsigned char> help_data = loadAsset("help.md");
+    // Git on Windows checks help.md out with CRLF line ends, and the headings are matched whole
+    help_data.erase(std::remove(help_data.begin(), help_data.end(), '\r'), help_data.end());
     std::istringstream file(std::string(help_data.begin(), help_data.end()));
 
     std::stringstream buffer;

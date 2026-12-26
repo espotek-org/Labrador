@@ -8,7 +8,7 @@ the same directory (`getting-started.md`, `tutorial.md`, `user-manual.md`,
 `pinout.md`, `troubleshooting.md`).
 
 Scope: the **unified Labrador app** (`Unified_App/`, "Unified interface
-2.0") with firmware **0x0015 variant 3** (shown in-app as "firmware 21.3").
+2.0") with firmware **0x0018 variant 3** (shown in-app as "firmware 24.3").
 Facts verified against source and a live board, 2026-07-10. The older Qt app
 (`.deprecated/Desktop_Interface/`) and old wiki pages differ in menu paths and shortcut
 bindings — do not mix them up.
@@ -42,10 +42,11 @@ multimeter (differential, CH1 minus CH2).
 5. **SG output ceiling tracks the PSU setting**: peak output ≈ PSU voltage
    − 1.18 V. If a user's amplitude is clamped, tell them to raise the PSU
    voltage.
-6. **The "duplicate" oscilloscope pins** are wired to the same node as the
-   corresponding CH (DC) pin. They exist for the multimeter's external
-   reference-resistor circuits. In the app the multimeter probes are called
-   **DUT+ (= OSC CH1)** and **DUT− (= OSC CH2)**.
+6. **The duplicate oscilloscope pins** (`OSC1-DC2`, `OSC1-DC3`, `OSC2-DC2`,
+   `OSC2-DC3`) are wired to the same node as `OSC1-DC` or `OSC2-DC`. They exist for the multimeter's external
+   reference-resistor circuits. The multimeter measures from
+   **OSC1-DC (+)** to **OSC2-DC (−)**; app versions before these pin names
+   called them DUT+ and DUT−.
 7. **Sample rate**: 375 kSa/s per channel in the default 2-channel mode
    (8-bit); 750 kSa/s only in the single-channel "CH1 oscilloscope, 750
    kSps" mode; 12-bit resolution only single-channel at 375 kSa/s and in
@@ -84,28 +85,25 @@ multimeter (differential, CH1 minus CH2).
 | Logic analyzer | 2 ch; 3 MSa/s/ch; tolerates 3.3/5/12 V logic |
 | Digital outputs | DO1–DO4; 3.3 V through 50 Ω; power up low |
 | Multimeter | ±20 V; 12-bit; ranges (ref-resistor dependent): I ≈ 100 µA–10 A, R ≈ 1 Ω–100 kΩ, C ≈ 10 nF–1 mF |
-| +3V3 Out / fuse | whole board behind a ~400 mA PTC resettable fuse; fuse-bypass pin pair next to USB (top pin = raw USB 5 V, bottom = fused 5 V) |
+| 3V3 / fuse | whole board behind a ~400 mA PTC resettable fuse; fuse-bypass pin pair next to USB (FUSE1 = raw USB 5 V, FUSE2 = fused 5 V) |
 
 ## Pinout in text (orient board with micro-USB at TOP RIGHT)
 
 Left-edge header, top → bottom:
-`+3V3 Out`, `GND`, `Digital Out 4`, `Digital Out 3`, `Digital Out 2`,
-`Digital Out 1`, `Signal Gen CH2 (DC)`, `Signal Gen CH2 (AC)`,
-`Signal Gen CH1 (DC)`, `Signal Gen CH1 (AC)`.
+`3V3`, `GND`, `DO4`, `DO3`, `DO2`, `DO1` (digital outputs), `SG2-DC`,
+`SG2-AC`, `SG1-DC`, `SG1-AC` (signal generators).
 
 Bottom-edge header (Oscilloscope CH1), left → right:
-`OSC CH1 (DC)`, `OSC CH1 (AC)`, `OSC CH1 (DC) duplicate`,
-`OSC CH1 (DC) duplicate`.
+`OSC1-DC`, `OSC1-AC`, `OSC1-DC2`, `OSC1-DC3`.
 
 Interior header directly above the CH1 header (Oscilloscope CH2), left → right:
-`OSC CH2 (DC)`, `OSC CH2 (AC)`, `OSC CH2 (DC) duplicate`,
-`OSC CH2 (DC) duplicate`.
+`OSC2-DC`, `OSC2-AC`, `OSC2-DC2`, `OSC2-DC3`.
 
 Right-edge header, top → bottom:
-`not connected`, `not connected`, `Logic Analyzer CH1`, `Logic Analyzer CH2`.
+`NC1`, `NC2` (not connected), `LA1`, `LA2` (logic analyzer CH1, CH2).
 
-Interior near top-left screw: 2-pin `Power Supply` header —
-`Positive` and `GND`.
+Interior near top-left screw: 2-pin power supply header —
+`PSU+` and `PSU-` (its ground).
 
 Top edge, left → right: Power Supply Expansion Header (3 holes), Power
 Supply On/Off Header, Fuse Bypass (2 pins), micro-USB.
@@ -163,43 +161,43 @@ only). Text Size: Small 0.85 / Normal 1.0 / Large 1.2 / Extra Large 1.45.
 
 ## Wiring recipes (give these verbatim when asked "how do I…")
 
-**See a test signal (no external parts):** jumper `Signal Gen CH1 (DC)` →
-`OSC CH1 (DC)`. Signals page → Signal Generator 1 → Power ON, Sine,
+**See a test signal (no external parts):** jumper `SG1-DC` →
+`OSC1-DC`. Signals page → Signal Generator 1 → Power ON, Sine,
 Vpeak-peak 2 V, Frequency 1000 Hz. Press F. No ground wire needed (same
 board). Expect a sine from 0 V to 2 V (Vbase rule).
 
 **Measure an external circuit:** circuit ground → Labrador `GND`; probe
-point → `OSC CH1 (DC)`. Always state the ground connection.
+point → `OSC1-DC`. Always state the ground connection.
 
-**Voltage (multimeter):** DUT+ (OSC CH1) and DUT− (OSC CH2) across the
+**Voltage (multimeter):** `OSC1-DC` (+) and `OSC2-DC` (−) across the
 target; app: Meter page → "Switch to multimeter mode" → Measure "Voltage".
 
-**Current:** put a known shunt resistor in series with the load; DUT+/DUT−
-across the shunt; enter its value as "Series R". Shunt sizing: drop ≥ 50 mV
+**Current:** put a known shunt resistor in series with the load; `OSC1-DC`
+and `OSC2-DC` across the shunt; enter its value as "Series R". Shunt sizing: drop ≥ 50 mV
 but ≤ 10 % of the supply. Worked example: 50 mA at 3.3 V → 1–6.6 Ω, ideally
 ≈ 3 Ω.
 
 **Resistance:** app drives the unknown through your reference resistor.
-Source "Signal Gen CH2" (3.0 V DC): wire `SG CH2 — series R — unknown R —
-GND`, probe the middle junction with DUT+. Accuracy best when series R ≈
-unknown R. (Alternative source "Power Supply" at 5 V, same topology from the
-PSU pin.)
+Source "SG2-DC" (3.0 V DC): wire `SG2-DC — series R — unknown R — GND`,
+`OSC1-DC` to the middle junction, `OSC2-DC` to `GND`. Accuracy best when series R ≈
+unknown R. (Alternative source "PSU+" at 5 V, same topology from the
+`PSU+` pin.)
 
-**Capacitance:** `SG CH2 — series R — capacitor — GND`, probe the junction
-with DUT+; SG CH2 automatically drives a 4 Hz 0–3 V square. Pick R so that
+**Capacitance:** `SG2-DC — series R — capacitor — GND`, `OSC1-DC` to the
+junction, `OSC2-DC` to `GND`; SG2 automatically drives a 4 Hz 0–3 V square. Pick R so that
 R×C ≈ 1 ms.
 
-**UART decode:** signal → `Logic Analyzer CH1` (and its ground → `GND`);
+**UART decode:** signal → `LA1` (and its ground → `GND`);
 Logic page → "CH1 scope + CH2 logic" (or set Input Mode); Protocol "UART";
 set Baud (300…115200) and Parity. I2C needs both channels in logic mode:
-SDA = CH1, SCL = CH2.
+SDA = `LA1`, SCL = `LA2`.
 
-**UART transmit:** Logic page → "UART TX (8N1)" → tick "Drive CH1 as UART
-line" (takes over the SG1 pin), set Baud and "TX level" (0.5–9 V, default
+**UART transmit:** Logic page → "UART TX (8N1)" → tick "Drive SG1 as UART
+line" (takes over the SG1 pins), set Baud and "TX level" (0.5–9 V, default
 3.3 V), type text, "Send".
 
-**Frequency response of a filter:** stimulus `SG1 (DC)` → filter input;
-`OSC CH1 (DC)` → filter input (reference); `OSC CH2 (DC)` → filter output
+**Frequency response of a filter:** stimulus `SG1-DC` → filter input;
+`OSC1-DC` → filter input (reference); `OSC2-DC` → filter output
 (response); grounds common. Analysis page → Network Analyser tab → set
 Frequency Range (1–5000 Hz) → "Acquire". Output: gain (dB or linear) and
 optionally phase vs. frequency, 2–501 points, log or linear spacing.
@@ -211,10 +209,10 @@ windows, dBm/dBV/"V RMS" units).
 
 ## Calibration (Device → "Calibration...")
 
-Oscilloscope wizard: step 1 disconnect everything from CH1/CH2 (measures
-bias, valid 1.1–2.1 V, nominal ~1.65 V); step 2 connect CH1+CH2 to ground —
+Oscilloscope wizard: step 1 disconnect everything from the board (measures
+bias, valid 1.1–2.1 V, nominal ~1.65 V); step 2 connect `OSC1-DC` and `OSC2-DC` to ground —
 the USB connector shield works (residual valid ±0.3 V). PSU wizard: connect
-`OSC CH1 (DC)` to `Power Supply (Positive)`; it measures at 5 V and 10 V
+`OSC1-DC` to `PSU+`; it measures at 5 V and 10 V
 setpoints. Results persist on the board/EEPROM and in settings.
 
 ## File formats and persistence
@@ -272,7 +270,7 @@ Safety rules for agents with hardware attached:
 | Detected then vanishes on Pi 4 | VL805 USB firmware < `0138a1` — `sudo rpi-eeprom-update` |
 | Status "Safety mode" (red) | PSU overload/short — remove load, replug |
 | Status "Uninitialised state" (red) | enumeration race (board powered before OS USB ready) — app auto-resets twice, else replug |
-| "Sorry to Interrupt!" dialog | misconfigured firmware (PID 0xa000) — short `Digital Out 1`→`GND`, replug, app reflashes |
+| "Sorry to Interrupt!" dialog | misconfigured firmware (PID 0xa000) — short `DO1`→`GND`, replug, app reflashes |
 | Steady voltage reads 0 V | probing an AC-coupled pin |
 | Wave drifts sideways | trigger off or level outside the signal |
 | Readings offset a few % | run Device → "Calibration..." |
@@ -280,7 +278,7 @@ Safety rules for agents with hardware attached:
 
 Manual firmware recovery (last resort): short DO1→GND, plug in (bootloader
 mode), then `dfu-programmer atxmega32a4u erase --force` and
-`dfu-programmer atxmega32a4u flash labrafirm_0015_03.hex` (hex ships in the
+`dfu-programmer atxmega32a4u flash labrafirm_0018_03.hex` (hex ships in the
 app's `firmware/` resources).
 
 ## Repo map (for coding agents)
@@ -296,7 +294,8 @@ app's `firmware/` resources).
 - `.deprecated/` — the retired Qt app (`Desktop_Interface/`), Android app
   (`Android_App/`) and library (`Librador_API/`). Nothing current builds from it.
 - `AVR_Code/` — ATxmega firmware (+ `aio_test/` USB transport harnesses).
-- `PCB/` — KiCad hardware. `pinout.svg` — source of the pinout diagram.
+- `PCB/` — KiCad hardware. `pinout.svg` — the pinout diagram, drawn with the
+  app's and these pages' copies by `Documentation/images/pinout.py`.
 - `Documentation/` — these docs; images in `Documentation/images/`.
 - Board state expected by the QA hardware tests: loopback jumpers
   SG1→OSC1 and SG2→OSC2 (`--qa=hw`; tests skip when no board present).

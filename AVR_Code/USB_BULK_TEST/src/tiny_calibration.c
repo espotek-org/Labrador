@@ -63,7 +63,20 @@ void tiny_calibration_first_sof(){
 unsigned char deadTime = 0;
 volatile unsigned long outOfRange = 0;
 
-volatile unsigned char warmup = 10;
+//How many frames in a row the timer may read out of range at SOF before the
+//clock counts as lost and its two settings are searched for again.  One such
+//reading used to be enough (after a short warm-up).  But the SOF handler reads
+//the timer when it gets to run, and when that is over 42us late (1000 counts),
+//because another USB request is being handled, a clock that is right reads as
+//lost; the next frame reads right again.  About one stream start in twelve on
+//bulk did that.  The search then changed the clock's speed, and the
+//acquisition, which runs off the clock, drifted back and forth against the
+//USB frame, for hundreds of ms when one search led to the next.  Where it had
+//drifted by about 80 of the frame's 375 samples, bulk frames were overwritten
+//on the wire: their checksums failed and none was dropped.  A clock that
+//really is off is steered back above meanwhile, by about 80 counts a frame.
+#define OUT_OF_RANGE_FRAMES 30
+volatile unsigned char out_of_range_left = OUT_OF_RANGE_FRAMES;
 void tiny_calibration_maintain(){
 	unsigned int cnt = TC_CALI.CNT;
 	
@@ -73,16 +86,19 @@ void tiny_calibration_maintain(){
 	if(cnt < 12000){
 		DFLLRC2M.CALA = cali_value_positive_gradient;
 	}
-	if(warmup){
-		warmup--;  //There's a warmup period in case tiny_calibration_find_values returns outside range; it won't record out of range until this period is over.
+	if((cnt >= 11000) && (cnt <= 13000)){
+		out_of_range_left = OUT_OF_RANGE_FRAMES;
 	}
-	else if((cnt<11000) || (cnt>13000)){
-		//This is an untested, last-ditch effort to hopefully prevent runaway if there's significant drift over time.
+	else if(out_of_range_left){
+		out_of_range_left--;
+	}
+	else{
+		//A last resort against runaway, if there's significant drift over time.
 		calibration_values_found = 0x00;
 		outOfRange++;
 		uds.outOfRangeH = (outOfRange >> 8) & 0xff;
 		uds.outOfRangeL = outOfRange & 0xff;
-		warmup = 6;
+		out_of_range_left = OUT_OF_RANGE_FRAMES;
 	}
 	
 	if((median_TRFCNT == 65535) && (global_mode != 255)){

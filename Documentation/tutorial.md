@@ -14,9 +14,9 @@ practise every scope skill without building any circuit at all.
 
 ### 1. Wire it
 
-Connect **Signal Gen CH1 (DC)** to **Oscilloscope CH1 (DC)** with a single
+Connect **SG1-DC** to **OSC1-DC** with a single
 jumper wire. Both pins are labelled in the [pinout reference](pinout.md);
-SG1 (DC) is on the left edge, OSC1 (DC) is the leftmost pin of the bottom
+SG1-DC is on the left edge, OSC1-DC is the leftmost pin of the bottom
 header.
 
 ![Loopback wiring diagram](images/wiring-loopback.svg)
@@ -102,7 +102,7 @@ the [user manual](user-manual.md#calibration).)
 ### 6. Two bonus views
 
 **XY mode** (`Scope → XY Mode`): instead of voltage-versus-time, the plot
-draws CH1 versus CH2. Wire a second jumper from SG2 (DC) to OSC2 (DC), turn
+draws CH1 versus CH2. Wire a second jumper from SG2-DC to OSC2-DC, turn
 on Signal Generator 2 at the same frequency, and you get the classic
 Lissajous figure — a circle when the two sines are 90° apart:
 
@@ -132,9 +132,9 @@ connect four wires to the Labrador:
 
 ![Voltage divider wiring](images/wiring-voltage-divider.svg)
 
-1. **SG1 (DC)** → the top of R1 (this is Vin)
-2. **OSC2 (DC)** → the same node as Vin (so you can watch the input)
-3. **OSC1 (DC)** → the junction between R1 and R2 (this is Vout)
+1. **SG1-DC** → the top of R1 (this is Vin)
+2. **OSC2-DC** → the same node as Vin (so you can watch the input)
+3. **OSC1-DC** → the junction between R1 and R2 (this is Vout)
 4. **GND** → the bottom of R2 — *this* is the wire beginners forget; without
    a shared ground nothing will read correctly
 

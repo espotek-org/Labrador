@@ -238,7 +238,7 @@ Interpretation gotchas (each of these was a real multi-day trap):
   frames — the tool that pinpointed the half-parity and DMA-phase bugs.
 - A board that reports the wrong firmware (aio_peek/harness print it)
   may have been downgraded by a stale app build with auto-flash — check
-  before diagnosing "corruption" (expected: 0x0015 variant 03).
+  before diagnosing "corruption" (expected: 0x0018 variant 03).
 
 ## 5. Automatic QA of a release build (`--auto-qa`, no QA build needed)
 
@@ -282,6 +282,12 @@ with its `iteration` and its files under `iter<k>/`. Only a run at
 test. Levels, the selection rules and report schema 3 (`planned`, so a
 server can show "37 of 96"): `Unified_App/docs/auto-qa.md`, "Choosing what
 runs".
+
+**Real unplugs.** The QA tester can cut the board's USB power with a relay, so
+test any change to looking for the board, connecting, or the end of a stream
+with `--auto-qa-tests replug` (`docs/auto-qa.md`, "Unplugging the board"). They
+are skipped unless the caller makes `<out_dir>/unplug`. Never cut the power
+while firmware is being written.
 
 ## Reporting
 

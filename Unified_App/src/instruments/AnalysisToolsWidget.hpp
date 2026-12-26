@@ -285,7 +285,7 @@ public:
 				}
 
 				RangeSliderDoubleLog("Frequency Range", &network.f_start, &network.f_stop,
-					1, 5000, 0.1, true, true, 0.0f, 5.0f, 8.0f);
+					1, NetworkAnalyser::MAX_HZ, 0.1, true, true, 0.0f, 5.0f, 8.0f);
 				if (cfg_) { cfg_->points = network.points; cfg_->f_start = network.f_start; cfg_->f_stop = network.f_stop; cfg_->use_ifbw_limits = false; }
 
 				ImGui::SeparatorText("General");

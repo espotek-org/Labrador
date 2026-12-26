@@ -139,7 +139,7 @@ Notes:
 
 ## Page 3 — PSU (Power Supply)
 
-One slider: **4.5–12 V** onto the *Power Supply (Positive)* pin, up to
+One slider: **4.5–12 V** onto the **PSU+** pin, up to
 0.75 W. Use it to power the circuit you're probing.
 
 ![PSU page](images/docs_page_psu.png)
@@ -152,22 +152,23 @@ logic and LEDs, not a precision reference.
 ## Page 4 — Meter (Multimeter)
 
 The multimeter reuses the scope hardware in a high-resolution (12-bit) mode,
-measuring **between** the DUT+ (= OSC CH1) and DUT− (= OSC CH2) pins — the
-*duplicate* scope pins on the board exist exactly for this. Because it costs
+measuring **between** the **OSC1-DC** (+) and **OSC2-DC** (−) pins — the
+duplicate pins beside them (OSC1-DC2, OSC1-DC3, OSC2-DC2, OSC2-DC3) exist
+exactly for this. Because it costs
 both buffer resources, the app asks to switch modes:
 
 ![Meter page](images/docs_page_meter.png)
 
-* **Voltage** — probe DUT+ / DUT− across anything; reads Max / Min / Mean /
+* **Voltage** — probe OSC1-DC / OSC2-DC across anything; reads Max / Min / Mean /
   RMS. Range ±20 V.
 * **Current** — insert a known series ("shunt") resistor in the current path
   and probe across it; enter its value as **Series R**. Pick a shunt that
   drops at least ~50 mV but no more than ~10 % of the supply.
 * **Resistance** — the board drives the unknown through your reference
-  resistor (from **Signal Gen CH2** at 3.0 V DC, or from the **Power
-  Supply** at 5 V — the panel shows the exact wiring for each choice).
+  resistor (from **SG2-DC** at 3.0 V DC, or from **PSU+** at
+  5 V — the panel shows the exact wiring for each choice).
   Accuracy is best when the reference is close to the unknown.
-* **Capacitance** — SG CH2 drives a 4 Hz square wave through your series
+* **Capacitance** — SG2-DC drives a 4 Hz square wave through your series
   resistor into the capacitor; pick the resistor so R·C is around 1 ms.
 
 **Pause** freezes the readings. **Leave multimeter mode** returns to the
@@ -175,7 +176,7 @@ scope.
 
 ## Page 5 — Logic (Logic Analyzer)
 
-Decodes digital traffic on the two **Logic Analyzer** pins (3 MSa/s each,
+Decodes digital traffic on the two logic analyzer pins, **LA1** and **LA2** (3 MSa/s each,
 3.3/5/12 V tolerant). Needs a channel in logic mode — the page offers
 **CH1 scope + CH2 logic** and **CH1 + CH2 logic (I2C)** shortcuts.
 
@@ -270,11 +271,10 @@ is shown.
 `Device → Calibration…` runs two short guided wizards. Do this once when you
 get your board (and again if readings look offset):
 
-* **Calibrate Oscilloscope** — step 1: disconnect everything from CH1 and
-  CH2; step 2: connect both channels to ground (the metal shield of the USB
+* **Calibrate Oscilloscope** — step 1: disconnect everything from the
+  board; step 2: connect both OSC1-DC and OSC2-DC to ground (the metal shield of the USB
   connector works). Each step measures for a second or two.
-* **Calibrate PSU** — connect OSC CH1 (DC) to the Power Supply (Positive)
-  pin; the wizard measures the supply at two setpoints and stores the offset.
+* **Calibrate PSU** — connect OSC1-DC to PSU+; the wizard measures the supply at two setpoints and stores the offset.
 
 Results are saved to the board and to your settings, and survive restarts.
 

@@ -80,6 +80,15 @@ constexpr double CROSSTALK_SINE = 0.03;
 // Channel gain (slope of DC readings vs set level): measured 0.968-1.03.
 constexpr double CHANNEL_GAIN = 0.06;
 
+// The network analyser's gain against the ratio of the two generators' swings: the two
+// inputs' own gains differ by up to 6 % (CHANNEL_GAIN's data), 0.5 dB, and as much again is
+// left for noise and crosstalk. Up to 19433 Hz 59 sweeps on the reference board came within 0.15 dB.
+constexpr double NETWORK_GAIN_DB = 1.0;
+// Its gain and phase against sines fitted to the samples that follow: the same signals, so
+// only noise is left between the two, NOISE_RMS_V on a 5 ms window of the smaller swing.
+constexpr double NETWORK_FIT_GAIN_DB = 0.3;
+constexpr double NETWORK_FIT_PHASE_RAD = 0.05;
+
 // Stream: a healthy link loses nothing.
 constexpr double SAMPLE_RATE = 0.005; // delivered vs nominal
 constexpr double MAX_STALL_S = 0.25;  // bulk transfers land every 20-40 ms

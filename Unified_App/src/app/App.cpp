@@ -180,6 +180,13 @@ bool App::rateBetaPopupPending() const
     return !m_rate_beta_popup_shown && !qaRun() && !smokeRun() && m_auto_qa == nullptr;
 }
 
+bool App::animating() const
+{
+    if (qaRun() || smokeRun() || m_auto_qa != nullptr || m_flashing || m_recovering)
+        return true;
+    return connected && m_state && !m_state->paused();
+}
+
 void App::markRateBetaPopupShown()
 {
     m_rate_beta_popup_shown = true;
@@ -386,6 +393,12 @@ void App::pollDevice()
     }
     else if (!m_device_present && librador_is_connected())
         librador_disconnect();
+    // A board that restarts by itself is off the bus for about 0.37 s, less
+    // than this poll's period, so it may never be seen missing. But librador's
+    // stream ended with it: every transfer failed. The next poll connects to
+    // the board again, which has forgotten its settings.
+    else if (connected && librador_is_connected() && !librador_iso_thread_is_active())
+        librador_disconnect();
     // The instruments are connected only to a board on the bundled firmware.
     // On other firmware librador stays connected (librador_connect() is 1) so
     // that the flash dialog can send the board to its bootloader, but nothing
@@ -492,7 +505,7 @@ void App::drawGobindarPopup()
         ImGui::TextWrapped("Your board is misconfigured!\n"
                            "Please enable Bootloader mode to repair the issue.");
         ImGui::Spacing();
-        ImGui::TextWrapped("To do this, connect Digital Out 1 to GND (as shown below), "
+        ImGui::TextWrapped("To do this, connect DO1 (Digital Out 1) to GND (as shown below), "
                            "then reconnect the board to your computer.");
         if (m_gobindar_texture != 0)
         {
@@ -544,6 +557,9 @@ void App::drawFirmwarePopup()
                 "Flashing firmware %hu.%hhu\xe2\x80\xa6 this takes a few seconds.",
                 constants::DESIRED_FW_VERSION, constants::DESIRED_FW_VARIANT);
             ImGui::TextColored(ImVec4(1, 0, 0, 1), "Do not unplug the board.");
+            if (librador_on_chromebook())
+                ImGui::TextWrapped("When ChromeOS asks about a new USB device, choose "
+                                   "\"Connect to Linux\". The update waits for it.");
         }
         else if (m_flash_finished)
         {
@@ -681,6 +697,15 @@ void App::Update()
         else
             m_stream_stall_s = 0.0;
         m_stream_total_last = total;
+        const uint64_t lost = bad + dropped;
+        if (uninit_check_armed && lost > m_lost_total_last)
+        {
+            m_lost_ms += static_cast<int>(lost - m_lost_total_last);
+            m_lost_at = now_s;
+        }
+        else if (now_s - m_lost_at > 10.0)
+            m_lost_ms = 0;
+        m_lost_total_last = lost;
         m_stream_check_t = now_s;
     }
     const bool stream_stalled = m_stream_stall_s >= 2.0;
@@ -799,6 +824,12 @@ void App::Update()
             { "1 / 2", "Toggle cursor 1 / 2" },
             { "C / V", "Show / hide channel 1 / 2" },
             { "B", "Show / hide the side panel (desktop)" },
+            { "Wheel", "Zoom voltage (on the time axis: time)" },
+#ifdef __APPLE__
+            { "Cmd + wheel", "Zoom time" },
+#else
+            { "Ctrl + wheel", "Zoom time" },
+#endif
             { "Esc", "Reconnect device (reset USB)" },
             { "F1", "This help" },
         };
@@ -926,6 +957,25 @@ void App::showSidePanelPage(int page)
 {
     if (m_active_frontend)
         m_active_frontend->showSidePanelPage(page);
+}
+
+void App::showPinoutDiagram(bool show)
+{
+    if (m_active_frontend)
+        m_active_frontend->showPinoutDiagram(show);
+}
+
+void App::showNetworkAnalyser(bool show)
+{
+    if (m_active_frontend)
+        m_active_frontend->showNetworkAnalyser(show);
+}
+
+const PlotWidget& App::scopePlot() const
+{
+    if (m_active_frontend == nullptr)
+        throw std::logic_error("no layout is being drawn yet");
+    return m_active_frontend->scopePlot();
 }
 
 void App::finishAutoQa(int exit_code)

@@ -14,9 +14,9 @@
     <rect x="245" y="363" width="14" height="14"/> <!-- GND -->
   </g>
   <g font-size="13" text-anchor="end">
-    <text x="238" y="164" fill="#c62828" font-weight="bold">SG1 (DC)</text>
-    <text x="238" y="234" fill="#00838f" font-weight="bold">OSC2 (DC)</text>
-    <text x="238" y="304" fill="#1565c0" font-weight="bold">OSC1 (DC)</text>
+    <text x="238" y="164" fill="#c62828" font-weight="bold">SG1-DC</text>
+    <text x="238" y="234" fill="#00838f" font-weight="bold">OSC2-DC</text>
+    <text x="238" y="304" fill="#1565c0" font-weight="bold">OSC1-DC</text>
     <text x="238" y="374" fill="#424242" font-weight="bold">GND</text>
   </g>
   <text x="60" y="548" font-size="12" fill="#666">Pin positions are simplified — see the pinout diagram for</text>

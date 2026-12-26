@@ -240,7 +240,7 @@ void FrameStats::writeJson(JsonWriter& json) const
     json.endObject();
 }
 
-SampleWindow DeviceSession::acquire(double seconds) const
+SampleWindow DeviceSession::acquire(double seconds)
 {
     SampleWindow window;
     window.sample_rate_hz = librador_get_samples_per_second();
@@ -259,7 +259,8 @@ SampleWindow DeviceSession::acquire(double seconds) const
         throw std::runtime_error("CH1 is not streaming");
     const FrameStats before = FrameStats::now();
 
-    // Wait for the samples, giving up if the stream stops moving for 2 s.
+    // Wait for the samples, giving up if the stream stops moving for 2 s. Each USB frame's go
+    // into CH1's buffer first and then CH2's, so where CH2 streams the wait is for both.
     using clock = std::chrono::steady_clock;
     uint64_t count = start;
     uint64_t last = start;
@@ -267,7 +268,11 @@ SampleWindow DeviceSession::acquire(double seconds) const
     while (count < start + static_cast<uint64_t>(n))
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        if (librador_get_analog_sample_count(1, &count) != 0 || count < last)
+        const bool streaming = librador_get_analog_sample_count(1, &count) == 0;
+        uint64_t ch2_count;
+        if (librador_get_analog_sample_count(2, &ch2_count) == 0)
+            count = std::min(count, ch2_count);
+        if (!streaming || count < last)
             throw std::runtime_error("the sample stream restarted while waiting for the window");
         if (count != last)
         {

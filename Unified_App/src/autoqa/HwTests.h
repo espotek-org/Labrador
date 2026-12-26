@@ -3,6 +3,8 @@
 #include "autoqa/Plan.h"
 #include "autoqa/Report.h"
 
+#include "Signal.h"
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,6 +26,14 @@ namespace autoqa
 std::vector<TestSpec> hardwareTestSpecs(Level level);
 std::vector<TestSpec> firmwareTestSpecs(Level level);
 
+// What the app has been told to do with the board, for judging its own live session.
+struct LiveSignals
+{
+    SignalSpec sg[2];
+    double gain = 4;
+    bool ch2 = true; // the input mode streams CH2 too
+};
+
 // Runs planned hardware and firmware tests. One object serves the whole run.
 class HardwareTests
 {
@@ -39,6 +49,14 @@ class HardwareTests
     // librador must be shut down (librador_exit) first: the tests open their own
     // sessions, one per transport, and close them again.
     void run(const std::vector<PlannedTest>& planned);
+    // Captures the session librador has now, sends it nothing, and judges each input against
+    // its generator: frequency, levels, shape and lost frames, as the hw tests do. `when`
+    // names the capture in the report.
+    void judgeLive(TestContext& ctx, const std::string& when, const LiveSignals& live);
+    // The same session, judging only that SG1's wave reaches its highest voltage on CH1. It is
+    // the median of the periods' peaks, because the supply sags for some 10 ms every time its
+    // voltage is sent, which the app does once a second (the firmware restarts its converter).
+    void judgeLivePeak(TestContext& ctx, const std::string& when, double gain);
 
   private:
     struct Impl;

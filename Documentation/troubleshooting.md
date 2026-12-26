@@ -38,8 +38,8 @@ and replug the board — without them only root can open the device.
 ## Orange status: bootloader mode / flashing
 
 **Bootloader mode** is the board's firmware-update state. It's entered
-automatically during updates, or manually by shorting **Digital Out 1 to
-GND while plugging the board in**.
+automatically during updates, or manually by shorting **DO1 (Digital Out 1)
+to GND while plugging the board in**.
 
 The app handles this by itself: if it sees a board stuck in bootloader mode
 it reflashes the right firmware and reconnects (status: *"Recovering board
@@ -71,7 +71,7 @@ bootloader mode and run the driver installer above while it is plugged in.
 If the app detects a board with corrupted/incompatible firmware
 configuration, it shows a repair dialog asking you to:
 
-1. Connect **Digital Out 1** to **GND** with a jumper:
+1. Connect **DO1** (Digital Out 1) to **GND** with a jumper:
 
    ![Recovery jumper: DO1 to GND](images/recovery-jumper.png)
 
@@ -85,7 +85,7 @@ jumper afterwards.
 
 *"Labrador has entered Safety Mode. This can happen if the PSU voltage is set
 too high."* — the board shut its supply down to protect itself (usually a
-short or over-load on the PSU pin, or too much total current for USB).
+short or over-load on the PSU+ pin, or too much total current for USB).
 Remove the load, then unplug and replug the board.
 
 ## Red status: Uninitialised state
@@ -117,17 +117,17 @@ If the app can't flash the board at all, you can do it by hand with
 `dfu-programmer` (Homebrew/apt package of the same name):
 
 ```sh
-# 1. Short Digital Out 1 to GND, plug the board in (bootloader mode)
+# 1. Short DO1 (Digital Out 1) to GND, plug the board in (bootloader mode)
 # 2. Point it at the firmware hex shipped with the app:
 dfu-programmer atxmega32a4u erase --force
-dfu-programmer atxmega32a4u flash labrafirm_0015_03.hex
+dfu-programmer atxmega32a4u flash labrafirm_0018_03.hex
 ```
 
 The `.hex` files live in the app's resources (`firmware/` next to the
 executable, `labrafirm_<version>_<variant>.hex`). The microcontroller is an
 ATxmega32A4U.
 
-On Windows the hex is at `assets\firmware\labrafirm_0015_03.hex` inside the
+On Windows the hex is at `assets\firmware\labrafirm_0018_03.hex` inside the
 install folder (default `C:\Program Files\EspoTek Labrador`). This app does
 not ship a standalone `dfu-programmer.exe`; use the one from the original Qt
 app's `firmware` folder or a build of

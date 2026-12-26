@@ -131,6 +131,39 @@ labrador-cli update-firmware
 
 Options, output format and more examples: [`cli/README.md`](cli/README.md).
 
+## On a Chromebook (beta)
+
+Chromebook support is a beta. It was tested in ChromeOS virtual machines, with
+a real board as well, but not yet on a physical Chromebook. If something
+misbehaves, please tell us with Help ▸ Report a problem.
+
+The Linux packages run in ChromeOS's Linux environment (Settings ▸ About
+ChromeOS ▸ Linux development environment). Download the `.deb` for the
+Chromebook's processor (`x86_64` for Intel and AMD, `arm64` for ARM), move it
+to **Linux files** in the Files app, and in the Terminal's Linux tab run:
+
+```sh
+sudo apt update && sudo apt install ./Labrador-for-Linux-*.deb
+```
+
+Labrador is then in the launcher. When the board is plugged in, ChromeOS asks
+what to do with it: choose **Connect to Linux**. It remembers the answer for
+the next time.
+
+A firmware update restarts the board as a different USB device, its
+bootloader, so the first time ChromeOS asks once more: choose **Connect to
+Linux** again. The update waits two minutes for that.
+
+There the app always streams over the bulk transport, because the
+isochronous ones can stop the USB controller ChromeOS emulates for Linux
+(`usb_is_crosvm()` in `librador/usbcallhandler.cpp`). ChromeOS draws Linux apps
+without the graphics chip unless `chrome://flags#crostini-gpu-support` is on,
+so the app takes more CPU there than on other computers.
+
+The standard sample rate has room for the delays ChromeOS adds between USB
+reads; the 1 MSa/s beta has little, and can lose data on ChromeOS versions that
+pass on one read at a time (162 does).
+
 ## Automatic QA of a release build
 
 With SG1 wired to CH1 and SG2 to CH2, the release binary tests itself and the

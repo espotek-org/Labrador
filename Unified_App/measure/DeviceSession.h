@@ -16,7 +16,7 @@ enum class ScopeMode
 // How USB frames reach the host; see librador's LABRADOR_TRANSPORT_* values.
 enum class UsbTransport
 {
-    Auto, // librador's per-platform choice: iso6 on Windows/Linux, bulk on macOS
+    Auto, // librador's per-platform choice: iso6 on Windows/Linux, bulk on macOS/Chromebooks
     Iso6, // six isochronous endpoints of 168 bytes per frame
     Iso1, // one isochronous endpoint of 1000 bytes per frame
     Bulk  // one bulk endpoint; the only transport librador allows on macOS
@@ -111,8 +111,9 @@ class DeviceSession
 
     // Waits for the next `seconds` of samples (at most 9.5 s, what the board's
     // 10 s buffer holds with slack) and returns them. Throws std::runtime_error if the
-    // stream stalls or restarts meanwhile.
-    SampleWindow acquire(double seconds) const;
+    // stream stalls or restarts meanwhile. Static: it reads whichever session librador has,
+    // which in --auto-qa's replug tests is the app's own.
+    static SampleWindow acquire(double seconds);
 
     // The LABRADOR_TRANSPORT_* value librador resolved the request to.
     int activeTransport() const;
