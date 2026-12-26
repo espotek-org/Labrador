@@ -63,7 +63,8 @@ void ScopeOptions::addOptions(OptionParser& parser)
                      [this](const std::string& v) { settle_s = OptionParser::toNonNegative("--settle", v); });
     parser.addOption("--transport", "T",
                      "USB transport: auto (the platform default: iso6 on Windows and "
-                     "Linux, bulk on macOS), iso6, iso1 or bulk; default auto",
+                     "Linux, bulk on macOS and Chromebooks), iso6, iso1 or bulk; "
+                     "default auto",
                      [this](const std::string& v) { transport = parseTransport(v); });
     parser.addOption("--tier", "TIER",
                      "rate tier, the bytes each 1 ms USB frame carries: 500 (250 kS/s a "

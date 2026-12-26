@@ -210,7 +210,8 @@ labrador-cli capture --out FILE [options]
   --gain G                 hardware gain 0.5, 1, 2, 4, 8, 16, 32 or 64; default 4
   --settle SECONDS         pause after configuring the scope; default 0.5
   --transport T            USB transport: auto (the platform default: iso6 on Windows
-                           and Linux, bulk on macOS), iso6, iso1 or bulk; default auto
+                           and Linux, bulk on macOS and Chromebooks), iso6, iso1 or
+                           bulk; default auto
   --tier TIER              rate tier, the bytes each 1 ms USB frame carries: 500
                            (250 kS/s a channel, 500 kS/s in scope1-fast), 750 (375
                            and 750 kS/s) or 1000 (500 kS/s and 1 MS/s); default 750

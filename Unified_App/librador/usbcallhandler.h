@@ -177,6 +177,9 @@ struct UsbHub
     std::string location;
 };
 
+// Whether this is the Linux environment of a Chromebook, by its USB controller.
+bool usb_is_crosvm();
+
 class usbCallHandler
 {
 public:

@@ -16,7 +16,7 @@ enum class ScopeMode
 // How USB frames reach the host; see librador's LABRADOR_TRANSPORT_* values.
 enum class UsbTransport
 {
-    Auto, // librador's per-platform choice: iso6 on Windows/Linux, bulk on macOS
+    Auto, // librador's per-platform choice: iso6 on Windows/Linux, bulk on macOS/Chromebooks
     Iso6, // six isochronous endpoints of 168 bytes per frame
     Iso1, // one isochronous endpoint of 1000 bytes per frame
     Bulk  // one bulk endpoint; the only transport librador allows on macOS

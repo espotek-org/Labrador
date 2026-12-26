@@ -709,6 +709,11 @@ bool librador_is_connected()
     return internal_librador_object->usb_driver->connected;
 }
 
+bool librador_on_chromebook()
+{
+    return usb_is_crosvm();
+}
+
 int librador_reset_usb()
 {
     // Declared in the legacy API but left undefined in the Android copy.

@@ -97,6 +97,17 @@ jobs:
           or newer (glibc 2.31+); on a 32-bit PC that means Debian 11 or
           newer, or another 32-bit distro with glibc 2.31+.
 
+          ## Chromebook (beta)
+
+          Chromebook support is a beta: tested in ChromeOS virtual machines, not
+          yet on a physical Chromebook. Please report how it goes.
+
+          Turn on Linux (Settings > About ChromeOS), move the `x86_64` (Intel or
+          AMD) or `arm64` (ARM) `.deb` to "Linux files" and run
+          `sudo apt install ./Labrador-for-Linux-*.deb` in its Terminal. When
+          ChromeOS asks about the board, choose "Connect to Linux", also during
+          a firmware update.
+
           ## Android
 
           `Labrador-for-Android.apk` — sideload on Android 7.1 "Nougat" or later
