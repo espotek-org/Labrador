@@ -48,15 +48,10 @@
 
 // DirectX
 #include <stdio.h>
+#include <stdexcept>
+#include <string>
 #include <d3d11.h>
-#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
 #include "app/imgui_dx11_shaders.h"
-#else
-#include <d3dcompiler.h>
-#ifdef _MSC_VER
-#pragma comment(lib, "d3dcompiler") // Automatically link with d3dcompiler.lib as we are using D3DCompile() below.
-#endif
-#endif
 
 // Clang/GCC warnings with -Weverything
 #if defined(__clang__)
@@ -409,13 +404,17 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         subResource.SysMemPitch = desc.Width * 4;
         subResource.SysMemSlicePitch = 0;
         HRESULT tex_hr = bd->pd3dDevice->CreateTexture2D(&desc, &subResource, &backend_tex->pTexture);
-        IM_ASSERT(SUCCEEDED(tex_hr) && backend_tex->pTexture != nullptr && "Backend failed to create texture!");
         if (FAILED(tex_hr) || !backend_tex->pTexture)
         {
-            fprintf(stderr, "ImGui_ImplDX11_UpdateTexture: CreateTexture2D(%ux%u) failed (0x%08lX)\n",
-                desc.Width, desc.Height, (unsigned long)tex_hr);
             IM_DELETE(backend_tex);
-            return;
+            if (tex_hr == DXGI_ERROR_DEVICE_REMOVED || tex_hr == DXGI_ERROR_DEVICE_RESET
+                || bd->pd3dDevice->GetDeviceRemovedReason() != S_OK)
+                return; // Let Present() observe device loss and recreate the D3D11 device.
+            char buf[160];
+            snprintf(buf, sizeof(buf), "ImGui_ImplDX11_UpdateTexture: CreateTexture2D(%ux%u) failed (HRESULT 0x%08lX)",
+                desc.Width, desc.Height, (unsigned long)tex_hr);
+            fprintf(stderr, "%s\n", buf);
+            throw std::runtime_error(buf);
         }
 
         // Create texture view
@@ -426,14 +425,18 @@ void ImGui_ImplDX11_UpdateTexture(ImTextureData* tex)
         srvDesc.Texture2D.MipLevels = desc.MipLevels;
         srvDesc.Texture2D.MostDetailedMip = 0;
         HRESULT srv_hr = bd->pd3dDevice->CreateShaderResourceView(backend_tex->pTexture, &srvDesc, &backend_tex->pTextureView);
-        IM_ASSERT(SUCCEEDED(srv_hr) && backend_tex->pTextureView != nullptr && "Backend failed to create texture!");
         if (FAILED(srv_hr) || !backend_tex->pTextureView)
         {
-            fprintf(stderr, "ImGui_ImplDX11_UpdateTexture: CreateShaderResourceView failed (0x%08lX)\n",
-                (unsigned long)srv_hr);
             backend_tex->pTexture->Release();
             IM_DELETE(backend_tex);
-            return;
+            if (srv_hr == DXGI_ERROR_DEVICE_REMOVED || srv_hr == DXGI_ERROR_DEVICE_RESET
+                || bd->pd3dDevice->GetDeviceRemovedReason() != S_OK)
+                return; // Let Present() observe device loss and recreate the D3D11 device.
+            char buf[160];
+            snprintf(buf, sizeof(buf), "ImGui_ImplDX11_UpdateTexture: CreateShaderResourceView failed (HRESULT 0x%08lX)",
+                (unsigned long)srv_hr);
+            fprintf(stderr, "%s\n", buf);
+            throw std::runtime_error(buf);
         }
 
         // Store identifiers
@@ -471,55 +474,10 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
     //  2) use code to detect any version of the DLL and grab a pointer to D3DCompile from the DLL.
     // See https://github.com/ocornut/imgui/pull/638 for sources and details.
 
-    // Create the vertex shader
+    // Create the vertex shader (precompiled vs_4_0_level_9_1 bytecode — no D3DCOMPILER needed)
     {
-        const void* vs_code = nullptr;
-        size_t vs_size = 0;
-#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
-        vs_code = g_imgui_dx11_vs_blob;
-        vs_size = sizeof(g_imgui_dx11_vs_blob);
-#else
-        static const char* vertexShader =
-            "cbuffer vertexBuffer : register(b0) \
-            {\
-              float4x4 ProjectionMatrix; \
-            };\
-            struct VS_INPUT\
-            {\
-              float2 pos : POSITION;\
-              float4 col : COLOR0;\
-              float2 uv  : TEXCOORD0;\
-            };\
-            \
-            struct PS_INPUT\
-            {\
-              float4 pos : SV_POSITION;\
-              float4 col : COLOR0;\
-              float2 uv  : TEXCOORD0;\
-            };\
-            \
-            PS_INPUT main(VS_INPUT input)\
-            {\
-              PS_INPUT output;\
-              output.pos = mul( ProjectionMatrix, float4(input.pos.xy, 0.f, 1.f));\
-              output.col = input.col;\
-              output.uv  = input.uv;\
-              return output;\
-            }";
-
-        ID3DBlob* vertexShaderBlob = nullptr;
-        if (FAILED(D3DCompile(vertexShader, strlen(vertexShader), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &vertexShaderBlob, nullptr)))
-            return false; // NB: Pass ID3DBlob* pErrorBlob to D3DCompile() to get error showing in (const char*)pErrorBlob->GetBufferPointer(). Make sure to Release() the blob!
-        vs_code = vertexShaderBlob->GetBufferPointer();
-        vs_size = vertexShaderBlob->GetBufferSize();
-#endif
-        if (bd->pd3dDevice->CreateVertexShader(vs_code, vs_size, nullptr, &bd->pVertexShader) != S_OK)
-        {
-#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
-            vertexShaderBlob->Release();
-#endif
+        if (bd->pd3dDevice->CreateVertexShader(g_imgui_dx11_vs_blob, sizeof(g_imgui_dx11_vs_blob), nullptr, &bd->pVertexShader) != S_OK)
             return false;
-        }
 
         // Create the input layout
         D3D11_INPUT_ELEMENT_DESC local_layout[] =
@@ -528,16 +486,8 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
             { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,   0, (UINT)offsetof(ImDrawVert, uv),  D3D11_INPUT_PER_VERTEX_DATA, 0 },
             { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)offsetof(ImDrawVert, col), D3D11_INPUT_PER_VERTEX_DATA, 0 },
         };
-        if (bd->pd3dDevice->CreateInputLayout(local_layout, 3, vs_code, vs_size, &bd->pInputLayout) != S_OK)
-        {
-#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
-            vertexShaderBlob->Release();
-#endif
+        if (bd->pd3dDevice->CreateInputLayout(local_layout, 3, g_imgui_dx11_vs_blob, sizeof(g_imgui_dx11_vs_blob), &bd->pInputLayout) != S_OK)
             return false;
-        }
-#ifndef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
-        vertexShaderBlob->Release();
-#endif
 
         // Create the constant buffer
         {
@@ -552,38 +502,10 @@ bool    ImGui_ImplDX11_CreateDeviceObjects()
         }
     }
 
-    // Create the pixel shader
+    // Create the pixel shader (precompiled ps_4_0_level_9_1 bytecode)
     {
-#ifdef IMGUI_IMPL_DX11_PRECOMPILED_SHADERS
         if (bd->pd3dDevice->CreatePixelShader(g_imgui_dx11_ps_blob, sizeof(g_imgui_dx11_ps_blob), nullptr, &bd->pPixelShader) != S_OK)
             return false;
-#else
-        static const char* pixelShader =
-            "struct PS_INPUT\
-            {\
-            float4 pos : SV_POSITION;\
-            float4 col : COLOR0;\
-            float2 uv  : TEXCOORD0;\
-            };\
-            sampler sampler0;\
-            Texture2D texture0;\
-            \
-            float4 main(PS_INPUT input) : SV_Target\
-            {\
-            float4 out_col = input.col * texture0.Sample(sampler0, input.uv); \
-            return out_col; \
-            }";
-
-        ID3DBlob* pixelShaderBlob = nullptr;
-        if (FAILED(D3DCompile(pixelShader, strlen(pixelShader), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &pixelShaderBlob, nullptr)))
-            return false; // NB: Pass ID3DBlob* pErrorBlob to D3DCompile() to get error showing in (const char*)pErrorBlob->GetBufferPointer(). Make sure to Release() the blob!
-        if (bd->pd3dDevice->CreatePixelShader(pixelShaderBlob->GetBufferPointer(), pixelShaderBlob->GetBufferSize(), nullptr, &bd->pPixelShader) != S_OK)
-        {
-            pixelShaderBlob->Release();
-            return false;
-        }
-        pixelShaderBlob->Release();
-#endif
     }
 
     // Create the blending setup

@@ -97,7 +97,6 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC deps/imgui deps/imgui/backends deps/implot)
 target_link_libraries(imgui PUBLIC ${SDL_LIB})
 if(WIN32 AND NOT ANDROID)
-    target_compile_definitions(imgui PRIVATE IMGUI_IMPL_DX11_PRECOMPILED_SHADERS)
     target_include_directories(imgui PRIVATE src)
 endif()
 if(ANDROID)

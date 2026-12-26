@@ -482,7 +482,6 @@ void AppBase::initD3D11(bool show_dialog)
     }
     if (FAILED(hr))
         failInit(formatHr("D3D11CreateDevice (hardware and WARP)", hr));
-    m_dx_fl = (unsigned int)achieved;
     m_dx_max_dim = featureLevelMaxTexDim(achieved);
 
     IDXGIDevice1* dxgi_dev = nullptr;
@@ -506,8 +505,11 @@ void AppBase::initD3D11(bool show_dialog)
     // On plain Windows 7 without KB2670838, GetParent(IDXGIFactory2) returns
     // E_NOINTERFACE; fall back to DXGI 1.1 SEQUENTIAL (BufferCount=1, age=1).
     // B8G8R8A8_UNORM is guaranteed for display scan-out starting at FL 9_1.
+    // LABRADOR_PERF_DXGI11=1 forces the DXGI 1.1 path for testing.
     IDXGIFactory2* factory2 = nullptr;
-    hr = adapter->GetParent(kIID_IDXGIFactory2, (void**)&factory2);
+    hr = SDL_getenv("LABRADOR_PERF_DXGI11")
+        ? E_NOINTERFACE
+        : adapter->GetParent(kIID_IDXGIFactory2, (void**)&factory2);
     if (SUCCEEDED(hr) && factory2)
     {
         DXGI_SWAP_CHAIN_DESC1 sc_desc = {};
@@ -619,6 +621,11 @@ bool AppBase::resizeD3D11(int w, int h, FrameCache& cache)
         d3dFail("CreateRenderTargetView after ResizeBuffers", hr);
     m_dx_w = w;
     m_dx_h = h;
+    if (SDL_getenv("LABRADOR_PERF_FL") || SDL_getenv("LABRADOR_PERF_DXGI11"))
+    {
+        fprintf(stderr, "D3D11: resize back_buffer=%dx%d\n", w, h);
+        fflush(stderr);
+    }
     cache.invalidate();
     return true;
 }
