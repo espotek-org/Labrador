@@ -3023,16 +3023,21 @@ void usbCallHandler::teardown_connection(){
 // How a transfer ends decides how the stream's transfers are brought back.
 // An isochronous transfer ends by itself once its frames have passed, with
 // data or with an error, so the iso transports' queued transfers are left to
-// run out (about half a second).  They are not cancelled: in the QA rig's VMs
-// cancelling them at every stop crashed the Linux guest's UHCI driver, and
-// Windows aborts the whole pipe for each cancel.  A bulk read ends only when
+// run out (about half a second).  They are not cancelled at once: in the QA
+// rig's VMs cancelling them at every stop crashed the Linux guest's UHCI
+// driver, and Windows aborts the whole pipe for each cancel.  But they get
+// ISO_DRAIN_MS and no more: when the computer's USB controller loses its place
+// in a transfer ring, none of them ever ends (Linux's xhci_hcd then logs
+// "Transfer event TRB DMA ptr not part of current TD"), and the automatic
+// reset that the app answers a silent stream with waited here for ever, with
+// the window frozen.  A bulk read ends only when
 // data arrives (its timeout is 0, see alloc_iso_transfers).  From a board
 // that is streaming, the queued reads fill one after another and are all back
 // in about a third of a second; from one that has stopped sending they never
 // come back, and after a failed session open on Windows 11 the join below
 // waited for sixteen of them for ever.  So the bulk reads get bulk_drain_ms(),
-// twice the time a streaming board takes to fill them, and the ones still out
-// after that are cancelled, which is the one place a transfer is cancelled.
+// twice the time a streaming board takes to fill them.  Whatever is still out
+// after its time is cancelled, which is the one place a transfer is cancelled.
 // (Cancelling them at once made every stop of a bulk stream on Windows take
 // two seconds, where each cancel is a pipe abort.)
 void usbCallHandler::stop_streaming(){
@@ -3045,16 +3050,16 @@ void usbCallHandler::stop_streaming(){
             std::unique_lock<std::mutex> lock(transfer_mutex);
             iso_thread_shutdown_requested = true;
             const auto all_back = [this]{ return iso_thread_shutdown_remaining_transfers == 0; };
-            if(alloc_transport == LABRADOR_TRANSPORT_BULK
-                    && !transfers_back_cv.wait_for(lock, std::chrono::milliseconds(bulk_drain_ms()), all_back)){
-                LIBRADOR_LOG(LOG_WARNING, "%d bulk reads did not come back within %d ms of the stop; cancelling them\n",
-                    iso_thread_shutdown_remaining_transfers.load(), bulk_drain_ms());
+            const int drain_ms = alloc_transport == LABRADOR_TRANSPORT_BULK ? bulk_drain_ms() : ISO_DRAIN_MS;
+            if(!transfers_back_cv.wait_for(lock, std::chrono::milliseconds(drain_ms), all_back)){
+                LIBRADOR_LOG(LOG_WARNING, "%d transfers did not come back within %d ms of the stop; cancelling them\n",
+                    iso_thread_shutdown_remaining_transfers.load(), drain_ms);
                 lock.unlock();
-                for(libusb_transfer *transfer : bulkCtx){
+                for(libusb_transfer *transfer : allocated_transfers()){
                     // NOT_FOUND: already back.
                     const int error = libusb_cancel_transfer(transfer);
                     if(error && error != LIBUSB_ERROR_NOT_FOUND){
-                        LIBRADOR_LOG(LOG_WARNING, "cancelling a bulk read FAILED: %s\n", libusb_error_name(error));
+                        LIBRADOR_LOG(LOG_WARNING, "cancelling a transfer FAILED: %s\n", libusb_error_name(error));
                     }
                 }
                 lock.lock();
@@ -3113,21 +3118,24 @@ bool usbCallHandler::device_answers(){
     return true;
 }
 
-void usbCallHandler::free_transfers(){
-    if(alloc_transport < 0) return;
+// Every transfer alloc_iso_transfers() made for the transport in use.
+std::vector<libusb_transfer *> usbCallHandler::allocated_transfers(){
+    std::vector<libusb_transfer *> transfers;
     if(alloc_transport == LABRADOR_TRANSPORT_BULK){
-        for(int n=0; n<NUM_BULK_CTX; n++){
-            libusb_free_transfer(bulkCtx[n]);
-        }
+        transfers.assign(bulkCtx, bulkCtx + NUM_BULK_CTX);
     } else {
-        int ndata = (alloc_transport == LABRADOR_TRANSPORT_ISO6) ? AIO_EP_ISO6_COUNT : 1;
+        const int ndata = (alloc_transport == LABRADOR_TRANSPORT_ISO6) ? AIO_EP_ISO6_COUNT : 1;
         for (int i=0; i<NUM_FUTURE_CTX; i++){
-            for (int k=0; k<ndata; k++){
-                libusb_free_transfer(isoCtx[k][i]);
-            }
-            libusb_free_transfer(metaCtx[i]);
+            for (int k=0; k<ndata; k++) transfers.push_back(isoCtx[k][i]);
+            transfers.push_back(metaCtx[i]);
         }
     }
+    return transfers;
+}
+
+void usbCallHandler::free_transfers(){
+    if(alloc_transport < 0) return;
+    for(libusb_transfer *transfer : allocated_transfers()) libusb_free_transfer(transfer);
     alloc_transport = -1;
     LIBRADOR_LOG(LOG_DEBUG, "Transfers freed.\n");
 }
