@@ -1,7 +1,9 @@
 #include "textures.h"
 
 #include <SDL3/SDL.h>
-#if defined(IMGUI_IMPL_OPENGL_ES2) || defined(IMGUI_IMPL_OPENGL_ES3)
+#ifdef _WIN32
+#include "app/D3D11Renderer.h"
+#elif defined(IMGUI_IMPL_OPENGL_ES2) || defined(IMGUI_IMPL_OPENGL_ES3)
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
@@ -13,7 +15,7 @@
 #define STBI_ONLY_PNG
 #include "stb_image.h"
 
-bool LoadTextureFromMemory(const void* data, size_t data_size, unsigned int* out_texture,
+bool LoadTextureFromMemory(const void* data, size_t data_size, intptr_t* out_texture,
     int* out_width, int* out_height)
 {
     int image_width = 0;
@@ -23,6 +25,9 @@ bool LoadTextureFromMemory(const void* data, size_t data_size, unsigned int* out
     if (image_data == NULL)
         return false;
 
+#ifdef _WIN32
+    *out_texture = (intptr_t)D3D11Renderer::running()->createTexture(image_data, image_width, image_height);
+#else
     GLuint image_texture;
     glGenTextures(1, &image_texture);
     glBindTexture(GL_TEXTURE_2D, image_texture);
@@ -35,16 +40,16 @@ bool LoadTextureFromMemory(const void* data, size_t data_size, unsigned int* out
 #endif
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image_width, image_height, 0, GL_RGBA,
         GL_UNSIGNED_BYTE, image_data);
-    stbi_image_free(image_data);
-
     *out_texture = image_texture;
+#endif
+    stbi_image_free(image_data);
     *out_width = image_width;
     *out_height = image_height;
     return true;
 }
 
 bool LoadTextureFromFile(
-    const char* file_name, unsigned int* out_texture, int* out_width, int* out_height)
+    const char* file_name, intptr_t* out_texture, int* out_width, int* out_height)
 {
     FILE* f = fopen(file_name, "rb");
     if (f == NULL)

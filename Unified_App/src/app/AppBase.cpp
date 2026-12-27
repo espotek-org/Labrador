@@ -2,7 +2,11 @@
 #include "app/FrameCache.h"
 
 #include "imgui_impl_sdl3.h"
+#ifdef _WIN32
+#include "app/D3D11Renderer.h"
+#else
 #include "imgui_impl_opengl3.h"
+#endif
 #include "implot.h"
 #include "instruments/util.h" // CurrentTheme(), for the per-theme font pick
 #include "platform/paths.h"
@@ -20,10 +24,12 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
 #if defined(IMGUI_IMPL_OPENGL_ES2) || defined(IMGUI_IMPL_OPENGL_ES3)
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#endif
 #endif
 
 #ifndef __ANDROID__
@@ -70,6 +76,7 @@ AppBase::AppBase(const char* title)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         throw std::runtime_error(std::string("SDL_Init: ") + SDL_GetError());
 
+#ifndef _WIN32
     // GL + GLSL version per platform (see docs/PLAN.md renderer matrix)
     const char* glsl_version;
 #if defined(IMGUI_IMPL_OPENGL_ES2)
@@ -103,6 +110,7 @@ AppBase::AppBase(const char* title)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+#endif
 
 #ifdef __ANDROID__
     // Scale UI relative to a reference device (Pixel 6a) so widgets are a
@@ -120,8 +128,10 @@ AppBase::AppBase(const char* title)
     if (m_main_scale <= 0.0f)
         m_main_scale = 1.0f;
 
-    SDL_WindowFlags window_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE
-        | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+#ifndef _WIN32
+    window_flags |= SDL_WINDOW_OPENGL;
+#endif
 #ifdef __ANDROID__
     // Fullscreen on the device; size is taken from the display bounds
     SDL_Rect bounds;
@@ -156,6 +166,7 @@ AppBase::AppBase(const char* title)
     if (m_window == nullptr)
         throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
 
+#ifndef _WIN32
     m_gl_context = SDL_GL_CreateContext(m_window);
 #if !defined(IMGUI_IMPL_OPENGL_ES2) && !defined(IMGUI_IMPL_OPENGL_ES3) && !defined(__APPLE__)
     if (m_gl_context == nullptr)
@@ -180,13 +191,14 @@ AppBase::AppBase(const char* title)
 
     SDL_GL_MakeCurrent(m_window, m_gl_context);
     {
-        // Drawn by the CPU: Mesa's software renderers, Windows' own, Apple's.
+        // Mesa's software renderers and Apple's
         const GLubyte* renderer = glGetString(GL_RENDERER);
         const std::string name = renderer ? reinterpret_cast<const char*>(renderer) : "";
-        for (const char* software : { "llvmpipe", "softpipe", "GDI Generic", "Software" })
-            m_software_gl |= name.find(software) != std::string::npos;
+        for (const char* software : { "llvmpipe", "softpipe", "Software" })
+            m_drawn_by_cpu |= name.find(software) != std::string::npos;
     }
     SDL_GL_SetSwapInterval(1);
+#endif
 #ifdef __ANDROID__
     SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #else
@@ -233,8 +245,15 @@ AppBase::AppBase(const char* title)
     style.ScaleAllSizes(m_main_scale);
     style.FontScaleDpi = m_main_scale;
 
+#ifdef _WIN32
+    ImGui_ImplSDL3_InitForD3D(m_window);
+    m_d3d = std::make_unique<D3D11Renderer>();
+    m_d3d->start(m_window);
+    m_drawn_by_cpu = m_d3d->drawnByCpu();
+#else
     ImGui_ImplSDL3_InitForOpenGL(m_window, m_gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
+#endif
 
     loadFonts();
 }
@@ -312,23 +331,45 @@ void AppBase::loadFonts()
 
 AppBase::~AppBase()
 {
+#ifdef _WIN32
+    m_d3d->stop();
+#else
     ImGui_ImplOpenGL3_Shutdown();
+#endif
     ImGui_ImplSDL3_Shutdown();
     ImPlot::DestroyContext();
     ImGui::DestroyContext();
 
+#ifndef _WIN32
     SDL_GL_DestroyContext(m_gl_context);
+#endif
     SDL_DestroyWindow(m_window);
     SDL_Quit();
 }
 
-// Debug frame dump (LABRADOR_FRAME_DUMP=<path.ppm> with --smoke): writes the
-// final frame's framebuffer as binary PPM, for eyeballing layouts headlessly.
-static void dumpFramebufferPpm(const char* path, int w, int h)
+// The frame drawn last: 8-bit RGB, rows top to bottom. Empty if the graphics
+// device was lost, which only Windows tells.
+std::vector<unsigned char> AppBase::readPixels(int* w, int* h)
 {
-    std::vector<unsigned char> rgba((size_t)w * h * 4);
+#ifdef _WIN32
+    return m_d3d->readPixels(w, h);
+#else
+    SDL_GetWindowSizeInPixels(m_window, w, h);
+    std::vector<unsigned char> rgba((size_t)*w * *h * 4), rgb((size_t)*w * *h * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glReadPixels(0, 0, *w, *h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    for (int y = 0; y < *h; y++) // GL rows are bottom-up
+        for (int x = 0; x < *w; x++)
+            for (int c = 0; c < 3; c++)
+                rgb[((size_t)y * *w + x) * 3 + c] = rgba[((size_t)(*h - 1 - y) * *w + x) * 4 + c];
+    return rgb;
+#endif
+}
+
+// Debug frame dump (LABRADOR_FRAME_DUMP=<path.ppm> with --smoke): writes the
+// final frame as binary PPM, for eyeballing layouts headlessly.
+static void writePpm(const char* path, int w, int h, const std::vector<unsigned char>& rgb)
+{
     FILE* f = fopen(path, "wb");
     if (!f)
     {
@@ -336,9 +377,7 @@ static void dumpFramebufferPpm(const char* path, int w, int h)
         return;
     }
     fprintf(f, "P6\n%d %d\n255\n", w, h);
-    for (int y = h - 1; y >= 0; y--) // GL rows are bottom-up
-        for (int x = 0; x < w; x++)
-            fwrite(&rgba[((size_t)y * w + x) * 4], 1, 3, f);
+    fwrite(rgb.data(), 1, rgb.size(), f);
     fclose(f);
 }
 
@@ -367,7 +406,14 @@ void AppBase::Run()
 #endif
 
     if (m_smoke_frames > 0 || m_qa_run)
-        SDL_GL_SetSwapInterval(0);  // don't block on vsync for an invisible CI window
+    {
+        // don't block on vsync for an invisible CI window
+#ifdef _WIN32
+        m_d3d->setVsync(false);
+#else
+        SDL_GL_SetSwapInterval(0);
+#endif
+    }
 
     int frames_rendered = 0;
     // Frame pacing. The interval is a floor under vsync, which many drivers
@@ -379,7 +425,9 @@ void AppBase::Run()
     double busy_ms = 0;    // what a frame costs this computer, smoothed
     std::vector<SDL_Event> pending;
     FrameCache cache;
-    cache.initGL(m_window, m_software_gl);
+#ifndef _WIN32
+    cache.initGL(m_window, m_drawn_by_cpu);
+#endif
     while (!m_done)
     {
         const auto resting = [&] { return !animating() && settle_frames <= 0 && !ImGui::IsAnyMouseDown(); };
@@ -428,7 +476,18 @@ void AppBase::Run()
         // are CalcTextSize-driven, so everything reflows with the text.
         ImGui::GetStyle().FontScaleMain = m_font_scale;
 
+#ifdef _WIN32
+        if (m_d3d->lost())
+        {
+            m_d3d->restart();
+            m_drawn_by_cpu = m_d3d->drawnByCpu();
+            cache.invalidate();
+            graphicsRestarted();
+        }
+        m_d3d->newFrame();
+#else
         ImGui_ImplOpenGL3_NewFrame();
+#endif
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
@@ -457,44 +516,51 @@ void AppBase::Run()
         ImGui::Render();
         int display_w, display_h;
         SDL_GetWindowSizeInPixels(m_window, &display_w, &display_h);
-        glViewport(0, 0, display_w, display_h);
         // The theme's window colour, so that a layout which fills the window
         // needn't draw its background over the cleared one.
         const ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
         // A frame that is read back below is drawn whole, whatever changed.
-        const FrameCache::Plan plan = cache.drawGL(ImGui::GetDrawData(), display_w, display_h, bg,
-            !paced || m_capture_requested);
+        const bool whole = !paced || m_capture_requested;
+#ifdef _WIN32
+        const FrameCache::Plan plan = m_d3d->draw(cache, ImGui::GetDrawData(), display_w, display_h, bg, whole);
+        if (m_d3d->lost())
+            continue; // nothing was drawn; the next frame starts the device again
+#else
+        glViewport(0, 0, display_w, display_h);
+        const FrameCache::Plan plan = cache.drawGL(ImGui::GetDrawData(), display_w, display_h, bg, whole);
+#endif
+        int w, h;
         if (m_smoke_frames > 0 && m_done)
             if (const char* dump = SDL_getenv("LABRADOR_FRAME_DUMP"))
-                dumpFramebufferPpm(dump, display_w, display_h);
+            {
+                const std::vector<unsigned char> rgb = readPixels(&w, &h);
+                writePpm(dump, w, h, rgb);
+            }
 #ifdef LABRADOR_QA
         // Prediction-QA: a running test asked for this frame to be captured.
         if (const char* cap = QaConsumeFrameDump())
-            dumpFramebufferPpm(cap, display_w, display_h);
+        {
+            const std::vector<unsigned char> rgb = readPixels(&w, &h);
+            writePpm(cap, w, h, rgb);
+        }
 #endif
         if (m_capture_requested)
         {
-            std::vector<unsigned char> rgba((size_t)display_w * display_h * 4);
-            glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, display_w, display_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-            m_capture_rgb.resize((size_t)display_w * display_h * 3);
-            for (int y = 0; y < display_h; y++) // GL rows are bottom-up
-                for (int x = 0; x < display_w; x++)
-                    for (int c = 0; c < 3; c++)
-                        m_capture_rgb[((size_t)y * display_w + x) * 3 + c]
-                            = rgba[((size_t)(display_h - 1 - y) * display_w + x) * 4 + c];
-            m_capture_w = display_w;
-            m_capture_h = display_h;
-            m_capture_requested = false;
-            m_capture_ready = true;
+            m_capture_rgb = readPixels(&m_capture_w, &m_capture_h);
+            m_capture_ready = !m_capture_rgb.empty();
+            m_capture_requested = !m_capture_ready; // the next frame tries again
         }
         settle_frames--;
         busy_ms += 0.1 * ((SDL_GetTicksNS() - work_start_ns) / 1e6 - busy_ms);
+#ifdef _WIN32
+        m_d3d->present(cache, plan);
+#else
         cache.presentGL(plan);
+#endif
         if (paced && !resting())
         {
             // Half the frames where drawing them all would take over half a core
-            const double frame_ms = m_software_gl || busy_ms > 0.5 * kFrameMs ? kSlowFrameMs : kFrameMs;
+            const double frame_ms = m_drawn_by_cpu || busy_ms > 0.5 * kFrameMs ? kSlowFrameMs : kFrameMs;
             waitForFrame(work_start_ns + (Uint64)(frame_ms * 1e6), pending);
         }
 

@@ -82,10 +82,15 @@ endif()
 # --- Dear ImGui (Brent's fork: custom_imgui touch widgets, pinch plumbing) + ImPlot ---
 file(GLOB IMGUI_SOURCES CONFIGURE_DEPENDS deps/imgui/*.cpp)
 file(GLOB IMPLOT_SOURCES CONFIGURE_DEPENDS deps/implot/*.cpp)
+if(WIN32)
+    set(IMGUI_RENDERER deps/imgui/backends/imgui_impl_dx11.cpp)
+else()
+    set(IMGUI_RENDERER deps/imgui/backends/imgui_impl_opengl3.cpp)
+endif()
 add_library(imgui STATIC
     ${IMGUI_SOURCES}
     deps/imgui/backends/imgui_impl_sdl3.cpp
-    deps/imgui/backends/imgui_impl_opengl3.cpp
+    ${IMGUI_RENDERER}
     deps/imgui/misc/cpp/imgui_stdlib.cpp
     ${IMPLOT_SOURCES}
 )
@@ -268,7 +273,9 @@ if(NOT ANDROID)
     add_subdirectory(cli)
 endif()
 
-if(APPLE AND NOT ANDROID)
+if(WIN32)
+    target_link_libraries(labrador PRIVATE d3d11)
+elseif(APPLE AND NOT ANDROID)
     find_package(OpenGL REQUIRED)
     target_link_libraries(labrador PRIVATE OpenGL::GL)
 elseif(ANDROID)
