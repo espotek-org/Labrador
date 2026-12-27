@@ -24,19 +24,23 @@
 	#define DMA_STANDARD_TRANSFER_LENGTH ((active_transport == TRANSPORT_ISO6) ? PACKET_SIZE : HALFPACKET_SIZE)
 	//Acquisition block phase (modes 0-4).  TC_CALI counts 24000/frame with
 	//SOF at 12000.  The classic start phase (CNT=500 = SOF+521us) puts each
-	//500-sample block boundary - and the DMA re-arm that begins overwriting
-	//the OTHER buffer half - at ~SOF+533us.  An iso transaction has drained
-	//by then, but bulk transactions trickle out across the whole frame, and
-	//the second channel's region (payload bytes 500 and up) can still be on
-	//the wire at ~500us (with 375-sample frames this race was lost on ~20%
-	//of frames, measured in mode 2 under signal-gen load).  For bulk, start
-	//the DMA at CNT=7200 (=SOF-200us) so the block boundary lands at
-	//~SOF+800us, and the re-arm interrupt stays 200us clear of the SOF
-	//handler.  The median TRFCNT is where the block stands at SOF, in bytes of
-	//the tier's half frame: 467us in (200 of 375 at tier 750) and 200us in
-	//(300 of 375).
-	#define AIO_DMA_START_PHASE   ((active_transport == TRANSPORT_BULK) ? 7200 : 500)
-	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_BULK) ? (unsigned short)(HALFPACKET_SIZE * 4UL / 5) : (unsigned short)(HALFPACKET_SIZE * 8UL / 15))
+	//block boundary - where the DMA begins overwriting the half that is being
+	//sent, both channels from their first byte - at ~SOF+533us.  That is right
+	//for iso1, whose one packet has drained by then.
+	//iso6 and bulk are spread over the frame, and the second channel's first
+	//bytes can still be on the wire at 533us.  On bulk this race was lost on
+	//~20% of 375-sample frames (mode 2 under signal-gen load).  On iso6 at tier
+	//1000 the second channel begins with the fourth 168-byte packet, at 375us
+	//at the earliest; where the host's controller is later than that, frames are
+	//torn: 5% of them on an Intel 12th-generation laptop (Windows 11, no hub,
+	//2026-12-27), with one channel, iso1, bulk and tier 750 all clean.
+	//So these two start the DMA at CNT=7200 (=SOF-200us): the boundary lands at
+	//~SOF+800us, still 200us clear of the SOF handler, which takes the half
+	//that is finished by then.  The median TRFCNT is where the block stands at
+	//SOF, in bytes of the tier's half frame: 467us in (200 of 375 at tier 750)
+	//and 200us in (300 of 375).
+	#define AIO_DMA_START_PHASE   ((active_transport == TRANSPORT_ISO1) ? 500 : 7200)
+	#define AIO_DMA_MEDIAN_TRFCNT ((active_transport == TRANSPORT_ISO1) ? (unsigned short)(HALFPACKET_SIZE * 8UL / 15) : (unsigned short)(HALFPACKET_SIZE * 4UL / 5))
 #elif !defined(SINGLE_ENDPOINT_INTERFACE)
 	#define DMA_STANDARD_INTERRUPT (0x00)
 	#define DMA_STANDARD_CTRLA (DMA_CH_BURSTLEN_1BYTE_gc | DMA_CH_SINGLE_bm | DMA_CH_REPEAT_bm)
