@@ -604,8 +604,8 @@ void meta_callback(udd_ep_status_t status, iram_size_t nb_transfered, udd_ep_id_
 //The repeating regimes have no interrupt as each frame buffer begins, so the
 //buffer the ADC is writing is tagged here with the gain it is being written
 //at, except the buffer a gain switch began (tiny_adc_switch_body), whose tag
-//stands until the writer has moved on.  SOF is phase-locked about half a
-//frame away from the buffer boundaries; interrupts are off for the few
+//stands until the writer has moved on.  SOF is phase-locked 200us
+//or more away from the buffer boundaries; interrupts are off for the few
 //cycles all the same, so a switch cannot land between the read and the write.
 static inline void main_acq_tag_upkeep(void)
 {
