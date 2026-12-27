@@ -119,7 +119,7 @@ jobs:
 
           - **Debian, Ubuntu and Raspberry Pi OS (`.deb`):**
             `Labrador-for-Linux-x86_64.deb` / `Labrador-for-Linux-arm64.deb` /
-            `Labrador-for-Linux-i386.deb` — run `sudo dpkg -i <file>`. Installs
+            `Labrador-for-Linux-i386.deb` — run `sudo apt install ./<file>`. Installs
             `labrador` and `labrador-cli` on `PATH` along with the USB
             permissions (udev rules).
           - **Other distros (`.AppImage`):**

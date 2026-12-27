@@ -19,8 +19,9 @@ PACKAGES=(build-essential git ca-certificates wget file pkg-config python3-pip
     libxi-dev libxss-dev libxtst-dev libxkbcommon-dev
     libwayland-dev wayland-protocols libcairo2-dev libpango1.0-dev libdbus-1-dev)
 case "$KIND" in
-    # The AppImage links a static libusb built from its .tar.bz2 release.
-    appimage) PACKAGES+=(bzip2) ;;
+    # The AppImage links a static libusb built from its .tar.bz2 release, and
+    # carries a curl that comes as .tar.xz.
+    appimage) PACKAGES+=(bzip2 xz-utils) ;;
     # The .deb links the distro's shared libusb.
     deb) PACKAGES+=(libusb-1.0-0-dev) ;;
     *)

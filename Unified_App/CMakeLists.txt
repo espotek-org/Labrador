@@ -237,13 +237,15 @@ if(NOT ANDROID)
         LABRADOR_GIT_TIME=${LABRADOR_GIT_TIME}
         LABRADOR_UPDATE_URL="${LABRADOR_UPDATE_URL}"
         LABRADOR_UPDATE_PUBLIC_KEY="${LABRADOR_UPDATE_PUBLIC_KEY}")
-    # Runs the system curl for IssueReport and the updater. Android has neither:
+    # Runs curl for IssueReport and the updater. Android has neither:
     # there is no curl there, and bionic declares posix_spawn only from API 28
     # (minSdk is 25). Not compiled with the app, whose include path has measure/:
     # where file names ignore case, <signal.h> would find measure/Signal.h.
     add_library(process_run STATIC src/app/ProcessRun.cpp)
     target_include_directories(process_run PRIVATE src)
     target_link_libraries(process_run PRIVATE ${SDL_LIB})
+    option(LABRADOR_BUNDLED_CURL "Run ../libexec/curl instead of the system's (the AppImage)" OFF)
+    target_compile_definitions(process_run PRIVATE LABRADOR_BUNDLED_CURL=$<BOOL:${LABRADOR_BUNDLED_CURL}>)
     target_link_libraries(labrador PRIVATE process_run)
     add_library(monocypher STATIC deps/monocypher/monocypher.c deps/monocypher/monocypher-ed25519.c)
     target_include_directories(monocypher PUBLIC deps/monocypher)

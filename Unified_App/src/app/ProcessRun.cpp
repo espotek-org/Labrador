@@ -397,7 +397,15 @@ bool otherRunning(const std::string& exe)
 #endif
 
 std::string systemTool(const std::string& name) { return name; }
+#if LABRADOR_BUNDLED_CURL
+std::string curl()
+{
+    const std::string exe = currentExecutable();
+    return exe.substr(0, exe.rfind('/')) + "/../libexec/curl";
+}
+#else
 std::string curl() { return "curl"; }
+#endif
 
 #endif
 

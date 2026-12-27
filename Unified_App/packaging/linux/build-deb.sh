@@ -60,8 +60,8 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: Chris Esposito <admin@espotek.com>
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6, libstdc++6, libusb-1.0-0, libgl1, libopengl0, libx11-6
-Recommends: curl, pkexec | policykit-1
+Depends: libc6, libstdc++6, libusb-1.0-0, libgl1, libopengl0, libx11-6, curl
+Recommends: pkexec | policykit-1
 Homepage: https://espotek.com
 Description: oscilloscope, signal generator and lab bench app for EspoTek Labrador
  The EspoTek Labrador is an open-source USB board that turns your computer,
@@ -93,7 +93,7 @@ echo "::endgroup::"
 # update-firmware with no board must get as far as looking for one, which
 # proves /usr/bin/labrador-cli -> /usr/lib/labrador resolves the bundled hex.
 echo "::group::Smoke test labrador-cli from the installed .deb"
-dpkg -i "$DEB"
+apt-get -o Acquire::Retries=3 install -y "./$DEB"
 check_elf /usr/lib/labrador/labrador /usr/lib/labrador/labrador-cli
 command -v labrador-cli
 labrador-cli --help

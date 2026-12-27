@@ -38,6 +38,16 @@ tar xjf libusb-1.0.29.tar.bz2
 )
 echo "::endgroup::"
 
+echo "::group::Get curl"
+# For the updater and the problem reports: Ubuntu's desktop comes without curl, and
+# an AppImage can't ask for it. A static build with the web's root certificates in it.
+CURL_VERSION=8.24.0
+wget -nv "https://github.com/stunnel/static-curl/releases/download/$CURL_VERSION/curl-linux-$CURL_ARCH-musl-$CURL_VERSION.tar.xz"
+echo "$CURL_SHA256  curl-linux-$CURL_ARCH-musl-$CURL_VERSION.tar.xz" | sha256sum -c
+tar xJf "curl-linux-$CURL_ARCH-musl-$CURL_VERSION.tar.xz" curl
+check_elf curl
+echo "::endgroup::"
+
 echo "::group::Build"
 export PKG_CONFIG_PATH="$PWD/libusb-static/lib/pkgconfig"
 cmake --preset appimage -DLABRADOR_VERSION="$VERSION" -DLABRADOR_UPDATER=ON
@@ -85,6 +95,8 @@ cp build/appimage/labrador "$APPDIR/usr/bin/labrador"
 # labrador-cli sits beside the GUI; the zz-labrador-cli.sh AppRun hook
 # routes `<AppImage> cli ...` (or an ARGV0 of labrador-cli) to it.
 cp build/appimage/cli/labrador-cli "$APPDIR/usr/bin/labrador-cli"
+# Not in usr/bin, where linuxdeploy strips and patches it, and it then crashes.
+install -D -m 0755 curl "$APPDIR/usr/libexec/curl"
 # SDL_GetBasePath() resolves /proc/self/exe -> usr/bin, so assets live
 # there, shared by both binaries (the CLI's update-firmware flashes the same
 # hex the GUI does).
@@ -125,7 +137,10 @@ check_elf "$IMG"
 EXTRACTED=$(mktemp -d)
 (cd "$EXTRACTED" && "$OLDPWD/$IMG" --appimage-extract >/dev/null)
 check_elf "$EXTRACTED/squashfs-root/usr/bin/labrador" \
-          "$EXTRACTED/squashfs-root/usr/bin/labrador-cli"
+          "$EXTRACTED/squashfs-root/usr/bin/labrador-cli" \
+          "$EXTRACTED/squashfs-root/usr/libexec/curl"
+# As packed, it still runs and reaches GitHub.
+"$EXTRACTED/squashfs-root/usr/libexec/curl" -fsSL -o /dev/null https://github.com
 "$IMG" cli --help
 "$IMG" cli help capture
 "$IMG" cli help update-firmware

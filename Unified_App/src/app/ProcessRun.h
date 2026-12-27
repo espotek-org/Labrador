@@ -51,13 +51,18 @@ long currentPid();
 bool alive(long pid);
 // This process's executable, with links resolved.
 std::string currentExecutable();
+#ifdef __linux__
+// Whether another file has taken its place since this process started.
+bool executableReplaced();
+#endif
 // Whether another process of this user runs the same executable (Windows, macOS).
 bool otherRunning(const std::string& exe);
 
 // A program that comes with the OS. On Windows its full path under System32, so
 // that a file of the same name in the current folder is never run instead.
 std::string systemTool(const std::string& name);
-// The system curl: it ships with Windows 10 1803+, macOS and most desktop Linux.
+// The system's curl, which Windows has since 10 version 1803, or the AppImage's own
+// (LABRADOR_BUNDLED_CURL): Ubuntu's desktop comes without one.
 std::string curl();
 
 // The last `max` bytes of a tool's output, trimmed, for an error message.

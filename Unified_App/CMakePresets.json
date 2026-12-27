@@ -15,7 +15,8 @@
       "inherits": "base",
       "cacheVariables": {
         "LABRADOR_STATIC_LIBUSB": "ON",
-        "LABRADOR_STATIC_RUNTIME": "ON"
+        "LABRADOR_STATIC_RUNTIME": "ON",
+        "LABRADOR_BUNDLED_CURL": "ON"
       }
     },
     {
