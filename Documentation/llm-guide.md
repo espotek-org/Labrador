@@ -54,10 +54,12 @@ multimeter (differential, CH1 minus CH2).
 8. **Pausing (`Space`) freezes the record device-side but the view stays
    interactive** — users can still pan/zoom through the frozen capture in
    full detail. Pausing is not "losing the data".
-9. **The trigger makes repeating waves stand still.** Default: type
-   "CH1 Rising" at a fixed level of 1.65 V, with "Auto Level" OFF. A wave
-   that never crosses the level drifts: tell the user to set a level inside
-   its range, or to turn "Auto Level" on (level tracks the signal midpoint).
+9. **The trigger makes repeating waves stand still.** It is OFF when the app
+   starts: tell the user to turn "Trigger" on (Scope page) when a wave drifts.
+   It then starts as type "CH1 Rising" at a fixed level of 1.65 V, with "Auto
+   Level" OFF. A wave that never crosses the level still drifts: tell the user
+   to set a level inside its range, or to turn "Auto Level" on (level tracks
+   the signal midpoint).
    An untriggered scope shows a drifting/jittery wave — that is expected
    behaviour, not a bug.
 10. **Esc resets the USB connection** in this app. Don't tell users to press
@@ -272,7 +274,7 @@ Safety rules for agents with hardware attached:
 | Status "Uninitialised state" (red) | enumeration race (board powered before OS USB ready) — app auto-resets twice, else replug |
 | "Sorry to Interrupt!" dialog | misconfigured firmware (PID 0xa000) — short `DO1`→`GND`, replug, app reflashes |
 | Steady voltage reads 0 V | probing an AC-coupled pin |
-| Wave drifts sideways | trigger off or level outside the signal |
+| Wave drifts sideways | trigger off (as it is when the app starts) or level outside the signal |
 | Readings offset a few % | run Device → "Calibration..." |
 | Everything reads garbage on external circuit | missing GND connection to the board |
 

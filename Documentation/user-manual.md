@@ -79,7 +79,7 @@ Controls for *how you look at* signals.
   the frozen capture in full detail.
 * **Display** — show/hide Channel 1 (OSC1) / Channel 2 (OSC2) (`C` / `V`),
   the two cursors, and Signal Properties.
-* **Trigger** — on/off, **Type** (`CH1 Rising`, `CH1 Falling`, `CH2 Rising`,
+* **Trigger** — on/off (off when the app starts), **Type** (`CH1 Rising`, `CH1 Falling`, `CH2 Rising`,
   `CH2 Falling`), **Level** in volts (1.65 V when the app starts), **Auto
   Level** (off when the app starts; on, the level follows the signal's
   midpoint) and **Single Shot** (stops the scope at the next trigger; press

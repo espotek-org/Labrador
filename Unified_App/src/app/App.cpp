@@ -362,23 +362,34 @@ void App::pollDevice()
     bool bootloader = false;
     bool gobindar = false;
     bool any_present = librador_device_present_ex(&bootloader, &gobindar);
-    m_device_present = any_present && !gobindar; // legacy meaning: app or bootloader
+    // A misconfigured board does not count as present, and does not keep the app
+    // from a working one plugged in beside it.
+    m_device_present = gobindar ? librador_device_present(&bootloader) : any_present;
     m_bootloader_seen = bootloader;
 
     // Gobindar-state board (PID 0xa000, misconfigured firmware): after a
-    // steady sighting, show the recovery dialog and start the worker that
-    // waits for the user's short-DO1-and-replug, then flashes. Once per
-    // episode, like the bootloader recovery below.
+    // steady sighting, show the recovery dialog, once for each time the board
+    // is plugged in. The user shorts DO1 to GND and replugs, which brings the
+    // board up in its bootloader, and it is flashed from there. Nothing is
+    // held up in the meantime: the dialog can be cancelled, and the app quit.
     m_gobindar_streak = gobindar ? m_gobindar_streak + 1 : 0;
-    if (m_gobindar_streak >= 3 && !m_gobindar_attempted)
+    if (m_gobindar_streak >= 3 && !m_gobindar_offered)
     {
-        m_gobindar_attempted = true;
-        m_gobindar_open = true;
-        startGobindarRecovery();
+        m_gobindar_offered = true;
+        openGobindarDialog();
+    }
+    if (!gobindar)
+        m_gobindar_offered = false;
+    if (m_gobindar_open && bootloader)
+    {
+        // Once a repair has failed the dialog says so until it is closed, and
+        // the recovery below then has its try.
+        if (!m_flash_finished)
+            startFirmwareFlash();
         return;
     }
-    if (!any_present)
-        m_gobindar_attempted = false;
+    if (m_gobindar_open && !m_flash_finished && !gobindar && m_device_present)
+        m_gobindar_open = false; // a working board is plugged in instead
 
     // Auto-recover boards stuck in bootloader mode (e.g. an interrupted
     // flash): after a steady sighting, try launch-then-reflash — once per
@@ -453,8 +464,10 @@ void App::startFirmwareFlash()
         m_flash_thread.join();
     m_flash_thread = std::thread([this, hex_path]() {
         m_flash_result = librador_flash_firmware(hex_path.c_str());
-        m_flashing = false;
+        // Finished first: with neither set, the misconfigured board's dialog
+        // would be waiting for a board again.
         m_flash_finished = true;
+        m_flashing = false;
     });
 #endif
 }
@@ -486,70 +499,69 @@ void App::startBootloaderRecovery()
 #endif
 }
 
-void App::startGobindarRecovery()
+void App::openGobindarDialog()
 {
-#ifndef __ANDROID__
-    char hex_name[64];
-    snprintf(hex_name, sizeof hex_name, "firmware/labrafirm_%04hX_%02hhu.hex",
-        constants::DESIRED_FW_VERSION, constants::DESIRED_FW_VARIANT);
-    std::string hex_path = getResourcePath(hex_name);
-    m_flashing = true;
-    m_gobindar_done = false;
-    if (m_flash_thread.joinable())
-        m_flash_thread.join();
-    m_flash_thread = std::thread([this, hex_path]() {
-        m_gobindar_result = librador_gobindar_recover(hex_path.c_str());
-        m_flashing = false;
-        m_gobindar_done = true;
-    });
-#endif
+    m_flash_finished = false; // a result left by an earlier flash is not this board's
+    m_gobindar_open = true;
 }
 
 void App::drawGobindarPopup()
 {
-    if (m_gobindar_open && !ImGui::IsPopupOpen("Sorry to Interrupt!"))
+    // Another dialog keeps the screen; this one opens when that has closed.
+    if (m_gobindar_open && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
         ImGui::OpenPopup("Sorry to Interrupt!");
 
+    // The text sits above a wiring diagram, whose size follows the display so
+    // that the button below it is on the screen in every layout.
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    const float margin = ScaledPx(16.0f);
+    const float width = std::min(ScaledPx(440.0f), disp.x - 2.0f * margin);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, disp.y - 2.0f * margin));
     if (ImGui::BeginPopupModal("Sorry to Interrupt!", nullptr,
-            ImGuiWindowFlags_AlwaysAutoResize))
+            ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse))
     {
-        // Qt's wording (genericusbdriver.cpp GobindarDialog)
-        ImGui::TextWrapped("Your board is misconfigured!\n"
-                           "Please enable Bootloader mode to repair the issue.");
-        ImGui::Spacing();
-        ImGui::TextWrapped("To do this, connect DO1 (Digital Out 1) to GND (as shown below), "
-                           "then reconnect the board to your computer.");
-        if (m_gobindar_texture != 0)
+        if (m_flashing)
         {
-            // Scale the wiring diagram to a sane width
-            float img_w = 420.0f;
-            float img_h = img_w * (float)m_gobindar_img_h / (float)m_gobindar_img_w;
-            ImGui::Image((ImTextureID)m_gobindar_texture, ImVec2(img_w, img_h));
+            ImGui::TextWrapped("Repairing your board\xe2\x80\xa6 this takes a few seconds.");
+            ImGui::TextWrapped("Do not unplug the board.");
         }
-        ImGui::Spacing();
-        if (!m_gobindar_done)
+        else if (m_flash_finished)
         {
-            ImGui::TextColored(constants::GRAY_TEXT,
-                "Waiting for the board to appear in bootloader mode\xe2\x80\xa6");
-        }
-        else
-        {
-            const int result = m_gobindar_result.load();
-            if (result == 0 || result == 1)
+            const int result = m_flash_result.load();
+            if (result == 0)
                 ImGui::TextWrapped("Board repaired and reconnected successfully.");
-            else if (result == -10)
-                ImGui::TextWrapped("Timed out waiting for bootloader mode.\n"
-                                   "Unplug the board and try again.");
             else
                 ImGui::TextWrapped("Recovery failed (code %d).\n"
                                    "Unplug the board and try again.", result);
             if (ImGui::Button(" OK "))
             {
                 m_gobindar_open = false;
-                m_gobindar_done = false;
-                ImGui::CloseCurrentPopup();
+                m_flash_finished = false;
             }
         }
+        else
+        {
+            // Qt's wording (genericusbdriver.cpp GobindarDialog)
+            ImGui::TextWrapped("Your board is misconfigured!\n"
+                               "Please enable Bootloader mode to repair the issue.");
+            ImGui::Spacing();
+            ImGui::TextWrapped("To do this, connect DO1 (Digital Out 1) to GND (as shown below), "
+                               "then reconnect the board to your computer.");
+            if (m_gobindar_texture != 0)
+            {
+                const float aspect = (float)m_gobindar_img_w / (float)m_gobindar_img_h;
+                const float img_w = std::min(ImGui::GetContentRegionAvail().x, disp.y * 0.4f * aspect);
+                ImGui::Image((ImTextureID)m_gobindar_texture, ImVec2(img_w, img_w / aspect));
+            }
+            ImGui::Spacing();
+            ImGui::TextColored(constants::GRAY_TEXT,
+                "Waiting for the board to appear in bootloader mode\xe2\x80\xa6");
+            if (ImGui::Button(" Cancel "))
+                m_gobindar_open = false;
+        }
+        if (!m_gobindar_open)
+            ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }
@@ -693,6 +705,17 @@ void App::Update()
     const bool uninit_check_armed
         = connected && (now_s - m_connected_since) > 2.0;
 
+    // Losses count once the stream has had time to line up: a new one starts
+    // with frames that look corrupt (librador_get_stream_starts), also when it
+    // is the user who changed the inputs or the sample rate.
+    uint64_t stream_starts = 0;
+    librador_get_stream_starts(&stream_starts);
+    if (stream_starts != m_stream_starts)
+    {
+        m_stream_starts = stream_starts;
+        m_stream_started_s = now_s;
+    }
+
     // Count every kind of arrival here, including frames without validation.
     if (!connected)
     {
@@ -710,7 +733,7 @@ void App::Update()
             m_stream_stall_s = 0.0;
         m_stream_total_last = total;
         const uint64_t lost = bad + dropped;
-        if (uninit_check_armed && lost > m_lost_total_last)
+        if (now_s - m_stream_started_s > 2.0 && lost > m_lost_total_last)
         {
             m_lost_ms += static_cast<int>(lost - m_lost_total_last);
             m_lost_at = now_s;

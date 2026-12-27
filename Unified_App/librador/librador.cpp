@@ -75,6 +75,12 @@ int librador_get_frame_stats(uint64_t* frames_ok, uint64_t* frames_bad_checksum,
     return 0;
 }
 
+int librador_get_stream_starts(uint64_t* starts){
+    CHECK_API_INITIALISED
+    *starts = internal_librador_object->usb_driver->get_stream_starts();
+    return 0;
+}
+
 int librador_reset_frame_stats(){
     CHECK_API_INITIALISED
     internal_librador_object->usb_driver->reset_frame_stats();
@@ -781,12 +787,6 @@ int librador_bootloader_recover(const char* hex_path)
 {
     CHECK_API_INITIALISED
     return internal_librador_object->usb_driver->desktop_bootloader_recover(hex_path);
-}
-
-int librador_gobindar_recover(const char* hex_path)
-{
-    CHECK_API_INITIALISED
-    return internal_librador_object->usb_driver->desktop_gobindar_recover(hex_path);
 }
 
 int librador_hard_reset()

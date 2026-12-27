@@ -49,6 +49,11 @@ class IssueReporter
     // Back to Idle after Sent or Failed (the dialog's "Close" / "Try again").
     void reset();
 
+#ifdef LABRADOR_QA
+    // GUI tests: the dialog as it is in this state, with nothing sent.
+    void pretend(State state) { finish(state, "", state == State::Failed ? "this is only a test" : ""); }
+#endif
+
     // One line per item a report carries, for the dialog to list before the
     // user sends it (the buffer line only when include_signal_buffers).
     static std::vector<std::string> contentsSummary(bool include_signal_buffers);

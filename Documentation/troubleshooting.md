@@ -81,6 +81,9 @@ The app waits for the board to reappear in bootloader mode, reflashes it,
 and reports *"Board repaired and reconnected successfully."* Remove the
 jumper afterwards.
 
+**Cancel** closes the dialog without repairing the board. It comes back the
+next time you plug that board in.
+
 ## Red status: Safety mode
 
 *"Labrador has entered Safety Mode. This can happen if the PSU voltage is set

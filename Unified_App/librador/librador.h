@@ -48,6 +48,12 @@ LIBRADORSHARED_EXPORT int librador_get_active_transport();
 LIBRADORSHARED_EXPORT int librador_get_frame_stats(uint64_t* frames_ok,
     uint64_t* frames_bad_checksum, uint64_t* frames_dropped, uint64_t* frames_unvalidated);
 LIBRADORSHARED_EXPORT int librador_reset_frame_stats();
+// How many streams have been started: one for each connection, input mode and
+// rate tier.  The iso6 endpoints of a new stream begin a frame or two apart,
+// and the frames until they have been lined up (about 50 ms) are in the
+// statistics as corrupt.  A stream librador restarts because of a fault is
+// still the same stream here.
+LIBRADORSHARED_EXPORT int librador_get_stream_starts(uint64_t* starts);
 // True after 2000 distinct frame reports without acquisition DMA progress.
 // Starting a stream clears this independently of the frame statistics.
 LIBRADORSHARED_EXPORT bool librador_acquisition_stalled();
@@ -276,6 +282,10 @@ LIBRADORSHARED_EXPORT bool librador_device_present(bool* bootloader_mode);
 // device is attached (application firmware, bootloader, or Gobindar);
 // *bootloader_mode / *gobindar_mode flag the two needs-recovery states.
 // librador_device_present() is unchanged and never reports Gobindar boards.
+// A Gobindar board accepts no useful control traffic, so its recovery is
+// user-driven: tell the user to connect Digital Out 1 to GND and reconnect the
+// board, which forces the hardware bootloader, wait for *bootloader_mode, then
+// call librador_flash_firmware().
 LIBRADORSHARED_EXPORT bool librador_device_present_ex(bool* bootloader_mode, bool* gobindar_mode);
 // Opens the board and starts streaming.  Returns 0 when streaming, a negative
 // value when no board could be opened, and 1 when the board is open but runs
@@ -289,15 +299,6 @@ LIBRADORSHARED_EXPORT int librador_flash_firmware(const char* hex_path);
 // Recover a board stuck in bootloader mode: launch first, reflash if needed.
 // Blocking, takes several seconds — call from a worker thread.
 LIBRADORSHARED_EXPORT int librador_bootloader_recover(const char* hex_path);
-// Recover a Gobindar-state board (Qt deGobindarise parity).  The 0xa000
-// device accepts no useful control traffic, so recovery is user-driven:
-// the app must FIRST show instructions telling the user to connect Digital
-// Out 1 to GND and reconnect the board (forcing the hardware bootloader),
-// THEN call this.  Blocks — worker thread only — waiting up to ~10 minutes
-// for the bootloader to enumerate, then runs the full erase + flash +
-// launch cycle.  Returns -10 if the board never entered bootloader mode;
-// other codes as librador_flash_firmware.
-LIBRADORSHARED_EXPORT int librador_gobindar_recover(const char* hex_path);
 // USB port reset (software replug) + disconnect; the app's poll loop
 // reconnects. Clears the post-flash constant-output wedge.
 LIBRADORSHARED_EXPORT int librador_hard_reset();

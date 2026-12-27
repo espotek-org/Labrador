@@ -48,7 +48,7 @@ struct ChannelState
 
 struct TriggerState
 {
-    bool on = true;
+    bool on = false;
     int channel = 1;
     bool rising = true;
     float level_v = static_cast<float>(3.3 / 2); // on the trace

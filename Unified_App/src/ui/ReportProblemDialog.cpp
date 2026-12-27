@@ -21,6 +21,7 @@ namespace
 constexpr const char* kDialogTitle = "Report a problem###ReportProblemDialog";
 
 bool g_open_requested = false;
+bool g_hidden = false; // while a report was being sent; it comes back with the result
 char g_description[4096] = "";
 char g_contact[256] = "";
 bool g_include_buffers = true;
@@ -115,9 +116,17 @@ void drawReportProblemDialog(App& app)
             g_open_requested = true;
     }
 
-    if (g_open_requested)
+    IssueReporter& reporter = app.issueReporter();
+    const IssueReporter::State state = reporter.state();
+    const bool in_flight
+        = (state == IssueReporter::State::Collecting || state == IssueReporter::State::Sending);
+
+    // Another dialog keeps the screen; this one opens when that has closed.
+    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)
+        && (g_open_requested || (g_hidden && !in_flight)))
     {
         g_open_requested = false;
+        g_hidden = false;
         ImGui::OpenPopup(kDialogTitle);
     }
 
@@ -130,11 +139,6 @@ void drawReportProblemDialog(App& app)
 
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, max_h));
-
-    IssueReporter& reporter = app.issueReporter();
-    const IssueReporter::State state = reporter.state();
-    const bool in_flight
-        = (state == IssueReporter::State::Collecting || state == IssueReporter::State::Sending);
 
     bool open = true;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize
@@ -257,6 +261,9 @@ void drawReportProblemDialog(App& app)
         ImGui::PopStyleColor();
         ImGui::Spacing();
         DrawIndeterminateBar(ScaledPx(10.0f));
+        ImGui::Spacing();
+        // A slow connection can take two minutes to give up.
+        g_hidden = close_now = ImGui::Button("Hide", ImVec2(ImGui::CalcTextSize("Hide").x + pad_x, btn_h));
         break;
 
     case IssueReporter::State::Sending:
@@ -266,6 +273,9 @@ void drawReportProblemDialog(App& app)
         ImGui::PopStyleColor();
         ImGui::Spacing();
         DrawIndeterminateBar(ScaledPx(10.0f));
+        ImGui::Spacing();
+        // A slow connection can take two minutes to give up.
+        g_hidden = close_now = ImGui::Button("Hide", ImVec2(ImGui::CalcTextSize("Hide").x + pad_x, btn_h));
         break;
 
     case IssueReporter::State::Sent:

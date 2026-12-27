@@ -132,6 +132,9 @@ class App : public AppBase
     // Device > Reflash firmware — reuses the firmware-mismatch modal flow.
     void requestFirmwareReflash() { m_firmware_mismatch = true; }
 
+    // The repair dialog for a misconfigured board, which pollDevice raises.
+    void openGobindarDialog();
+
     // File > Quit (RequestQuit is protected on AppBase).
     void requestQuit() { RequestQuit(); }
 
@@ -150,7 +153,6 @@ class App : public AppBase
     void drawGobindarPopup();
     void startFirmwareFlash();
     void startBootloaderRecovery();
-    void startGobindarRecovery();
     void loadSettings();
     void pushSettings();
 
@@ -211,6 +213,8 @@ class App : public AppBase
     uint64_t m_stream_total_last = 0;
     double m_stream_check_t = -1.0;
     double m_stream_stall_s = 0.0;
+    uint64_t m_stream_starts = 0;
+    double m_stream_started_s = 0.0;
     uint64_t m_lost_total_last = 0;
     int m_lost_ms = 0;
     double m_lost_at = 0.0;
@@ -233,12 +237,11 @@ class App : public AppBase
     std::atomic<bool> m_recovering { false };
 
     // Gobindar (PID 0xa000, misconfigured firmware) recovery: user shorts
-    // DO1 to GND and replugs; the worker waits for bootloader mode and flashes.
+    // DO1 to GND and replugs; pollDevice then finds the board in its
+    // bootloader and starts the firmware flash below.
     int m_gobindar_streak = 0;
-    bool m_gobindar_attempted = false;
-    bool m_gobindar_open = false; // dialog visible (main thread only)
-    std::atomic<bool> m_gobindar_done { false };
-    std::atomic<int> m_gobindar_result { 0 };
+    bool m_gobindar_offered = false;
+    bool m_gobindar_open = false; // the dialog: waiting, flashing or showing the result
     void loadGobindarDiagram();
     intptr_t m_gobindar_texture = 0;
     int m_gobindar_img_w = 0;

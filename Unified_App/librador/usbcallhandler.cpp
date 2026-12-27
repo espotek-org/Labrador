@@ -1605,6 +1605,7 @@ int usbCallHandler::total_inflight_transfers(){
 }
 
 int usbCallHandler::start_streaming(){
+    stream_starts++;
     resolve_transport();
     configure_transport_endpoints();
     reset_frame_state();
@@ -3408,46 +3409,6 @@ int usbCallHandler::desktop_bootloader_recover(const char* hex_path){
     // Launch didn't bring it back (application flash erased or corrupt):
     // do the full erase + flash + launch cycle.
     LIBRADOR_LOG(LOG_DEBUG, "Launch alone insufficient, reflashing\n");
-    return desktop_flash_firmware(hex_path);
-}
-
-int usbCallHandler::desktop_gobindar_recover(const char* hex_path){
-    LIBRADOR_LOG(LOG_DEBUG, "Gobindar-state board (PID 0x%04x): waiting for user to force bootloader\n", LABRADOR_GOBINDAR_PID);
-
-    // Qt parity (genericusbdriver.cpp deGobindarise -> flashFirmware): the
-    // 0xa000 device is never sent anything (Qt's bootloaderJump control
-    // transfer is skipped because the driver is not "connected").  The user
-    // shorts Digital Out 1 to GND and replugs the board, which forces the
-    // hardware bootloader (0x2fe4); Qt then retries the dfu erase every
-    // 200 ms until that device answers.  We wait for the bootloader to
-    // enumerate at the same cadence, with a generous cap instead of Qt's
-    // infinite loop, then reuse the standard erase + flash + launch cycle.
-    set_bootloader_mode_allowed(true);
-
-    bool app_mode = false;
-    bool bootloader_mode = false;
-    bool gobindar_mode = false;
-    bool entered_bootloader = false;
-    const int poll_interval_ms = 200;               // Qt's retry cadence
-    const int max_attempts = 10 * 60 * 1000 / poll_interval_ms;  // ~10 minutes, user-paced
-    for(int attempt = 0; attempt < max_attempts; attempt++){
-        std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
-        desktop_device_present_ex(&app_mode, &bootloader_mode, &gobindar_mode);
-        if(bootloader_mode){
-            entered_bootloader = true;
-            break;
-        }
-    }
-    if(!entered_bootloader){
-        set_bootloader_mode_allowed(false);
-        LIBRADOR_LOG(LOG_ERROR, "Gobindar recovery: board never entered bootloader mode\n");
-        return -10;
-    }
-
-    // Bootloader is up: erase + flash + launch + double-launch, then connect.
-    // (desktop_flash_firmware sees the bootloader immediately and resets
-    // set_bootloader_mode_allowed(false) itself when done.)
-    LIBRADOR_LOG(LOG_DEBUG, "Gobindar recovery: bootloader found, reflashing\n");
     return desktop_flash_firmware(hex_path);
 }
 #endif
