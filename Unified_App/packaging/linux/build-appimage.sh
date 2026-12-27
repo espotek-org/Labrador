@@ -79,7 +79,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin/assets" \
          "$APPDIR/usr/lib/udev/rules.d" \
          "$APPDIR/usr/share/applications" \
-         "$APPDIR/usr/share/icons" \
+         "$APPDIR/usr/share/icons/hicolor" \
          "$APPDIR/apprun-hooks"
 cp build/appimage/labrador "$APPDIR/usr/bin/labrador"
 # labrador-cli sits beside the GUI; the zz-labrador-cli.sh AppRun hook
@@ -93,7 +93,9 @@ mkdir -p "$APPDIR/usr/bin/assets/firmware"
 cp firmware/*.hex "$APPDIR/usr/bin/assets/firmware/"
 cp packaging/69-labrador.rules "$APPDIR/usr/lib/udev/rules.d/"
 cp packaging/espotek-labrador.desktop "$APPDIR/usr/share/applications/"
-cp -r packaging/linux/icons/hicolor "$APPDIR/usr/share/icons/"
+# One size only: given several, linuxdeploy makes the 64 px one the AppImage's
+# own icon, which file managers then enlarge.
+cp -r packaging/linux/icons/hicolor/256x256 "$APPDIR/usr/share/icons/hicolor/"
 cp packaging/linux/apprun-hooks/*.sh "$APPDIR/apprun-hooks/"
 chmod +x "$APPDIR/apprun-hooks/"*.sh
 echo "::endgroup::"
