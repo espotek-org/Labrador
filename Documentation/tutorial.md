@@ -41,8 +41,9 @@ Under **Signal Generator 1**:
 
 ### 3. See the wave
 
-Press `F` (or click **Auto Fit** in the toolbar). You should see a yellow
-sine wave, standing still:
+Open the **Scope** page and turn **Trigger** on, then press `F` (or click
+**Auto Fit** in the toolbar). You should see a yellow sine wave, standing
+still:
 
 ![A 1 kHz sine wave on channel 1](images/docs_scope_hero.png)
 
@@ -50,9 +51,9 @@ Three things to notice, because they're the heart of how every oscilloscope
 works:
 
 * **The wave stands still because of the trigger.** The scope starts each
-  sweep at the same point on the waveform — by default, when channel 1
-  crosses a threshold going upward (`CH1 Rising`, see the *Trigger* section
-  of the Scope page). Turn the trigger off and the wave will drift or jitter;
+  sweep at the same point on the waveform — unless you change it, when
+  channel 1 crosses a threshold going upward (`CH1 Rising`). Turn the trigger
+  off, as it is when the app starts, and the wave will drift or jitter;
   that's what an untriggered scope looks like.
 * **The wave sits between 0 V and 2 V, not ±1 V.** On the Labrador, a
   generator's *Vbase* setting is the **lowest point** of the wave (not its

@@ -292,6 +292,7 @@ public:
     // Frame-validation statistics accumulated from the per-frame headers.
     void get_frame_stats(uint64_t *ok, uint64_t *bad_checksum, uint64_t *dropped, uint64_t *unvalidated);
     void reset_frame_stats();
+    uint64_t get_stream_starts() const { return stream_starts; }
     bool acquisition_stalled() const { return acquisition.stalled(); }
     void respondToStartupOrUsbStateChange(bool is_plugged_in, int file_descriptor, bool bootloader_mode);
     void set_bootloader_mode_allowed(bool allowed);
@@ -312,12 +313,6 @@ public:
     // Board found stuck in bootloader mode: try a plain launch first (firmware
     // may be intact), full reflash only if it doesn't come back healthy.
     int desktop_bootloader_recover(const char* hex_path);  // blocking, seconds
-    // Board found in Gobindar state (PID 0xa000, Qt deGobindarise parity):
-    // the caller must FIRST tell the user to short Digital Out 1 to GND and
-    // replug the board (forcing the hardware bootloader), then call this.
-    // Blocks waiting for the bootloader to enumerate (user-paced, minutes),
-    // then runs the full erase + flash + launch cycle.
-    int desktop_gobindar_recover(const char* hex_path);  // blocking, minutes
     // USB port reset (software replug): clears the wedged post-flash state
     // where the ADC pipeline never starts and the board streams a constant.
     int desktop_hard_reset();
@@ -366,6 +361,7 @@ private:
     std::atomic<uint64_t> frames_ok{0};
     std::atomic<uint64_t> frames_bad_checksum{0};
     std::atomic<uint64_t> frames_dropped{0};
+    std::atomic<uint64_t> stream_starts{0};
     std::atomic<uint64_t> frames_unvalidated{0};
     AcquisitionWatchdog acquisition;
     bool seq_started = false;

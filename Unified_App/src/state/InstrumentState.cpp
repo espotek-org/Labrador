@@ -43,7 +43,6 @@ void InstrumentState::startInMobile()
     input = InputMode::Ch1Scope;
     gain = m_gain_kept = 4;
     auto_gain = m_auto_gain_kept = false;
-    trigger.on = false;
     trigger.level_v = 0.0f;
     for (GeneratorState& g : gen)
         for (WaveSettings& w : g.waves)

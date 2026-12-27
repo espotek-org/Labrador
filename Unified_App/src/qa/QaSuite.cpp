@@ -435,6 +435,61 @@ static void RegisterGuiTests(ImGuiTestEngine* e)
         SetMainRef(ctx);
     };
 
+    // A report being sent can be hidden, stays hidden while it is on its way,
+    // and comes back with its result.
+    t = IM_REGISTER_TEST(e, "gui", "report_problem_hide");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        IM_CHECK(App::running() != nullptr);
+        IssueReporter& reporter = App::running()->issueReporter();
+        const auto is_open = [ctx] { return QaActiveWindow(ctx, "//###ReportProblemDialog") != nullptr; };
+        for (const IssueReporter::State sending : { IssueReporter::State::Collecting, IssueReporter::State::Sending })
+        {
+            reporter.pretend(sending);
+            ctx->MenuClick("Help/Report a problem");
+            ctx->Yield(3);
+            IM_CHECK(is_open());
+            ctx->ItemClick("//###ReportProblemDialog/Hide");
+            ctx->Yield(10);
+            IM_CHECK(!is_open());
+            reporter.pretend(IssueReporter::State::Failed);
+            ctx->Yield(3);
+            IM_CHECK(is_open());
+            ctx->ItemClick("//###ReportProblemDialog/Close");
+            ctx->Yield(10);
+            IM_CHECK(!is_open());
+            IM_CHECK(reporter.state() == IssueReporter::State::Idle);
+        }
+        SetMainRef(ctx);
+    };
+
+    // The repair dialog for a misconfigured board: Cancel closes it for good
+    // while it waits for the board, and the rest of the app works again. USB is
+    // off meanwhile, since a working board on the bus closes the dialog itself.
+    t = IM_REGISTER_TEST(e, "gui", "misconfigured_board_dialog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SetMainRef(ctx);
+        App* app = App::running();
+        IM_CHECK(app != nullptr);
+        const auto is_open = [ctx] { return QaActiveWindow(ctx, "//Sorry to Interrupt!") != nullptr; };
+        const bool usb = SDL_getenv("LABRADOR_NO_USB") == nullptr;
+        app->disableUsb();
+        app->openGobindarDialog();
+        ctx->Yield(60);
+        IM_CHECK(is_open());
+        IM_CHECK(!app->isFlashing());
+        ctx->ItemClick("//Sorry to Interrupt!/ Cancel ");
+        ctx->Yield(60);
+        IM_CHECK(!is_open());
+        ctx->MenuClick("Help/Report a problem");
+        ctx->Yield(3);
+        ctx->ItemClick("//###ReportProblemDialog/Cancel");
+        ctx->Yield(3);
+        if (usb)
+            app->enableUsb();
+        SetMainRef(ctx);
+    };
+
     // The update dialog, with a pretended state (QA runs have no updater): it
     // opens by itself once for each new build, "Later" closes it, and a failure
     // offers another try.
@@ -1960,6 +2015,7 @@ static bool DocShotsReady(ImGuiTestContext* ctx)
     IM_CHECK_RETV(toolbar.Window != nullptr, false);
     ctx->ItemClick(ctx->GetID("##toolbar_mode", toolbar.Window->ID));
     ctx->ItemClick("//##Combo_00/CH1 + CH2 oscilloscope");
+    App::running()->state().trigger.on = true; // the waves stand still in the manual's pictures
     HwSettle(ctx, 0.5);
     return true;
 }
