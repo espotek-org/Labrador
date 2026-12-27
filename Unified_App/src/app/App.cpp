@@ -68,7 +68,7 @@ void App::StartUp()
     // is initialised all the same: it opens nothing on the bus until a board
     // is looked for (pollDevice), and the app asks it for the rate tier's
     // sample rates whether or not there is a board.
-    m_no_usb = SDL_getenv("LABRADOR_NO_USB") != nullptr;
+    m_no_usb = m_trial || SDL_getenv("LABRADOR_NO_USB") != nullptr;
     if (librador_init(LABRADOR_TRANSPORT_AUTO) < 0)
         throw std::runtime_error("librador_init failed");
 
@@ -95,6 +95,11 @@ void App::StartUp()
         ImGui::GetIO().IniFilename = nullptr;
     }
 #endif
+    if (m_trial)
+    {
+        m_settings.neverSave();
+        ImGui::GetIO().IniFilename = nullptr;
+    }
     loadSettings();
     const ThemeSpec* theme = FindTheme(m_theme);
     SetGlobalStyle(theme ? *theme : ThemeAt(0));

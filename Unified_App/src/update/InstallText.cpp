@@ -21,7 +21,9 @@ std::string curlFailure(int code, const std::string& output)
     {
     case 6: return "could not find github.com. Check the internet connection";
     case 7: return "could not connect to GitHub. Check the internet connection";
-    case 28: return "GitHub took too long to answer";
+    case 18:
+    case 28:
+    case 56: return "GitHub stopped answering. Check the internet connection";
     case 35:
     case 60: return "could not make a secure connection to GitHub";
     }
@@ -75,23 +77,26 @@ std::string windowsHandoverScript(const Handover& h)
     // Only cmdlets and property reads, so that it also runs in Constrained
     // Language Mode (locked-down PCs).
     const std::string pid = std::to_string(h.app_pid);
+    const std::string arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /Updating=" + pid + " "
+        + process_run::windows_quote("/TriedOut=" + h.tried_out_file);
     return "$ErrorActionPreference = 'Stop'\n"
            "Set-Content -LiteralPath " + powershellQuote(h.started_file) + " -Value 'started'\n"
            "$app = " + powershellQuote(h.app) + "\n"
            "$installer = " + powershellQuote(h.installer) + "\n"
            "$result = " + powershellQuote(h.result_file) + "\n"
+           "$failed = ''\n"
            "try {\n"
-           "    # Not found means it has already closed; the check after says whether it did.\n"
-           "    Wait-Process -Id " + pid + " -ErrorAction SilentlyContinue\n"
-           "    if (Get-Process -Id " + pid + " -ErrorAction SilentlyContinue) { throw 'Labrador did not close' }\n"
-           "    $p = Start-Process -FilePath $installer -ArgumentList "
-           "'/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Verb RunAs -PassThru -Wait\n"
-           "    if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) { throw \"the installer stopped with code "
-           "$($p.ExitCode)\" }\n"
-           "} catch {\n"
-           "    Set-Content -LiteralPath $result -Value $_.Exception.Message -Encoding UTF8\n"
-           "}\n"
-           "Start-Process -FilePath $app\n";
+           "    $p = Start-Process -FilePath $installer -ArgumentList " + powershellQuote(arguments)
+        + " -Verb RunAs -PassThru -Wait\n"
+           "    # 7: labrador.iss tried the new version out, and it didn't run\n"
+           "    if ($p.ExitCode -eq 7) { $failed = 'the new version does not run on this computer' }\n"
+           "    elseif ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) { $failed = \"the installer could not finish "
+           "(code $($p.ExitCode))\" }\n"
+           "} catch { $failed = 'Windows was not allowed to install it' }\n"
+           "if ($failed) { Set-Content -LiteralPath $result -Value $failed -Encoding UTF8 }\n"
+           "# Still open when the installer never got as far as replacing it\n"
+           "$open = Get-Process -Id " + pid + " -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app }\n"
+           "if (-not $open) { Start-Process -FilePath $app }\n";
 }
 
 } // namespace update

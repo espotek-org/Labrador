@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
@@ -28,6 +29,7 @@ extern char** environ;
 
 #include <cerrno>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -359,7 +361,33 @@ void release(Child) {} // a pid needs no handle closed
 
 long currentPid() { return (long)getpid(); }
 
+#ifdef __linux__
+// Not one that has exited: it keeps its pid until its parent asks how it went, which
+// some launchers never do.
+bool alive(long pid)
+{
+    FILE* f = fopen(("/proc/" + std::to_string(pid) + "/stat").c_str(), "r");
+    if (!f)
+        return false;
+    char text[512];
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = '\0';
+    // "<pid> (<name>) <state> ...", where the name can hold anything
+    const char* state = strrchr(text, ')');
+    return state && state[1] == ' ' && state[2] != 'Z' && state[2] != 'X';
+}
+
+bool executableReplaced()
+{
+    struct stat info{};
+    if (stat("/proc/self/exe", &info) != 0)
+        throw std::runtime_error(std::string("could not look at this program's file: ") + strerror(errno));
+    return info.st_nlink == 0;
+}
+#else
 bool alive(long pid) { return kill((pid_t)pid, 0) == 0 || errno == EPERM; }
+#endif
 
 std::string currentExecutable()
 {

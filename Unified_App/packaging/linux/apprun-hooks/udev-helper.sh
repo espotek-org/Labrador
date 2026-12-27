@@ -10,7 +10,9 @@ fi
 RULES="69-labrador.rules"
 SRC="$this_dir/usr/lib/udev/rules.d/$RULES"
 
-if [ ! -f "/etc/udev/rules.d/$RULES" ] \
+# Not for the updater's --try-start, which never uses the board: it must ask nothing.
+if [ "$1" != "--try-start" ] \
+&& [ ! -f "/etc/udev/rules.d/$RULES" ] \
 && [ ! -f "/run/udev/rules.d/$RULES" ] \
 && [ ! -f "/lib/udev/rules.d/$RULES" ] \
 && [ -f "$SRC" ]; then

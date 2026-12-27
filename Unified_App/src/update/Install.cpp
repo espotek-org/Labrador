@@ -19,6 +19,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -50,7 +51,7 @@ void pause(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 constexpr int kHandoverWaitMs = 60000;
 
 // Waits for a process just started to create `marker`. Nothing when it did,
-// otherwise what happened to it (it is not left running). Releases the child.
+// otherwise what happened to it (it is not left running).
 std::optional<std::string> handoverFailureOrNone(process_run::Child child, const std::string& marker)
 {
     std::optional<int> exited;
@@ -62,7 +63,6 @@ std::optional<std::string> handoverFailureOrNone(process_run::Child child, const
     const bool started = exists(marker);
     if (!started && !exited)
         process_run::stop(child);
-    process_run::release(child);
     if (started)
         return std::nullopt;
     return exited ? "it stopped at once with code " + std::to_string(*exited)
@@ -70,6 +70,25 @@ std::optional<std::string> handoverFailureOrNone(process_run::Child child, const
 }
 
 #ifndef _WIN32
+void removeTree(const std::string& path, const Run& finish)
+{
+    const process_run::Result r = finish("/bin/rm", { "-rf", path });
+    if (r.code != 0)
+        fail("could not remove " + path + ": " + process_run::tail(r.output));
+}
+
+// Has the new build draw a few frames unseen; returns its exit code.
+int tryStart(const std::string& exe, const Run& run)
+{
+    const process_run::Result r = run(exe, { kTryStartFlag });
+    if (r.code != 0)
+        fprintf(stderr, "updater: the new version stopped with code %d: %s\n", r.code,
+            process_run::tail(r.output).c_str());
+    return r.code;
+}
+
+constexpr const char* kDoesNotRun = "the new version does not run on this computer";
+
 // Starts the new build and waits for it to report in.
 std::optional<std::string> startFailureOrNone(const std::string& exe, const std::string& work)
 {
@@ -193,16 +212,18 @@ void checkStaged(const std::string& staged, const std::string& old)
 
 std::string nameOf(const std::string& path) { return path.substr(path.find_last_of('/') + 1); }
 
-std::string stagingPath(const std::string& bundle)
-{
-    return parentOf(bundle) + "/." + nameOf(bundle) + ".update";
-}
+// What updates put beside the bundle: these names, or these with a number after them.
+std::string stagingName(const std::string& bundle) { return "." + nameOf(bundle) + ".update"; }
 
-void removeTree(const std::string& path, const Run& finish)
+// A free one. The previous version ends up there, and where another account
+// installed it this one can't remove it: it then stays for good.
+std::string freeStagingPath(const std::string& bundle)
 {
-    const process_run::Result r = finish("/bin/rm", { "-rf", path });
-    if (r.code != 0)
-        fail("could not remove " + path + ": " + process_run::tail(r.output));
+    const std::string first = parentOf(bundle) + "/" + stagingName(bundle);
+    std::string path = first;
+    for (int n = 2; exists(path); n++)
+        path = first + std::to_string(n);
+    return path;
 }
 
 void detach(const std::string& mount, const Run& finish)
@@ -220,12 +241,16 @@ void swapPaths(const std::string& a, const std::string& b)
         fail("could not swap " + a + " with " + b + ": " + strerror(errno));
 }
 
+std::string executableOf(const std::string& bundle)
+{
+    return bundle + "/Contents/MacOS/" + infoString(bundle, kCFBundleExecutableKey, "executable name");
+}
+
 void installMac(const std::string& dmg, const std::string& bundle, const std::string& work, const Run& run,
     const Run& finish)
 {
-    const std::string staged = stagingPath(bundle);
+    const std::string staged = freeStagingPath(bundle);
     const std::string mount = work + "mnt";
-    removeTree(staged, finish);
     if (!SDL_CreateDirectory(mount.c_str()))
         fail("could not create " + mount + ": " + SDL_GetError());
     // Our own mount point, so that other mounted copies are never touched. Not
@@ -251,6 +276,8 @@ void installMac(const std::string& dmg, const std::string& bundle, const std::st
     try
     {
         checkStaged(staged, bundle);
+        if (tryStart(executableOf(staged), run) != 0)
+            fail(kDoesNotRun);
     }
     catch (...)
     {
@@ -258,9 +285,7 @@ void installMac(const std::string& dmg, const std::string& bundle, const std::st
         throw;
     }
     swapPaths(staged, bundle);
-    const std::string exe
-        = bundle + "/Contents/MacOS/" + infoString(bundle, kCFBundleExecutableKey, "executable name");
-    if (const std::optional<std::string> why = startFailureOrNone(exe, work))
+    if (const std::optional<std::string> why = startFailureOrNone(executableOf(bundle), work))
     {
         swapPaths(staged, bundle);
         removeTree(staged, finish);
@@ -277,16 +302,27 @@ void installWindows(const std::string& installer, const std::string& exe, const 
     h.app_pid = process_run::currentPid();
     h.installer = installer;
     h.app = exe;
-    h.started_file = work + "ready";
+    h.started_file = work + "started";
+    h.tried_out_file = work + "tried-out";
     h.result_file = result_file;
     removeFile(h.started_file);
+    removeFile(h.tried_out_file);
     const process_run::Child helper
         = process_run::spawnWatched(process_run::systemTool("WindowsPowerShell\\v1.0\\powershell.exe"),
             { "-NoProfile", "-NonInteractive", "-EncodedCommand", powershellEncode(windowsHandoverScript(h)) });
-    // PowerShell can be blocked on managed PCs. Quitting before the script is
-    // known to run would leave nothing installed and nothing open.
-    if (const std::optional<std::string> why = handoverFailureOrNone(helper, h.started_file))
-        fail("Windows did not run the update script (PowerShell may be blocked on this PC): " + *why);
+    // PowerShell can be blocked on managed PCs.
+    const std::optional<std::string> blocked = handoverFailureOrNone(helper, h.started_file);
+    // Windows now asks the user, and gives up by itself if nobody answers. After a
+    // yes, the installer tries the new version out and then waits for this one to
+    // quit; after a no, or if that fails, the script ends and this one carries on.
+    if (!blocked)
+        while (!exists(h.tried_out_file) && !process_run::exitCodeOrNone(helper))
+            pause(100);
+    process_run::release(helper);
+    if (blocked)
+        fail("Windows did not run the update script (PowerShell may be blocked on this PC): " + *blocked);
+    if (!exists(h.tried_out_file))
+        fail(takeResult(result_file));
 }
 
 #else // Linux
@@ -313,7 +349,7 @@ std::string realPath(const std::string& path)
     return buf;
 }
 
-void installAppImage(const std::string& fresh, const std::string& target, const std::string& work)
+void installAppImage(const std::string& fresh, const std::string& target, const std::string& work, const Run& run)
 {
     const std::string staged = target + ".new", previous = target + ".previous";
     struct stat info{};
@@ -323,6 +359,16 @@ void installAppImage(const std::string& fresh, const std::string& target, const 
         fail("could not copy the new version to " + staged + ": " + SDL_GetError());
     if (chmod(staged.c_str(), info.st_mode & 0777) != 0)
         fail("could not make " + staged + " executable: " + strerror(errno));
+    try
+    {
+        if (tryStart(staged, run) != 0)
+            fail(kDoesNotRun);
+    }
+    catch (...) // it doesn't run, or the app is closing
+    {
+        removeFile(staged);
+        throw;
+    }
     // Hard-linked rather than moved, so that there is always an app at `target`.
     removeFile(previous);
     if (link(target.c_str(), previous.c_str()) != 0)
@@ -337,8 +383,18 @@ void installAppImage(const std::string& fresh, const std::string& target, const 
     }
 }
 
-void installDeb(const std::string& deb, const std::string& work, const Run& finish)
+void installDeb(const std::string& deb, const std::string& work, const Run& run, const Run& finish)
 {
+    const std::string unpacked = work + "unpacked";
+    const process_run::Result unpack = run("dpkg-deb", { "-x", deb, unpacked });
+    if (unpack.code != 0)
+        fail("could not unpack the package: " + process_run::tail(unpack.output));
+    const int code = tryStart(unpacked + kDebExecutable, run);
+    removeTree(unpacked, finish);
+    // 127: a library is missing, which apt is about to install with the package.
+    if (code != 0 && code != 127)
+        fail(kDoesNotRun);
+
     // apt also installs anything new it needs. pkexec asks for the password; a
     // Chromebook's Linux doesn't have it, and its sudo is set up to need none
     // (-n: fail, not wait, where the user has changed that).
@@ -348,8 +404,12 @@ void installDeb(const std::string& deb, const std::string& work, const Run& fini
     if (chromebook)
         args.insert(args.begin(), "-n");
     const process_run::Result r = finish(chromebook ? "sudo" : "pkexec", args);
-    if (!chromebook && (r.code == 126 || r.code == 127))
+    if (!chromebook && r.code == 126)
         fail("the administrator password was not given");
+    // A wrong password, or a desktop without a window to ask for it.
+    if (!chromebook && r.code == 127)
+        fail("the administrator password was wrong, or this desktop could not ask for it. You can also download "
+             "the package and install it with \"sudo apt install\"");
     if (r.code != 0)
         fail("apt could not install the package: " + process_run::tail(r.output));
     if (const std::optional<std::string> why = startFailureOrNone(kDebExecutable, work))
@@ -362,6 +422,10 @@ void installDeb(const std::string& deb, const std::string& work, const Run& fini
 
 Target findTarget()
 {
+#ifdef __linux__
+    if (process_run::executableReplaced()) // it has no path any more
+        fail("another open copy has already updated Labrador. Close this one and open it again");
+#endif
     const std::string exe = process_run::currentExecutable();
 #if defined(__APPLE__)
     const size_t at = exe.rfind("/Contents/MacOS/");
@@ -424,11 +488,10 @@ void install(const std::string& artifact, const Target& target, const std::strin
     installWindows(artifact, target.path, work, result_file);
 #else
     (void)result_file;
-    (void)run;
     if (target.path == kDebExecutable)
-        installDeb(artifact, work, finish);
+        installDeb(artifact, work, run, finish);
     else
-        installAppImage(artifact, target.path, work);
+        installAppImage(artifact, target.path, work, run);
 #endif
 }
 
@@ -459,8 +522,21 @@ bool afterUpdate(const std::string& old_pid, const std::string& ready_file)
 void removeLeftovers(const Target& target, const Run& finish)
 {
 #if defined(__APPLE__)
-    if (exists(stagingPath(target.path)))
-        removeTree(stagingPath(target.path), finish);
+    const std::string folder = parentOf(target.path) + "/", name = stagingName(target.path);
+    std::vector<std::string> files;
+    if (!SDL_EnumerateDirectory(folder.c_str(),
+            [](void* out, const char*, const char* file) {
+                ((std::vector<std::string>*)out)->push_back(file);
+                return SDL_ENUM_CONTINUE;
+            },
+            &files))
+        fail("could not list " + folder + ": " + SDL_GetError());
+    std::string refused;
+    for (const std::string& file : files)
+        if (file.rfind(name, 0) == 0 && finish("/bin/rm", { "-rf", folder + file }).code != 0)
+            refused = folder + file;
+    if (!refused.empty())
+        fail("an earlier version belongs to another account and stays at " + refused);
 #elif defined(_WIN32)
     (void)target; // Setup leaves nothing beside the app
     (void)finish;
@@ -474,6 +550,20 @@ void removeLeftovers(const Target& target, const Run& finish)
 #endif
 }
 
+std::string takeResult(const std::string& result_file)
+{
+    size_t size = 0;
+    void* data = SDL_LoadFile(result_file.c_str(), &size);
+    if (!data)
+        fail("the installer did not say what went wrong");
+    std::string reason((const char*)data, size);
+    SDL_free(data);
+    removeFile(result_file);
+    if (reason.rfind("\xEF\xBB\xBF", 0) == 0) // Windows PowerShell writes one
+        reason.erase(0, 3);
+    return process_run::tail(reason);
+}
+
 void removeWorkFolder(const std::string& work, const Run& finish)
 {
 #ifdef __APPLE__
@@ -482,6 +572,8 @@ void removeWorkFolder(const std::string& work, const Run& finish)
     struct stat in{}, outside{};
     if (stat(mount.c_str(), &in) == 0 && stat(work.c_str(), &outside) == 0 && in.st_dev != outside.st_dev)
         detach(mount, finish);
+#endif
+#ifndef _WIN32
     removeTree(work, finish);
 #else
     (void)finish; // the folder holds only files here

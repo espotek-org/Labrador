@@ -100,17 +100,23 @@ downloads, installs and restarts. **Help > Check for updates** asks straight awa
   public half is in `CMakeLists.txt`, and carries each package's SHA-512.
   GitHub itself is not trusted, and only a build whose commit is newer than the
   installed one is offered. Replacing the key would strand every installed copy.
+- **A new version is tried out first:** before anything is replaced it has to draw a
+  few frames in a hidden window (`--try-start`). One that can't, a refused
+  permission or a failed download leaves the installed version as it is, still open,
+  with the reason in a dialog.
 - **How it installs:** the macOS app bundle and the AppImage are swapped in place,
   and the old one is put back if the new one doesn't start. The `.deb` goes through
   `apt` and Windows through its installer, so both ask for permission once (a
   Chromebook doesn't: its Linux has no password).
 - **Where it is off:** copies built from source (`LABRADOR_UPDATER` is OFF by
   default), `--smoke`, `--auto-qa` and `--qa` runs, and Android.
-- **What it needs:** the system's `curl`, which Windows has since 10 version 1803.
+- **What it needs:** `curl`. The AppImage brings its own, the `.deb` depends on it,
+  macOS has it, and so does Windows since 10 version 1803.
 
 `cmake --build build/linux --target update_tests && build/linux/update_tests`
 checks the signature handling and the decisions. Every later build must keep
-accepting `--after-update <pid> <file>`, because the old build is what starts the
+accepting `--after-update <pid> <file>` and `--try-start`, and every later Setup
+`/Updating=<pid>` and `/TriedOut=<file>`, because the old build is what starts the
 new one.
 
 ## Command-line tool

@@ -76,14 +76,6 @@ Type: filesandordirs; Name: "{autoprograms}\{#MyAppBetaName}"
 Type: files; Name: "{autodesktop}\{#MyAppBetaName}.lnk"
 
 [Files]
-; labrador-cli.exe is the headless CLI (console app), run from a terminal as
-; "{app}\labrador-cli.exe"; it shares {app}\assets\firmware with the GUI for
-; update-firmware.  Each arch's pair sits in its own solid block so a 64-bit
-; host never decompresses the 32-bit exes (and vice versa).
-Source: "{#StagingDir}\labrador64.exe"; DestDir: "{app}"; DestName: "labrador.exe"; Flags: ignoreversion; Check: Is64BitInstallMode
-Source: "{#StagingDir}\labrador-cli64.exe"; DestDir: "{app}"; DestName: "labrador-cli.exe"; Flags: ignoreversion; Check: Is64BitInstallMode
-Source: "{#StagingDir}\labrador32.exe"; DestDir: "{app}"; DestName: "labrador.exe"; Flags: ignoreversion solidbreak; Check: not Is64BitInstallMode
-Source: "{#StagingDir}\labrador-cli32.exe"; DestDir: "{app}"; DestName: "labrador-cli.exe"; Flags: ignoreversion; Check: not Is64BitInstallMode
 Source: "{#StagingDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StagingDir}\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The firmware flasher reaches the bootloader through libusb0.dll
@@ -96,6 +88,19 @@ Source: "{#StagingDir}\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion 
 ; devices may be using it.
 Source: "{#StagingDir}\driver\Bootloader_Install\amd64\libusb0.dll"; DestDir: "{sys}"; Flags: uninsneveruninstall restartreplace; Check: IsX64OS
 Source: "{#StagingDir}\driver\Bootloader_Install\x86\libusb0_x86.dll"; DestDir: "{sys}"; DestName: "libusb0.dll"; Flags: uninsneveruninstall restartreplace; Check: not Is64BitInstallMode
+; labrador-cli.exe is the headless CLI (console app), run from a terminal as
+; "{app}\labrador-cli.exe"; it shares {app}\assets\firmware with the GUI for
+; update-firmware.  Each arch's pair sits in its own solid block so a 64-bit
+; host never decompresses the 32-bit exes (and vice versa).
+; labrador.exe comes last of all: an update that fails partway through the files
+; then leaves the installed version, which runs with newer assets beside it.
+Source: "{#StagingDir}\labrador-cli64.exe"; DestDir: "{app}"; DestName: "labrador-cli.exe"; Flags: ignoreversion solidbreak; Check: Is64BitInstallMode
+Source: "{#StagingDir}\labrador64.exe"; DestDir: "{app}"; DestName: "labrador.exe"; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StagingDir}\labrador-cli32.exe"; DestDir: "{app}"; DestName: "labrador-cli.exe"; Flags: ignoreversion solidbreak; Check: not Is64BitInstallMode
+Source: "{#StagingDir}\labrador32.exe"; DestDir: "{app}"; DestName: "labrador.exe"; Flags: ignoreversion; Check: not Is64BitInstallMode
+; The same two files for PrepareToInstall, stored once.
+Source: "{#StagingDir}\labrador64.exe"; Flags: dontcopy
+Source: "{#StagingDir}\labrador32.exe"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -123,3 +128,57 @@ Filename: "{app}\driver\Gobindar_Install\dpscat.exe"; WorkingDir: "{app}\driver\
 Filename: "{app}\driver\Gobindar_Install\dpinst64.exe"; Parameters: "/SW /SA"; WorkingDir: "{app}\driver\Gobindar_Install"; StatusMsg: "Installing USB driver: board recovery..."; Flags: runhidden waituntilterminated; Check: Is64BitInstallMode
 Filename: "{app}\driver\Gobindar_Install\dpinst32.exe"; Parameters: "/SW /SA"; WorkingDir: "{app}\driver\Gobindar_Install"; StatusMsg: "Installing USB driver: board recovery..."; Flags: runhidden waituntilterminated; Check: not Is64BitInstallMode
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: postinstall skipifsilent nowait
+
+[Code]
+{ The app's updater (src/update/Install.cpp) runs Setup with two parameters, which
+  every later Setup must keep:
+    /Updating=<pid>   the running app that this Setup updates
+    /TriedOut=<file>  created once the new version ran: the app then quits
+  Before anything is replaced, the new version is unpacked to a temporary folder and
+  has to draw there.  If it can't, Setup stops with exit code 7 and the app, still
+  open, carries on.  Otherwise Setup waits until the app has quit by itself: it may
+  first have to finish writing the board's firmware. }
+function OpenProcess(Access: DWORD; Inherit: BOOL; Pid: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Pid, ExitCode: Integer;
+  Name, Folder: String;
+  App: THandle;
+begin
+  Result := '';
+  Pid := StrToInt(ExpandConstant('{param:Updating|0}'));
+  if Pid = 0 then
+    Exit;
+
+  if Is64BitInstallMode then
+    Name := 'labrador64.exe'
+  else
+    Name := 'labrador32.exe';
+  ExtractTemporaryFile(Name);
+  // These land in a folder that is really called "{app}". The exe joins them there,
+  // because the app looks for its assets beside itself.
+  ExtractTemporaryFiles('{app}\assets\*');
+  Folder := ExpandConstant('{tmp}\') + '{app}\';
+  if not RenameFile(ExpandConstant('{tmp}\') + Name, Folder + Name) then
+    RaiseException('could not move ' + Name);
+  if not Exec(Folder + Name, '--try-start', Folder, SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+  begin
+    Result := Format('The new version does not run on this computer (it stopped with code %d).', [ExitCode]);
+    Exit;
+  end;
+
+  if not SaveStringToFile(ExpandConstant('{param:TriedOut}'), '', False) then
+    RaiseException('could not tell the app that it can quit');
+  App := OpenProcess($00100000 { SYNCHRONIZE }, False, Pid);
+  if App <> 0 then  { 0: it has quit already }
+  begin
+    WaitForSingleObject(App, $FFFFFFFF);
+    CloseHandle(App);
+  end;
+end;

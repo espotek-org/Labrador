@@ -47,6 +47,8 @@ class Settings
     // Keep the store in `path` instead of the per-user settings.ini (--auto-qa's
     // isolated run). Call before load(); the directory must exist.
     void useFile(const std::string& path) { m_path = path; }
+    // Read the settings but leave the file alone (--try-start).
+    void neverSave() { m_never_save = true; }
 
   private:
     const std::string& filePath();
@@ -54,5 +56,6 @@ class Settings
     std::map<std::string, std::string> m_values;
     std::string m_path; // resolved lazily (getPrefPath() creates the dir)
     bool m_dirty = false;
+    bool m_never_save = false;
     double m_last_save_time = -1e9;
 };

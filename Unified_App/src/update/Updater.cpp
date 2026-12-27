@@ -269,15 +269,12 @@ void Updater::tidyUp()
     }
     if (!SDL_GetPathInfo(resultFile().c_str(), nullptr))
         return;
-    std::string reason = readFile(resultFile());
-    SDL_RemovePath(resultFile().c_str());
-    if (reason.rfind("\xEF\xBB\xBF", 0) == 0) // Windows PowerShell writes one
-        reason.erase(0, 3);
+    const std::string reason = update::takeResult(resultFile());
     logLine("the last update was not installed: " + reason);
     // Shown instead of this launch's check; the schedule checks again later.
     std::lock_guard<std::mutex> lock(m_mutex);
     m_state.st.phase = Phase::Failed;
-    m_state.st.error = process_run::tail(reason);
+    m_state.st.error = reason;
     m_state.st.install_failed = true;
     m_request = Request::None;
 }
@@ -292,8 +289,9 @@ update::Manifest Updater::fetchManifest()
 void Updater::fetch(const std::string& name, const std::string& out, int max_seconds)
 {
     const process_run::Result r = runStoppable(process_run::curl(),
-        { "-fsSL", "--connect-timeout", "15", "--max-time", std::to_string(max_seconds), "-o", out,
-            LABRADOR_UPDATE_URL + name });
+        // Nothing for 30 seconds: the connection is dead. Without this, curl waits ten minutes.
+        { "-fsSL", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "--max-time",
+            std::to_string(max_seconds), "-o", out, LABRADOR_UPDATE_URL + name });
     if (r.code != 0)
         throw std::runtime_error(update::curlFailure(r.code, r.output));
 }

@@ -159,9 +159,14 @@ static void textTests()
     check(powershellEncode("Hi\xC3\xA9") == "SABpAOkA", "the script is encoded as UTF-16LE");
     check(curlFailure(22, "curl: (22) The requested URL returned error: 404") == "GitHub answered with HTTP error 404",
         "an HTTP error is named");
-    const std::string script = windowsHandoverScript({ 42, "C:\\u\\setup.exe", "C:\\a\\labrador.exe", "C:\\r", "C:\\e" });
-    check(script.find("Wait-Process -Id 42") < script.find("Start-Process -FilePath $installer"),
-        "Windows' installer waits for the app");
+    check(curlFailure(28, "curl: (28) Operation too slow.").find("curl") == std::string::npos,
+        "a dead connection is described in words");
+    const std::string script
+        = windowsHandoverScript({ 42, "C:\\u\\setup.exe", "C:\\a\\labrador.exe", "C:\\s", "C:\\my t", "C:\\r" });
+    check(script.find("/Updating=42 \"/TriedOut=C:\\my t\"'") != std::string::npos,
+        "Windows' installer knows which app to wait for");
+    check(script.find("Get-Process -Id 42") < script.find("Start-Process -FilePath $app"),
+        "the app is not opened twice");
 }
 
 int main()

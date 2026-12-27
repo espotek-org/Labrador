@@ -7,7 +7,10 @@
 
 #include "JsonWriter.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <sstream>
+#include <thread>
 #endif
 
 #ifndef __ANDROID__
@@ -86,6 +89,34 @@ static void printPlan(const autoqa::Plan& plan)
     std::fputs(text.str().c_str(), stdout);
     std::fflush(stdout);
 }
+
+// --try-start: whether this build can open its window and draw on this computer.
+// The updater asks a new version before it replaces the installed one with it.
+static int tryStart()
+{
+    // One that hangs doesn't run either.
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+        fprintf(stderr, "labrador: nothing was drawn within 60 seconds\n");
+        std::_Exit(1);
+    }).detach();
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX); // a crash asks for no click
+#elif defined(__APPLE__)
+    SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1"); // stays behind the version that is open
+#endif
+    try
+    {
+        App app(true);
+        app.Run();
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        fprintf(stderr, "labrador: %s\n", e.what());
+        return 1;
+    }
+}
 #endif
 
 #ifdef __ANDROID__
@@ -105,7 +136,7 @@ int main(int argc, char** argv)
 #ifndef __ANDROID__
     std::string auto_qa_dir;
     std::string updated_from_pid, updated_ready_file;
-    bool auto_qa_list = false;
+    bool auto_qa_list = false, try_start = false;
     autoqa::Plan auto_qa_plan;
 #endif
 #ifdef LABRADOR_QA
@@ -149,6 +180,8 @@ int main(int argc, char** argv)
                 updated_from_pid = valueOf(i);
                 updated_ready_file = valueOf(i);
             }
+            else if (arg == update::kTryStartFlag)
+                try_start = true;
             else if (arg == "--auto-qa-list") // print the plan the options would run, as JSON
                 once(auto_qa_list, "--auto-qa-list");
             else if (arg == "--auto-qa-level")
@@ -207,6 +240,9 @@ int main(int argc, char** argv)
         printPlan(auto_qa_plan);
         return 0;
     }
+
+    if (try_start)
+        return tryStart();
 
     if (!updated_from_pid.empty())
     {

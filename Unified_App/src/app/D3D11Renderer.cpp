@@ -16,10 +16,11 @@ void D3D11Renderer::fail(const char* what, HRESULT hr) const
 {
     char detail[160];
     snprintf(detail, sizeof detail, "%s: 0x%08lX", what, (unsigned long)hr);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SDL_GetWindowTitle(m_window),
-        (std::string("This computer's graphics driver can't show the app. Installing the graphics card maker's "
-                     "own driver, or Windows updates, usually fixes this.\n\n(") + detail + ")").c_str(),
-        m_window);
+    if (!(SDL_GetWindowFlags(m_window) & SDL_WINDOW_HIDDEN)) // --try-start asks nothing
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SDL_GetWindowTitle(m_window),
+            (std::string("This computer's graphics driver can't show the app. Installing the graphics card maker's "
+                         "own driver, or Windows updates, usually fixes this.\n\n(") + detail + ")").c_str(),
+            m_window);
     throw std::runtime_error(detail);
 }
 

@@ -61,7 +61,7 @@ void Settings::load()
 
 void Settings::save()
 {
-    if (!m_dirty)
+    if (!m_dirty || m_never_save)
         return;
 
     // Write to a temp file and rename over the original so a mid-write kill

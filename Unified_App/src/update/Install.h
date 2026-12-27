@@ -12,8 +12,11 @@
 //   process quits; if it never does, the previous copy is put back.
 // Linux .deb: apt installs the package through pkexec (one password prompt), or
 //   on a Chromebook through sudo (none).
-// Windows: a hidden PowerShell script waits for this process to exit, runs the
-//   installer silently (one UAC prompt) and starts the app again.
+// Windows: a hidden PowerShell script runs the installer silently (one UAC
+//   prompt), which waits for this process to exit, and starts the app again.
+//
+// Everywhere the new build is first tried out with kTryStartFlag, before anything
+// is replaced: one that doesn't run here leaves this one as it is, and open.
 
 #include "app/ProcessRun.h"
 
@@ -28,6 +31,11 @@ namespace update
 // one. The build that installs is always the old one, so every later build must
 // keep accepting this.
 inline constexpr const char* kAfterUpdateFlag = "--after-update";
+
+// `<app> --try-start`: draws a few frames unseen and exits, with 0 if that worked.
+// Every later build must keep this too: installed copies ask it of a new one, and
+// refuse the update when it fails.
+inline constexpr const char* kTryStartFlag = "--try-start";
 
 // Runs a tool to completion and returns its exit code and output.
 using Run = std::function<process_run::Result(const std::string& program, const std::vector<std::string>& args)>;
@@ -63,6 +71,10 @@ bool afterUpdate(const std::string& old_pid, const std::string& ready_file);
 // kept until the new one ran, or a copy an interrupted install half made.
 void removeLeftovers(const Target& target, const Run& finish);
 
+// The reason an update was not installed, which Windows' script left in `result_file`.
+// Reading it removes it.
+std::string takeResult(const std::string& result_file);
+
 // Removes a scratch folder whose process is gone, detaching first an image an
 // interrupted install left mounted in it (macOS).
 void removeWorkFolder(const std::string& work, const Run& finish);
@@ -81,7 +93,8 @@ struct Handover
     long app_pid;
     std::string installer;
     std::string app;          // started again afterwards
-    std::string started_file; // written first: the app quits only once it exists
+    std::string started_file; // written first: PowerShell runs scripts here
+    std::string tried_out_file; // written by the installer once the new version ran: the app can quit
     std::string result_file;  // holds the reason, if the update was not installed
 };
 std::string windowsHandoverScript(const Handover& h);

@@ -15,7 +15,8 @@ class D3D11Renderer;
 class AppBase
 {
   public:
-    AppBase(const char* title);
+    // `hidden`: the window is never shown, and nothing asks for a click (--try-start).
+    AppBase(const char* title, bool hidden = false);
     virtual ~AppBase();
 
     AppBase(const AppBase&) = delete;

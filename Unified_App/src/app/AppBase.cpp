@@ -71,7 +71,7 @@ static void placeWindowOnScreen(SDL_Window* window, int w, int h)
 }
 #endif
 
-AppBase::AppBase(const char* title)
+AppBase::AppBase(const char* title, bool hidden)
 {
     // Linux desktops find a window's icon through the .desktop file with this
     // name (packaging/espotek-labrador.desktop). SDL would use the executable's
@@ -188,10 +188,11 @@ AppBase::AppBase(const char* title)
     if (m_gl_context == nullptr)
     {
         const std::string error = SDL_GetError();
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title,
-            ("This computer's graphics driver can't show the app: it needs OpenGL 2.1 or later. "
-             "Installing the graphics card maker's own driver usually fixes this.\n\n(" + error + ")").c_str(),
-            nullptr);
+        if (!hidden)
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title,
+                ("This computer's graphics driver can't show the app: it needs OpenGL 2.1 or later. "
+                 "Installing the graphics card maker's own driver usually fixes this.\n\n(" + error + ")").c_str(),
+                nullptr);
         throw std::runtime_error("SDL_GL_CreateContext: " + error);
     }
 
@@ -213,9 +214,10 @@ AppBase::AppBase(const char* title)
         // are larger than the screen (the QA VMs run at 1024x768).
         SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
-    SDL_ShowWindow(m_window);
+    if (!hidden)
+        SDL_ShowWindow(m_window);
 #ifndef __ANDROID__
-    if (!size_pinned)
+    if (!size_pinned && !hidden)
     {
         // X11 cannot reliably position a hidden window with decorations.
         SDL_SyncWindow(m_window);

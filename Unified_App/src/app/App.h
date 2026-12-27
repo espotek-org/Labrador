@@ -31,7 +31,13 @@ class PlotWidget;
 class App : public AppBase
 {
   public:
-    App() : AppBase("EspoTek Labrador") {}
+    // `trial` is --try-start: a few frames in a hidden window, away from the board
+    // and the user's settings, to see whether this build runs on this computer.
+    explicit App(bool trial = false) : AppBase("EspoTek Labrador", trial), m_trial(trial)
+    {
+        if (trial)
+            SetSmokeFrames(10);
+    }
     // The app while it runs, for the GUI tests.
     static App* running();
 
@@ -222,6 +228,7 @@ class App : public AppBase
     // accumulators (capped per frame so a debugger pause can't jump them).
     double m_uninit_last_wall_s = -1.0;
 
+    const bool m_trial;
     // Desktop device polling (Android connects via USB attach intents)
     // Set from LABRADOR_NO_USB in StartUp: no board is looked for, so the bus
     // is never touched (headless screenshot sweeps on machines with a board
