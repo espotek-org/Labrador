@@ -631,6 +631,7 @@ private:
     o1buffer *internal_o1_buffer_CHB;
     o1buffer *internal_o1_buffer_fast;
 
+    std::vector<libusb_transfer *> allocated_transfers();
     void free_transfers();
     void rearm_or_retire(struct libusb_transfer *transfer);
     // Restarting iso6's transfers together; see hold_for_resync().  Set by the
@@ -660,6 +661,9 @@ private:
     // board takes to fill them all at a frame a millisecond (a read ends
     // only when it is full, since a frame is a whole number of packets).
     int bulk_drain_ms() const { return 2 * NUM_BULK_CTX * BULK_CTX_SIZE / bulk_stride_bytes(); }
+    // The same for the iso transports. A Windows PC that was held up can have moved a queued transfer 2,048
+    // frames (2 s) on, and its own queue is half a second long; one that is later than this isn't coming.
+    static constexpr int ISO_DRAIN_MS = 4000;
     // A stream's transfers are in flight (isoThreadIsActive): set as they
     // are submitted, cleared when the last has come back, stopped or failed.
     std::atomic<bool> iso_thread_active = false;
