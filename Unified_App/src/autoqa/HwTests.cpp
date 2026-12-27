@@ -837,7 +837,9 @@ class Suite
     void network(TestContext& ctx, double f);
     void modeScope1(TestContext& ctx, double hz);
     void modeFast(TestContext& ctx, double hz);
+    void skipIfHubTooSlow(TestContext& ctx, ScopeRateTier tier);
     void tierModes(TestContext& ctx, ScopeRateTier tier);
+    void tierSoak(TestContext& ctx, ScopeRateTier tier);
     void isolation(TestContext& ctx, int src, Wave w);
     void trigger(TestContext& ctx, int ch, bool rising, double level, Wave w, double hz);
     void triggerPlacement(TestContext& ctx, double hz);
@@ -854,6 +856,7 @@ class Suite
     void transportRestarts(TestContext& ctx, const std::string& t);
     void transportQuiet(TestContext& ctx, const std::string& t);
     void transportSoak(TestContext& ctx, const std::string& t);
+    void soak(TestContext& ctx, const std::string& name);
     bool soakWindowClean(const StreamCheckResult& r, const SignalOutput out[2]);
     void recordSoakWindow(TestContext& ctx, const StreamCheckResult& r, const SignalOutput out[2]);
     void firmwareRoundTrip(TestContext& ctx);
@@ -1425,23 +1428,9 @@ void Suite::modeFast(TestContext& ctx, double hz)
     checkWave(ctx, "CH1", c, 1, "scope1-fast: SG1 " + spec.text() + " -> CH1");
 }
 
-// A rate tier other than the default: both channels at 831 Hz (a sine on
-// CH1, a triangle on CH2), then CH1 alone in the fast mode, each at the
-// tier's rate, with the same shape, level and lost-frame checks as the
-// default tier's tests.  831 Hz moves 0.83 of a period per lost frame at any
-// tier, since the frame is still 1 ms.
-void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
+// Skips the test in hand when its session cannot carry the tier.
+void Suite::skipIfHubTooSlow(TestContext& ctx, ScopeRateTier tier)
 {
-    m_session.reset();
-    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, tier);
-    // Every helper below streams on this session (session()); it goes when
-    // the test ends, passed or failed, so no later test runs on this tier.
-    struct CloseSession
-    {
-        std::unique_ptr<DeviceSession>& session;
-        ~CloseSession() { session.reset(); }
-    } close_session{m_session};
-    const std::string t = scopeRateTierName(tier);
     // Tier 1000 over bulk is 16 full packets a millisecond, and the transaction
     // translator of a USB 2.0 hub carries about 12.5 for a full-speed device
     // (usbcallhandler.h), so behind one the stream loses frames whatever the
@@ -1468,6 +1457,26 @@ void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
                      "). The test runs with the board on one of the computer's own ports.");
         }
     }
+}
+
+// A rate tier other than the default: both channels at 831 Hz (a sine on
+// CH1, a triangle on CH2), then CH1 alone in the fast mode, each at the
+// tier's rate, with the same shape, level and lost-frame checks as the
+// default tier's tests.  831 Hz moves 0.83 of a period per lost frame at any
+// tier, since the frame is still 1 ms.
+void Suite::tierModes(TestContext& ctx, ScopeRateTier tier)
+{
+    m_session.reset();
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, tier);
+    // Every helper below streams on this session (session()); it goes when
+    // the test ends, passed or failed, so no later test runs on this tier.
+    struct CloseSession
+    {
+        std::unique_ptr<DeviceSession>& session;
+        ~CloseSession() { session.reset(); }
+    } close_session{m_session};
+    const std::string t = scopeRateTierName(tier);
+    skipIfHubTooSlow(ctx, tier);
     // What the tier's 1 ms frame holds, said here and not asked of librador,
     // so a stream on another tier fails the rate checks.
     const double frame_bytes = tier == ScopeRateTier::T500 ? 500 : tier == ScopeRateTier::T750 ? 750 : 1000;
@@ -2141,9 +2150,33 @@ void Suite::transportSoak(TestContext& ctx, const std::string& t)
 {
     m_session.reset();
     m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, parseTransport(t), ScopeRateTier::T750);
-    // 354.1 Hz and 1234.5 Hz have periods that are not a whole fraction of the
-    // 375-sample USB frame (default tier), so a lost or repeated frame shifts the waveform and
-    // shows up as a period anomaly even when no counter sees it.
+    soak(ctx, t);
+}
+
+// The same soak on another rate tier, over the transport the app uses. hw.tier.<n>_831hz
+// judges 66 ms of a stream; over iso6 tier 1000 lost 5% of its frames on a Windows laptop
+// (firmware 0x0018, 2026-12-27) while every tester run passed it.
+void Suite::tierSoak(TestContext& ctx, ScopeRateTier tier)
+{
+    m_session.reset();
+    m_session = std::make_unique<DeviceSession>(LIBRADOR_DEBUG_LOG, UsbTransport::Auto, tier);
+    // It goes when the test ends, passed or failed, so no later test runs on this tier.
+    struct CloseSession
+    {
+        std::unique_ptr<DeviceSession>& session;
+        ~CloseSession() { session.reset(); }
+    } close_session{m_session};
+    ctx.measureText("transport", transportName(m_session->activeTransport()));
+    skipIfHubTooSlow(ctx, tier);
+    soak(ctx, "tier" + scopeRateTierName(tier));
+}
+
+// Judges the session's stream. `t` names it in the progress lines and the files.
+void Suite::soak(TestContext& ctx, const std::string& t)
+{
+    // 354.1 Hz and 1234.5 Hz have periods that are not a whole fraction of a
+    // USB frame's samples (375 at the default tier, 500 at tier 1000), so a lost or repeated
+    // frame shifts the waveform and shows up as a period anomaly even when no counter sees it.
     const SignalSpec a = SignalSpec::periodic(Wave::Sine, 354.1, 2, 0.5);
     const SignalSpec b = SignalSpec::periodic(Wave::Triangle, 1234.5, 1.5, 0.8);
     applyPsu(PSU_MIN_V);
@@ -2186,7 +2219,7 @@ void Suite::transportSoak(TestContext& ctx, const std::string& t)
             std::ofstream f(ctx.absolute(json_path), std::ios::binary | std::ios::trunc);
             JsonWriter json(f);
             json.beginObject();
-            json.field("transport", t);
+            json.field("transport", transportName(m_session->activeTransport()));
             json.field("window", window);
             json.field("clean", ok);
             last.writeJson(json);
@@ -2455,6 +2488,11 @@ std::vector<HwTest> Suite::catalogue(Level level)
             "Rate tier " + t + ": both channels at 831 Hz (sine on CH1, triangle on CH2), then CH1 alone in "
             "the fast mode, at the tier's sample rates",
             both, [tier](Suite& s, TestContext& c) { s.tierModes(c, tier); });
+        if (tier == ScopeRateTier::T1000)
+            add("hw.tier." + t + ".soak",
+                "Rate tier " + t + ": " + soak_length + " with no lost, corrupt or late frames, over the app's own "
+                "transport",
+                both, [tier](Suite& s, TestContext& c) { s.tierSoak(c, tier); });
     }
     for (const Wave w : {Wave::Sine, Wave::Square})
         for (int src = 1; src <= 2; src++)

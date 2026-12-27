@@ -79,7 +79,7 @@ The options are valid only with `--auto-qa` or `--auto-qa-list`.
 
 **Levels.** Every test has a minimum level, `quick` < `standard` < `thorough`,
 and a run at a level holds the tests whose minimum is at or below it. A level
-can also set a test's parameters: at `thorough` each transport soak needs five
+can also set a test's parameters: at `thorough` each soak needs five
 clean 60 s windows instead of one, and its title says so. The assignment lives in
 `QUICK_TESTS` and `THOROUGH_TESTS` in `src/autoqa/Plan.cpp`, so moving a test
 between levels means moving its id from one list to another (an id there that
@@ -196,6 +196,7 @@ state and whether the samples it hands a layout change.
 | `hw.mode.scope1`, `hw.mode.scope1_831hz` | CH1-only mode streams 375 kS/s (the default rate tier) and no CH2, with a 2237 Hz sine and with an 831 Hz one |
 | `hw.mode.scope1_fast`, `hw.mode.scope1_fast_831hz` | CH1-only fast mode (750 kS/s at the default tier) with a 10477 Hz sine and with an 831 Hz one |
 | `hw.tier.500_831hz`, `hw.tier.1000_831hz` | the other rate tiers (500 and 1000 bytes a frame): both channels at exactly 831 Hz (a sine on CH1, a triangle on CH2) and then CH1 alone in the fast mode, each at the tier's sample rate (250/500 kS/s at tier 500, 500 kS/s and 1 MS/s at tier 1000), with the same shape, level and lost-frame checks. Tier 1000 over bulk does not fit through a USB 2.0 hub (its transaction translator carries about 12.5 of the 16 packets a millisecond), so `hw.tier.1000_831hz` is skipped when the session is on bulk and libusb shows a high-speed hub between the board and the computer; the message names the hub. If libusb shows none, or cannot describe the path, the test runs |
+| `hw.tier.1000.soak` | the soak of `hw.transport.<t>.soak` (below), with the same limits and allowances, at tier 1000 over the transport the app uses on the machine. It is skipped where `hw.tier.1000_831hz` is |
 | `hw.isolation.sgA_to_chB.{sine,square}` | a 6 Vpp 2237 Hz sine or square on one generator, the other parked: the idle input's AC RMS as a fraction of the driven one's |
 | `hw.trigger.ch1_rising`, `ch1_falling`, `ch2_rising_square`, `ch2_falling_triangle`, each also as `..._831hz` | librador's triggered capture of a 2237 Hz wave (831 Hz for the `_831hz` tests): sample count, pre-trigger count, the samples either side of the level, and that the fitted generator waveform crosses the level in the right direction within 3 samples of t = 0 (or, on a gentle slope, within the time the waveform takes to cover 0.1 V of input noise) |
 | `hw.trigger.placement`, `hw.trigger.placement_831hz` | on a 2237 Hz sine (831 Hz for the `_831hz` test), all-post-trigger, mostly pre-trigger and 1.5 s windows: sample counts and the samples at the trigger |
