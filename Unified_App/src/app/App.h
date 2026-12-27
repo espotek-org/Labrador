@@ -63,6 +63,7 @@ class App : public AppBase
     void StartUp() override;
     void Update() override;
     void ShutDown() override;
+    void graphicsRestarted() override;
 
   public:
     // Layouts: desktop = the Monash arrangement (DesktopFrontend), mobile =
@@ -238,6 +239,7 @@ class App : public AppBase
     bool m_gobindar_open = false; // dialog visible (main thread only)
     std::atomic<bool> m_gobindar_done { false };
     std::atomic<int> m_gobindar_result { 0 };
+    void loadGobindarDiagram();
     intptr_t m_gobindar_texture = 0;
     int m_gobindar_img_w = 0;
     int m_gobindar_img_h = 0;

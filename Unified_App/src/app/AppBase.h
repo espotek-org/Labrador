@@ -3,10 +3,13 @@
 #include <SDL3/SDL.h>
 #include "imgui.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
-// Owns SDL init, the window, the GL context, ImGui/ImPlot contexts, fonts and
+class D3D11Renderer;
+
+// Owns SDL init, the window, its OpenGL or Direct3D side, ImGui/ImPlot contexts, fonts and
 // the main loop. Derived from the Monash LabraScope AppBase (SDL2) rewritten
 // for SDL3 + ImGui 1.92, following the patterns proven in Brent's Android app.
 class AppBase
@@ -75,6 +78,9 @@ class AppBase
     // for input and otherwise ten times a second (the device poll and the
     // status line need no more).
     virtual bool animating() const { return true; }
+    // The graphics device started again (Windows only): textures loaded with
+    // LoadTextureFromMemory() are gone, and must be loaded again.
+    virtual void graphicsRestarted() {}
 
     void RequestQuit() { m_done = true; }
 
@@ -85,8 +91,12 @@ class AppBase
     float m_font_scale = 1.0f;
 
     SDL_Window* m_window = nullptr;
+#ifdef _WIN32
+    std::unique_ptr<D3D11Renderer> m_d3d;
+#else
     SDL_GLContext m_gl_context = nullptr;
-    bool m_software_gl = false; // drawn by the CPU
+#endif
+    bool m_drawn_by_cpu = false;
     float m_main_scale = 1.0f;
 
     // Usable content rectangle inside the window: on Android this excludes the
@@ -102,6 +112,7 @@ class AppBase
 
   private:
     void loadFonts();
+    std::vector<unsigned char> readPixels(int* w, int* h);
     bool m_done = false;
     int m_smoke_frames = 0;
     bool m_qa_run = false;

@@ -28,6 +28,10 @@ class Frontend
     // One-time setup after librador is initialised and shared assets loaded.
     virtual void startUp(App& app) {}
 
+    // Load this frontend's own images: from startUp(), and again when Windows'
+    // graphics device had to be started again.
+    virtual void loadTextures() {}
+
     // Draw the whole UI and service this form factor's widgets for one frame.
     // Called inside an ImGui frame, after the App has polled the device.
     virtual void update(App& app) = 0;

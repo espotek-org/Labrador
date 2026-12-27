@@ -5,15 +5,18 @@
 //   - EGL (Wayland, X11, Android, Raspberry Pi): EGL_EXT/KHR_buffer_age
 //   - GLX (X11 with a graphics chip): GLX_EXT_buffer_age
 //   - GLX (X11, drawn by the CPU): GLX_MESA_copy_sub_buffer
-// Windows and macOS don't say, so there a frame that changed is drawn whole.
+//   - Direct3D 11 (Windows): the swap chain's kind fixes it (D3D11Renderer)
+// macOS doesn't say, so there a frame that changed is drawn whole.
 
 #include "imgui.h"
-#include "imgui_impl_opengl3.h"
 #include <SDL3/SDL.h>
+#ifndef _WIN32
+#include "imgui_impl_opengl3.h"
 #if defined(IMGUI_IMPL_OPENGL_ES2) || defined(IMGUI_IMPL_OPENGL_ES3)
 #include <SDL3/SDL_opengles2.h>
 #else
 #include <SDL3/SDL_opengl.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -132,14 +135,16 @@ class FrameCache
 
     // Filters `dd->CmdLists` to lists intersecting `dirty`, clips their
     // ClipRects to the exact framebuffer-pixel intersection (exact at fractional
-    // DPI), draws them, and restores.
-    void renderFiltered(ImDrawData* dd, int fb_h, const RectPx& dirty)
+    // DPI), draws them, and restores. `background`, if any, is drawn first.
+    void renderFiltered(ImDrawData* dd, [[maybe_unused]] int fb_h, const RectPx& dirty, void (*render)(ImDrawData*),
+        ImDrawList* background = nullptr)
     {
         const ImVec2 o = dd->DisplayPos, s = dd->FramebufferScale;
         struct Saved { ImDrawCmd* cmd; ImVec4 orig; };
         std::vector<Saved> saved;
         ImVector<ImDrawList*> filtered;
-        filtered.reserve(dd->CmdLists.Size);
+        filtered.reserve(dd->CmdLists.Size + 1);
+        if (background) filtered.push_back(background);
 
         for (int li = 0; li < dd->CmdLists.Size; li++)
         {
@@ -157,9 +162,13 @@ class FrameCache
                 }
                 const float x0 = (c.ClipRect.x - o.x) * s.x, y0 = (c.ClipRect.y - o.y) * s.y;
                 const float x1 = (c.ClipRect.z - o.x) * s.x, y1 = (c.ClipRect.w - o.y) * s.y;
-                // the pixels the backend's glScissor call covers, whose rows are bottom-up
-                const int fx0 = (int)x0, fx1 = fx0 + (int)(x1 - x0);
+                // the pixels the backend's scissor rectangle covers
+#ifdef _WIN32
+                const int fx0 = (int)x0, fx1 = (int)x1, fy0 = (int)y0, fy1 = (int)y1;
+#else
+                const int fx0 = (int)x0, fx1 = fx0 + (int)(x1 - x0); // glScissor's rows are bottom-up
                 const int fy1 = fb_h - (int)((float)fb_h - y1), fy0 = fy1 - (int)(y1 - y0);
+#endif
                 const int ix0 = std::max(fx0, dirty.x0), ix1 = std::min(fx1, dirty.x1);
                 const int iy0 = std::max(fy0, dirty.y0), iy1 = std::min(fy1, dirty.y1);
                 if (ix0 >= ix1 || iy0 >= iy1) c.ClipRect = ImVec4(0, 0, 0, 0);
@@ -178,10 +187,15 @@ class FrameCache
             ImVector<ImDrawList*> orig;
             orig.swap(dd->CmdLists);
             dd->CmdLists.swap(filtered);
-            const int oc = dd->CmdListsCount;
+            const int oc = dd->CmdListsCount, ov = dd->TotalVtxCount, oi = dd->TotalIdxCount;
             dd->CmdListsCount = dd->CmdLists.Size;
-            ImGui_ImplOpenGL3_RenderDrawData(dd);
-            dd->CmdListsCount = oc;
+            if (background)
+            {
+                dd->TotalVtxCount += background->VtxBuffer.Size;
+                dd->TotalIdxCount += background->IdxBuffer.Size;
+            }
+            render(dd);
+            dd->CmdListsCount = oc; dd->TotalVtxCount = ov; dd->TotalIdxCount = oi;
             dd->CmdLists.swap(filtered);
             dd->CmdLists.swap(orig);
         }
@@ -194,6 +208,28 @@ class FrameCache
         if (m_history.size() > 8) m_history.pop_back();
     }
 
+#ifdef _WIN32
+    // Fills `area` with the window's colour. Direct3D 11.0 can only clear a whole buffer.
+    static ImDrawList backgroundQuad(const ImDrawData* dd, const RectPx& area, const ImVec4& bg)
+    {
+        const ImVec2 o = dd->DisplayPos, s = dd->FramebufferScale;
+        ImDrawCmd cmd;
+        cmd.ClipRect = { pxToDisp(area.x0, o.x, s.x), pxToDisp(area.y0, o.y, s.y),
+                         pxToDisp(area.x1, o.x, s.x), pxToDisp(area.y1, o.y, s.y) };
+        cmd.TexRef = ImGui::GetIO().Fonts->TexRef;
+        cmd.ElemCount = 6;
+        ImDrawList list(nullptr);
+        list.CmdBuffer.push_back(cmd);
+        const ImVec4& r = cmd.ClipRect;
+        const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+        const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(bg.x, bg.y, bg.z, 1.0f));
+        for (const ImVec2& corner : { ImVec2(r.x, r.y), ImVec2(r.z, r.y), ImVec2(r.z, r.w), ImVec2(r.x, r.w) })
+            list.VtxBuffer.push_back({ corner, uv, color });
+        for (int i : { 0, 1, 2, 0, 2, 3 })
+            list.IdxBuffer.push_back((ImDrawIdx)i);
+        return list;
+    }
+#else
     enum class GlBackend { FullOnly, EglAge, GlxAge, GlxCopySub };
 
     void initGL(SDL_Window* window, bool software_gl)
@@ -268,7 +304,7 @@ class FrameCache
             glScissor(r.x0, fb_h - r.y1, r.x1 - r.x0, r.y1 - r.y0);
             glClearColor(bg.x, bg.y, bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
-            renderFiltered(dd, fb_h, r);
+            renderFiltered(dd, fb_h, r, ImGui_ImplOpenGL3_RenderDrawData);
             glDisable(GL_SCISSOR_TEST);
         }
         return p;
@@ -287,6 +323,7 @@ class FrameCache
         if (m_gl_backend != GlBackend::FullOnly)
             commitPresent(p.frame_dirty);
     }
+#endif
 
   private:
     struct CmdState { Uint64 hash = 0; RectPx area {}; };
@@ -397,6 +434,7 @@ class FrameCache
         }
     }
 
+#ifndef _WIN32
     static int queryGlAge(void* ctx)
     {
         auto* self = static_cast<FrameCache*>(ctx);
@@ -423,6 +461,7 @@ class FrameCache
     void* m_x11_dpy = nullptr; unsigned long m_x11_win = 0;
     void (*m_glx_query)(void*, unsigned long, int, unsigned int*) = nullptr;
     void (*m_glx_copy_sub)(void*, unsigned long, int, int, int, int) = nullptr;
+#endif
 
     bool m_valid = false;
     int m_w = 0, m_h = 0;

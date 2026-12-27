@@ -43,6 +43,7 @@ class InstrumentFrontend : public Frontend
   public:
     explicit InstrumentFrontend(App& app);
     void startUp(App& app) override;
+    void loadTextures() override;
     void update(App& app) override;
     void leave(App& app) override;
     const PlotWidget& scopePlot() const override { return PlotWidgetObj; }

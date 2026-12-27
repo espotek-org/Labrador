@@ -118,7 +118,11 @@
 // Your renderer backend will need to support it (most example renderer backends support both 16/32-bit indices).
 // Another way to allow large meshes while keeping 16-bit indices is to handle ImDrawCmd::VtxOffset in your renderer.
 // Read about ImGuiBackendFlags_RendererHasVtxOffset for details.
+// Labrador: not on Windows, whose oldest Direct3D 11 level (9_1) takes 16-bit indices only.
+// imgui_impl_dx11 handles VtxOffset at every level; OpenGL below 3.2 and OpenGL ES can't.
+#ifndef _WIN32
 #define ImDrawIdx unsigned int
+#endif
 
 //---- Override ImDrawCallback signature (will need to modify renderer backends accordingly)
 //struct ImDrawList;

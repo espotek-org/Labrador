@@ -36,6 +36,24 @@ struct AppHooks
     static void requestFirmwareFlash() { g_app->m_firmware_mismatch = true; }
 };
 
+// Gobindar-recovery wiring diagram (the recovery flow lives in App). The
+// instrument pinout textures load in InstrumentFrontend instead.
+void App::loadGobindarDiagram()
+{
+    const std::vector<unsigned char> png = loadAsset("media/gobindar-diagram.png");
+    if (!LoadTextureFromMemory(png.data(), png.size(), &m_gobindar_texture, &m_gobindar_img_w, &m_gobindar_img_h))
+        m_gobindar_texture = 0; // the dialog does without it
+}
+
+void App::graphicsRestarted()
+{
+    loadGobindarDiagram();
+    for (Frontend* f : { m_desktop_frontend.get(), m_lowres_frontend.get(), m_android_frontend.get(),
+             m_tablet_frontend.get() })
+        if (f)
+            f->loadTextures();
+}
+
 void App::StartUp()
 {
     g_app = this;
@@ -62,13 +80,7 @@ void App::StartUp()
     librador_set_host_hooks(hooks);
 #endif
 
-    // Gobindar-recovery wiring diagram (the recovery flow lives in App). The
-    // instrument pinout textures load in InstrumentFrontend::startUp instead.
-    std::vector<unsigned char> gob_png = loadAsset("media/gobindar-diagram.png");
-    unsigned int gob_tmp_texture = 0;
-    if (LoadTextureFromMemory(gob_png.data(), gob_png.size(), &gob_tmp_texture,
-            &m_gobindar_img_w, &m_gobindar_img_h))
-        m_gobindar_texture = (intptr_t)gob_tmp_texture;
+    loadGobindarDiagram();
 
 #ifndef __ANDROID__
     if (m_auto_qa)
