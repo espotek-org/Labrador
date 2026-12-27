@@ -91,8 +91,8 @@ jobs:
           rm -rf "$APP/Contents/Resources/assets/firmware"
           cp -R firmware "$APP/Contents/Resources/assets/firmware"
 
-          # Icon: ship the same hand-crafted multi-resolution .icns as the old
-          # Qt app (Info.plist's CFBundleIconFile already points at "iconfile").
+          # Icon: drawn by packaging/icon/make_icons.py (Info.plist's
+          # CFBundleIconFile points at "iconfile").
           cp packaging/macos/iconfile.icns "$APP/Contents/Resources/iconfile.icns"
 
           # Info.plist with the CI version stamped in.

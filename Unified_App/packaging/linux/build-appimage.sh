@@ -79,7 +79,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin/assets" \
          "$APPDIR/usr/lib/udev/rules.d" \
          "$APPDIR/usr/share/applications" \
-         "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+         "$APPDIR/usr/share/icons" \
          "$APPDIR/apprun-hooks"
 cp build/appimage/labrador "$APPDIR/usr/bin/labrador"
 # labrador-cli sits beside the GUI; the zz-labrador-cli.sh AppRun hook
@@ -93,7 +93,7 @@ mkdir -p "$APPDIR/usr/bin/assets/firmware"
 cp firmware/*.hex "$APPDIR/usr/bin/assets/firmware/"
 cp packaging/69-labrador.rules "$APPDIR/usr/lib/udev/rules.d/"
 cp packaging/espotek-labrador.desktop "$APPDIR/usr/share/applications/"
-cp packaging/icon256.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/espotek-labrador.png"
+cp -r packaging/linux/icons/hicolor "$APPDIR/usr/share/icons/"
 cp packaging/linux/apprun-hooks/*.sh "$APPDIR/apprun-hooks/"
 chmod +x "$APPDIR/apprun-hooks/"*.sh
 echo "::endgroup::"

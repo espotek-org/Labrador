@@ -33,7 +33,7 @@ mkdir -p "$PKG/DEBIAN" \
          "$PKG/usr/bin" \
          "$PKG/lib/udev/rules.d" \
          "$PKG/usr/share/applications" \
-         "$PKG/usr/share/icons/hicolor/256x256/apps"
+         "$PKG/usr/share/icons"
 # Real binary + assets in a private dir; /usr/bin/labrador is a symlink.
 # SDL_GetBasePath() resolves /proc/self/exe to the real dir, so assets are
 # found next to the binary at /usr/lib/labrador/assets.
@@ -49,7 +49,7 @@ ln -s ../lib/labrador/labrador "$PKG/usr/bin/labrador"
 ln -s ../lib/labrador/labrador-cli "$PKG/usr/bin/labrador-cli"
 cp packaging/69-labrador.rules "$PKG/lib/udev/rules.d/"
 cp packaging/espotek-labrador.desktop "$PKG/usr/share/applications/"
-cp packaging/icon256.png "$PKG/usr/share/icons/hicolor/256x256/apps/espotek-labrador.png"
+cp -r packaging/linux/icons/hicolor "$PKG/usr/share/icons/"
 
 INSTALLED_KB=$(du -sk "$PKG/usr" | cut -f1)
 cat > "$PKG/DEBIAN/control" <<EOF

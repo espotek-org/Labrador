@@ -73,6 +73,12 @@ static void placeWindowOnScreen(SDL_Window* window, int w, int h)
 
 AppBase::AppBase(const char* title)
 {
+    // Linux desktops find a window's icon through the .desktop file with this
+    // name (packaging/espotek-labrador.desktop). SDL would use the executable's
+    // name, "labrador", which has none.
+    if (!SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING, "espotek-labrador"))
+        throw std::runtime_error(std::string("SDL_SetAppMetadataProperty: ") + SDL_GetError());
+
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
         throw std::runtime_error(std::string("SDL_Init: ") + SDL_GetError());
 
