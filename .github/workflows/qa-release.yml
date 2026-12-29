@@ -1,11 +1,14 @@
-# QA release of the Unified_App (SDL3/ImGui): every platform built and signed
-# exactly as for a release, by the same reusable per-platform workflows, but
-# kept only as this run's artifacts (asset-*) and published nowhere. The QA
-# tester installs those artifacts to test a branch before it is merged; push
-# the branch as qa/<name> to start one.
+# QA release of the Unified_App (SDL3/ImGui): every platform built as for a
+# release, by the same reusable per-platform workflows, but kept only as this
+# run's artifacts (asset-*) and published nowhere. The QA tester installs those
+# artifacts to test a branch before it is merged; push the branch as qa/<name>
+# to start one.
 #
-# continuous.yml runs this workflow and then publishes its artifacts as the
-# continuous release, so a QA release and a release are the same build.
+# A branch gets no signing keys, because it runs this repository's workflows as
+# it has edited them: its Mac app is signed ad hoc and its APK with a throwaway
+# key. Run by hand on master, this signs everything as a release does and still
+# publishes nothing. continuous.yml runs this workflow on master and then
+# publishes its artifacts as the continuous release.
 name: QA Release
 
 permissions:
@@ -25,10 +28,8 @@ jobs:
     secrets: inherit
   build-linux:
     uses: ./.github/workflows/linux.yml
-    secrets: inherit
   build-mac:
     uses: ./.github/workflows/mac.yml
     secrets: inherit
   build-windows:
     uses: ./.github/workflows/windows.yml
-    secrets: inherit

@@ -33,9 +33,10 @@ jobs:
     needs: build
     if: github.ref == 'refs/heads/master' && github.repository == 'espotek-org/Labrador'
     runs-on: ubuntu-latest
-    # Holds UPDATE_SIGNING_KEY, and only lets master have it: a qa/ branch runs
-    # this repository's workflows as it has edited them.
-    environment: release
+    # Holds UPDATE_SIGNING_KEY and the platforms' signing keys, and only lets
+    # master have them: a qa/ branch runs this repository's workflows as it has
+    # edited them.
+    environment: signing
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: continuous
