@@ -1,9 +1,11 @@
-# Build + package the Unified_App (SDL3/ImGui) macOS app: a signed + notarized
-# universal (arm64 + x86_64) .app inside a DMG. The headless labrador-cli ships
-# inside the bundle as Contents/MacOS/labrador-cli, signed and notarized along
-# with the GUI. Floors: macOS 10.13 on Intel (SDL3's minimum and the oldest
-# target current Xcode accepts), 11.0 on Apple Silicon. Reusable (called by
-# continuous.yml) and directly dispatchable. Uploads asset-dmg.
+# Build + package the Unified_App (SDL3/ImGui) macOS app: a universal (arm64 +
+# x86_64) .app inside a DMG. The headless labrador-cli ships inside the bundle
+# as Contents/MacOS/labrador-cli. On master both are signed with EspoTek's
+# Developer ID and notarized; anywhere else they get an ad-hoc signature, which
+# runs on a Mac once its quarantine flag is removed and can't update itself.
+# Floors: macOS 10.13 on Intel (SDL3's minimum and the oldest target current
+# Xcode accepts), 11.0 on Apple Silicon. Reusable (called by qa-release.yml) and
+# directly dispatchable. Uploads asset-dmg.
 name: Build macOS
 
 permissions:
@@ -14,12 +16,6 @@ on:
   workflow_dispatch:
   workflow_call:
 
-env:
-  # NOTE: secrets are only provided in the original repo (empty in forks), which
-  # the conditional signing/notarization steps below rely on.
-  MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-  MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
-
 defaults:
   run:
     working-directory: Unified_App
@@ -27,6 +23,10 @@ defaults:
 jobs:
   build-dmg:
     runs-on: macos-latest
+    # The signing keys are in this environment, which only master can use.
+    environment: ${{ github.repository == 'espotek-org/Labrador' && github.ref == 'refs/heads/master' && 'signing' || '' }}
+    env:
+      SIGN_AS_ESPOTEK: ${{ github.repository == 'espotek-org/Labrador' && github.ref == 'refs/heads/master' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -142,8 +142,13 @@ jobs:
           grep -q "no Labrador board found" cli-link.log
 
       - name: Import code signing certificate
-        if: env.MACOS_CERTIFICATE != '' && env.MACOS_CERTIFICATE_PWD != ''
+        if: env.SIGN_AS_ESPOTEK == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
         run: |
+          : "${MACOS_CERTIFICATE:?is not set in the environment signing}"
+          : "${MACOS_CERTIFICATE_PWD:?is not set in the environment signing}"
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
           security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
@@ -154,11 +159,17 @@ jobs:
           security import $CERTIFICATE_PATH -P "$MACOS_CERTIFICATE_PWD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          IDENTITY=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | awk -F'"' '{print $2}')
+          : "${IDENTITY:?no Developer ID Application certificate in MACOS_CERTIFICATE}"
+          echo "IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      # codesign's name for an ad-hoc signature is "-".
+      - name: Use an ad-hoc signature
+        if: env.SIGN_AS_ESPOTEK != 'true'
+        run: echo "IDENTITY=-" >> "$GITHUB_ENV"
 
       - name: Code sign app bundle
-        if: env.MACOS_CERTIFICATE != '' && env.MACOS_CERTIFICATE_PWD != ''
         run: |
-          IDENTITY=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | awk -F'"' '{print $2}')
           echo "Using signing identity: $IDENTITY"
           # Inside out: the helper executable first (notarization requires
           # every Mach-O in the bundle to carry a hardened-runtime signature
@@ -174,11 +185,6 @@ jobs:
       - name: Create DMG
         run: |
           set -euxo pipefail
-          ARGS=()
-          if [ -n "$MACOS_CERTIFICATE" ] && [ -n "$MACOS_CERTIFICATE_PWD" ]; then
-            IDENTITY=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | awk -F'"' '{print $2}')
-            ARGS+=(--codesign "$IDENTITY")
-          fi
           create-dmg \
             --volname "Labrador" \
             --volicon "Labrador.app/Contents/Resources/iconfile.icns" \
@@ -189,17 +195,20 @@ jobs:
             --icon "Labrador.app" 150 200 \
             --hide-extension "Labrador.app" \
             --app-drop-link 450 200 \
-            "${ARGS[@]}" \
+            --codesign "$IDENTITY" \
             "Labrador-for-macOS.dmg" \
             "Labrador.app"
 
       - name: Notarize DMG
-        if: env.MACOS_CERTIFICATE != '' && env.MACOS_CERTIFICATE_PWD != ''
+        if: env.SIGN_AS_ESPOTEK == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          : "${APPLE_ID:?is not set in the environment signing}"
+          : "${APPLE_ID_PASSWORD:?is not set in the environment signing}"
+          : "${APPLE_TEAM_ID:?is not set in the environment signing}"
           DMG_PATH="Labrador-for-macOS.dmg"
           echo "Submitting DMG for notarization..."
           xcrun notarytool submit "$DMG_PATH" \

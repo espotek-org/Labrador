@@ -20,7 +20,6 @@ on:
 jobs:
   build:
     uses: ./.github/workflows/windows.yml
-    secrets: inherit
 
   smoke:
     needs: build

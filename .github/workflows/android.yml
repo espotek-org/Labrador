@@ -2,9 +2,11 @@
 # lives in Unified_App/android and drives the same CMake tree as the desktop
 # builds; its release buildType only wires up a signing config when
 # keystore.properties exists, so CI produces an unsigned release APK that we
-# sign afterwards with apksigner (falling back to a debug APK if no cert secret
-# is present). Reusable (called by continuous.yml) and directly dispatchable.
-# Uploads asset-apk.
+# sign afterwards with apksigner: with EspoTek's key on master, and with a key
+# made for that one build anywhere else, because Android installs nothing
+# unsigned. A phone refuses such a build over the released app (another key), so
+# uninstall that first. Reusable (called by qa-release.yml) and directly
+# dispatchable. Uploads asset-apk.
 name: Build Android
 
 permissions:
@@ -15,14 +17,13 @@ on:
   workflow_dispatch:
   workflow_call:
 
-env:
-  # NOTE: secrets are only provided in the original repo (empty in forks).
-  ANDROID_CERTIFICATE_BASE64: ${{ secrets.ANDROID_CERTIFICATE_BASE64 }}
-  ANDROID_PRIVATE_KEY_BASE64: ${{ secrets.ANDROID_PRIVATE_KEY_BASE64 }}
-
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    # The signing keys are in this environment, which only master can use.
+    environment: ${{ github.repository == 'espotek-org/Labrador' && github.ref == 'refs/heads/master' && 'signing' || '' }}
+    env:
+      SIGN_AS_ESPOTEK: ${{ github.repository == 'espotek-org/Labrador' && github.ref == 'refs/heads/master' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,33 +38,49 @@ jobs:
 
       - uses: android-actions/setup-android@v4
 
+      - name: Build APK
+        working-directory: Unified_App/android
+        run: ./gradlew assembleRelease --no-daemon
+
       # Secrets are the base64 PEM bodies (between the BEGIN/END lines):
       #   -----BEGIN CERTIFICATE-----      (X.509 certificate)  -> cert.cer
       #   -----BEGIN PRIVATE KEY-----       (PKCS#8 private key) -> cert.p8
       # Extract from a .keystore with:
       #   openssl pkcs12 -in path/to/.keystore -info -noenc
-      - name: Install certificate and private key
-        if: env.ANDROID_CERTIFICATE_BASE64 != '' && env.ANDROID_PRIVATE_KEY_BASE64 != ''
+      - name: Install EspoTek's certificate and private key
+        if: env.SIGN_AS_ESPOTEK == 'true'
         working-directory: Unified_App/android
+        env:
+          ANDROID_CERTIFICATE_BASE64: ${{ secrets.ANDROID_CERTIFICATE_BASE64 }}
+          ANDROID_PRIVATE_KEY_BASE64: ${{ secrets.ANDROID_PRIVATE_KEY_BASE64 }}
         run: |
+          set -euo pipefail
+          : "${ANDROID_CERTIFICATE_BASE64:?is not set in the environment signing}"
+          : "${ANDROID_PRIVATE_KEY_BASE64:?is not set in the environment signing}"
           echo "$ANDROID_CERTIFICATE_BASE64" | base64 --decode > cert.cer
           echo "$ANDROID_PRIVATE_KEY_BASE64" | base64 --decode > cert.p8
+          # Phones accept an update only from the key that signed what they have.
+          openssl x509 -in cert.cer -noout -fingerprint -sha256 | grep -F \
+            "31:4B:BD:0F:91:86:37:0B:DF:68:CC:E2:AF:3C:6B:4D:CA:A4:83:9C:0E:92:D2:6A:1D:AD:E1:F9:CE:5A:6A:0E"
 
-      - name: Build APK
+      - name: Make a key for this build only
+        if: env.SIGN_AS_ESPOTEK != 'true'
+        working-directory: Unified_App/android
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Labrador test build" \
+            -keyout throwaway.pem -outform DER -out cert.cer
+          openssl pkcs8 -topk8 -nocrypt -in throwaway.pem -outform DER -out cert.p8
+
+      - name: Sign APK
         working-directory: Unified_App/android
         run: |
           set -euxo pipefail
-          APK=Labrador-for-Android.apk
           APKSIGNER=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -1)
-          if [ -e cert.cer ] && [ -e cert.p8 ]; then
-            ./gradlew assembleRelease --no-daemon
-            "$APKSIGNER" sign \
-              --in app/build/outputs/apk/release/app-release-unsigned.apk \
-              --out "$APK" --key cert.p8 --cert cert.cer --verbose
-          else
-            ./gradlew assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk "$APK"
-          fi
+          "$APKSIGNER" sign \
+            --in app/build/outputs/apk/release/app-release-unsigned.apk \
+            --out Labrador-for-Android.apk --key cert.p8 --cert cert.cer --verbose
+          "$APKSIGNER" verify --print-certs Labrador-for-Android.apk
 
       - name: Upload apk artifacts
         uses: actions/upload-artifact@v4
